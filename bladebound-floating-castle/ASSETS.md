@@ -34,3 +34,26 @@
 1. CC0 first; CC-BY only with credit in CREDITS; never NC/ND for shipping.
 2. Keep licence file beside assets. One art style per game.
 3. Copy only what we use into the repo.
+
+## Collected 2026-12-19 (downloaded into assets/, all CC0)
+- Characters: KayKit Adventurers (Kay Lousberg, CC0) — Knight.glb +
+  Rogue_Hooded.glb, rigged, 76 animations each (Idle, Running, attacks,
+  Death, Jump...). Source: github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0
+  Licence file: assets/characters/LICENSE-KayKit-Adventurers.txt
+- Enemies: KayKit Skeletons (CC0) — Skeleton_Warrior.glb +
+  Skeleton_Minion.glb, rigged, 95 animations each.
+  Source: github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0
+  Licence file: assets/enemies/LICENSE-KayKit-Skeletons.txt
+- Weapons: KayKit Adventurers (CC0) sword_1handed, sword_2handed,
+  axe_1handed, shield_round (+ textures) in assets/weapons/.
+- Props/nature: KayKit Medieval Hexagon (CC0) well, wood/stone fences,
+  walls + gate, tree clusters A/B, hills, mountain, barrel, crates, tent
+  in assets/props/ (same licence as assets/kaykit/LICENSE-KayKit.txt).
+- SFX: Kenney Impact Sounds (CC0, via github.com/Boyquotes mirror) grass
+  footsteps x5, metal/punch/soft impacts in assets/audio/sfx/;
+  Kenney Music Jingles (CC0) level-up + victory jingles;
+  "3 Melee sounds" by remaxim/qubodup (CC0, opengameart.org) sword_swing,
+  melee_swing, enemy_attack wav.
+- Music: "Story Time" by Augmentality (CC0, opengameart.org) and
+  "Shrine" by yd (CC0, opengameart.org) in assets/audio/music/.
+  Credit appreciated but not required for any of the above.

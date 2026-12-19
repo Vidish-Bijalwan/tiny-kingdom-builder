@@ -14,11 +14,11 @@ var cam_distance := 9.5
 var dragging := false
 
 var player: Node3D
-var sword_arm: Node3D
-var left_arm: Node3D
-var left_leg: Node3D
-var right_leg: Node3D
-var body_root: Node3D
+var player_model: Node3D
+var player_anim: AnimationPlayer
+var player_anim_name := ""
+var music_day: AudioStreamPlayer
+var music_night: AudioStreamPlayer
 var move_velocity := Vector3.ZERO
 var walk_phase := 0.0
 var player_vel := Vector3.ZERO
@@ -49,14 +49,14 @@ var cam_pos := Vector3.ZERO
 var elapsed := 0.0
 
 var game_state := "creator"  # creator -> dive -> playing
-var appearance := {"hair": 0, "coat": 0, "skin": 0, "weapon": 0}
-const HAIR_COLORS := [Color(0.08,0.08,0.1), Color(0.45,0.28,0.14), Color(0.85,0.7,0.4),
-	Color(0.75,0.25,0.2), Color(0.35,0.55,0.9), Color(0.9,0.9,0.92)]
-const COAT_COLORS := [Color(0.13,0.14,0.2), Color(0.45,0.16,0.16), Color(0.16,0.32,0.2),
-	Color(0.2,0.3,0.55), Color(0.55,0.45,0.3), Color(0.35,0.2,0.45)]
-const SKIN_COLORS := [Color(0.96,0.8,0.66), Color(0.92,0.72,0.56), Color(0.78,0.55,0.4),
-	Color(0.58,0.4,0.28)]
-const WEAPON_NAMES := ["Longsword", "Katana", "Battle Axe"]
+var appearance := {"character": 0, "weapon": 0, "cape": 1}
+const CHARACTER_NAMES := ["Knight", "Rogue (Hooded)"]
+const CHARACTER_PATHS := ["res://assets/characters/Knight.glb",
+	"res://assets/characters/Rogue_Hooded.glb"]
+const WEAPON_NAMES := [["1H Sword", "2H Sword", "Sword + Shield"],
+	["Knife", "Dual Knives", "Crossbow"]]
+const ATTACK_ANIMS := ["1H_Melee_Attack_Chop", "1H_Melee_Attack_Slice_Diagonal",
+	"1H_Melee_Attack_Slice_Horizontal"]
 var creator_layer: CanvasLayer
 var creator_info: Label
 var dive_label: Label
@@ -78,6 +78,7 @@ func _ready() -> void:
 		_spawn_enemy(false)
 	_spawn_enemy(true)  # Floor Boss near the gate
 	_build_creator()
+	_start_music()
 	_show_message("Create your swordsman, then dive in.")
 
 
@@ -269,6 +270,8 @@ func _build_world() -> void:
 		_model("res://assets/kaykit/buildings/%s.gltf" % entry[0], entry[1], entry[2], 6.5)
 		colliders.append({"pos": entry[1], "radius": 4.2})
 
+	_build_props()
+
 	# The gate to Floor 2, guarded by the boss.
 	_model("res://assets/kaykit/buildings/building_castle_blue.gltf",
 		Vector3(0, 0, -74), 0.0, 7.0)
@@ -311,84 +314,143 @@ func _build_world() -> void:
 			clouds.append(cloud)
 
 
+func _build_props() -> void:
+	# Town props (KayKit CC0): well, fences, barrels, crates, tent.
+	var props := [
+		["building_well_blue", Vector3(-8, 0, 16), 0.4, 3.2, 1.6],
+		["tent", Vector3(24, 0, 30), -0.8, 2.6, 2.2],
+		["tent", Vector3(-25, 0, 32), 0.9, 2.6, 2.2],
+		["barrel", Vector3(-13.5, 0, 18), 0.0, 1.6, 0.7],
+		["barrel", Vector3(-12.4, 0, 17.2), 1.0, 1.6, 0.7],
+		["barrel", Vector3(13.8, 0, 24), 0.5, 1.6, 0.7],
+		["crate_A_big", Vector3(14.5, 0, 12), 0.4, 1.8, 0.9],
+		["crate_open", Vector3(15.8, 0, 10.8), -0.3, 1.8, 0.9],
+		["crate_A_big", Vector3(-15.5, 0, 9), 0.9, 1.8, 0.9],
+		["fence_wood_straight", Vector3(-10, 0, 30), 0.0, 2.2, 0.0],
+		["fence_wood_straight", Vector3(-6.2, 0, 30), 0.0, 2.2, 0.0],
+		["fence_wood_straight_gate", Vector3(-2.4, 0, 30), 0.0, 2.2, 0.0],
+		["fence_wood_straight", Vector3(6.2, 0, 30), 0.0, 2.2, 0.0],
+		["fence_wood_straight", Vector3(10, 0, 30), 0.0, 2.2, 0.0],
+		["fence_stone_straight", Vector3(-7, 0, -30), 1.57, 2.2, 0.0],
+		["fence_stone_straight", Vector3(7, 0, -30), 1.57, 2.2, 0.0],
+		["wall_straight", Vector3(-9, 0, -58), 0.0, 2.4, 0.0],
+		["wall_straight", Vector3(9, 0, -58), 0.0, 2.4, 0.0],
+		["wall_straight_gate", Vector3(-13.5, 0, -58), 0.0, 2.4, 0.0],
+		["wall_straight_gate", Vector3(13.5, 0, -58), 0.0, 2.4, 0.0],
+	]
+	for entry in props:
+		_model("res://assets/props/%s.gltf" % entry[0], entry[1], entry[2], entry[3])
+		if entry[4] > 0.0:
+			colliders.append({"pos": entry[1], "radius": entry[4]})
+	# Big nature at the island edge: landmark trees, hills, a mountain.
+	var landmarks := [
+		["trees_A_large", Vector3(-58, 0, -38), 0.5, 3.2],
+		["trees_B_large", Vector3(60, 0, -30), 1.4, 3.2],
+		["trees_A_medium", Vector3(-64, 0, 18), 2.2, 3.0],
+		["trees_B_medium", Vector3(55, 0, 42), 0.2, 3.0],
+		["hills_A_trees", Vector3(-48, 0, -62), 0.8, 4.0],
+		["hills_A_trees", Vector3(50, 0, 62), 2.6, 4.0],
+		["mountain_A_grass_trees", Vector3(38, 0, -68), 0.3, 4.5],
+	]
+	for entry in landmarks:
+		_model("res://assets/props/%s.gltf" % entry[0], entry[1], entry[2], entry[3])
+		colliders.append({"pos": entry[1], "radius": 3.0})
+
+
+func _find_anim(node: Node) -> AnimationPlayer:
+	if node is AnimationPlayer:
+		return node
+	for child in node.get_children():
+		var found := _find_anim(child)
+		if found:
+			return found
+	return null
+
+
+func _play_anim(anim: AnimationPlayer, anim_name: String, speed := 1.0) -> void:
+	if anim and anim.has_animation(anim_name) and anim.current_animation != anim_name:
+		anim.speed_scale = speed
+		anim.play(anim_name, 0.15)
+	elif anim:
+		anim.speed_scale = speed
+
+
 func _build_player() -> void:
+	var keep_pos := Vector3(0, 0, 16)
+	var keep_rot := 0.0
 	if player:
+		keep_pos = player.position
+		keep_rot = player.rotation.y
 		player.queue_free()
 	player = Node3D.new()
-	player.position = Vector3(0, 0, 16)
+	player.position = keep_pos
+	player.rotation.y = keep_rot
 	add_child(player)
-	var coat: Color = COAT_COLORS[appearance.coat]
-	var skin: Color = SKIN_COLORS[appearance.skin]
-	var hair: Color = HAIR_COLORS[appearance.hair]
-	_box(player, Vector3(0, 0.95, 0), Vector3(0.62, 1.05, 0.4), coat)
-	_box(player, Vector3(0, 1.52, 0), Vector3(0.66, 0.18, 0.44), coat.lightened(0.18))
-	_box(player, Vector3(0, 0.62, 0.21), Vector3(0.5, 0.12, 0.03), Color(0.55, 0.42, 0.2))
-	_sphere(player, Vector3(0, 1.85, 0), 0.27, skin)
-	_box(player, Vector3(0, 2.06, -0.06), Vector3(0.56, 0.2, 0.54), hair)
-	_box(player, Vector3(0, 1.88, -0.25), Vector3(0.54, 0.44, 0.1), hair)
-	_sphere(player, Vector3(-0.1, 1.87, 0.24), 0.035, Color(0.05, 0.05, 0.05))
-	_sphere(player, Vector3(0.1, 1.87, 0.24), 0.035, Color(0.05, 0.05, 0.05))
-	left_leg = Node3D.new()
-	left_leg.position = Vector3(-0.18, 0.56, 0)
-	player.add_child(left_leg)
-	_box(left_leg, Vector3(0, -0.28, 0), Vector3(0.24, 0.56, 0.3), Color(0.16, 0.16, 0.22))
-	right_leg = Node3D.new()
-	right_leg.position = Vector3(0.18, 0.56, 0)
-	player.add_child(right_leg)
-	_box(right_leg, Vector3(0, -0.28, 0), Vector3(0.24, 0.56, 0.3), Color(0.16, 0.16, 0.22))
-	left_arm = Node3D.new()
-	left_arm.position = Vector3(-0.44, 1.38, 0)
-	player.add_child(left_arm)
-	_box(left_arm, Vector3(0, -0.34, 0), Vector3(0.2, 0.75, 0.24), coat)
-	sword_arm = Node3D.new()
-	sword_arm.position = Vector3(0.44, 1.38, 0)
-	player.add_child(sword_arm)
-	_box(sword_arm, Vector3(0, -0.32, 0), Vector3(0.2, 0.7, 0.24), coat)
-	match appearance.weapon:
-		0:  # Longsword
-			_box(sword_arm, Vector3(0, -0.68, 0.58), Vector3(0.07, 0.07, 1.2), Color(0.82, 0.86, 0.92))
-			_box(sword_arm, Vector3(0, -0.68, 0.02), Vector3(0.3, 0.06, 0.08), Color(0.55, 0.42, 0.2))
-		1:  # Katana
-			_box(sword_arm, Vector3(0, -0.68, 0.62), Vector3(0.045, 0.045, 1.3), Color(0.9, 0.92, 0.96))
-			_box(sword_arm, Vector3(0, -0.68, 0.0), Vector3(0.16, 0.16, 0.05), Color(0.2, 0.2, 0.24))
-		2:  # Battle axe
-			_box(sword_arm, Vector3(0, -0.68, 0.4), Vector3(0.07, 0.07, 0.95), Color(0.45, 0.32, 0.18))
-			_box(sword_arm, Vector3(0.16, -0.68, 0.82), Vector3(0.34, 0.42, 0.06), Color(0.75, 0.78, 0.84))
+	var scene: PackedScene = load(CHARACTER_PATHS[appearance.character])
+	player_model = scene.instantiate()
+	player_model.scale = Vector3.ONE * 1.15
+	player.add_child(player_model)
+	player_anim = _find_anim(player_model)
+	if player_anim:
+		for loop_name in ["Idle", "Running_A", "Walking_A", "Jump_Idle"]:
+			if player_anim.has_animation(loop_name):
+				player_anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
+		player_anim.play("Idle")
+	player_anim_name = "Idle"
+	_apply_weapon_visibility()
+
+
+func _apply_weapon_visibility() -> void:
+	if not player_model:
+		return
+	var knight: bool = appearance.character == 0
+	var show := {}
+	if knight:
+		match appearance.weapon:
+			0: show = {"1H_Sword": true}
+			1: show = {"2H_Sword": true}
+			2: show = {"1H_Sword": true, "Round_Shield": true}
+	else:
+		match appearance.weapon:
+			0: show = {"Knife": true}
+			1: show = {"Knife": true, "Knife_Offhand": true}
+			2: show = {"1H_Crossbow": true}
+	var attachments := ["1H_Sword", "1H_Sword_Offhand", "2H_Sword", "Round_Shield",
+		"Badge_Shield", "Rectangle_Shield", "Spike_Shield", "Knife", "Knife_Offhand",
+		"1H_Crossbow", "2H_Crossbow", "Throwable"]
+	for node_name in attachments:
+		var node := player_model.find_child(node_name, true, false)
+		if node:
+			node.visible = show.has(node_name)
+	for cape_name in ["Knight_Cape", "Rogue_Cape"]:
+		var cape := player_model.find_child(cape_name, true, false)
+		if cape:
+			cape.visible = appearance.cape == 1
 
 
 func _spawn_enemy(boss: bool) -> void:
 	var node := Node3D.new()
 	if boss:
 		node.position = Vector3(0, 0, -60)
-		_box(node, Vector3(0, 1.9, 0), Vector3(2.4, 3.4, 1.6), Color(0.36, 0.34, 0.4))
-		_sphere(node, Vector3(0, 4.1, 0), 0.75, Color(0.44, 0.42, 0.48))
-		_sphere(node, Vector3(-0.28, 4.25, 0.62), 0.13, Color(0.95, 0.25, 0.2))
-		_sphere(node, Vector3(0.28, 4.25, 0.62), 0.13, Color(0.95, 0.25, 0.2))
-		_box(node, Vector3(-1.7, 2.2, 0), Vector3(0.8, 2.8, 0.9), Color(0.32, 0.3, 0.36))
-		_box(node, Vector3(1.7, 2.2, 0), Vector3(0.8, 2.8, 0.9), Color(0.32, 0.3, 0.36))
-		_box(node, Vector3(-0.65, 0.5, 0), Vector3(0.85, 1.0, 1.0), Color(0.3, 0.28, 0.34))
-		_box(node, Vector3(0.65, 0.5, 0), Vector3(0.85, 1.0, 1.0), Color(0.3, 0.28, 0.34))
 	else:
 		var angle := randf() * TAU
 		var radius := randf_range(20.0, 62.0)
 		node.position = Vector3(cos(angle) * radius, 0, sin(angle) * radius - 6.0)
-		var slime := randf() < 0.55
-		if slime:
-			var body := _sphere(node, Vector3(0, 0.5, 0), 0.62, Color(0.3, 0.72, 0.42))
-			body.scale.y = 0.75
-			_sphere(node, Vector3(-0.2, 0.68, 0.52), 0.09, Color(0.05, 0.05, 0.05))
-			_sphere(node, Vector3(0.2, 0.68, 0.52), 0.09, Color(0.05, 0.05, 0.05))
-		else:  # wolf
-			_box(node, Vector3(0, 0.62, 0), Vector3(0.55, 0.55, 1.15), Color(0.42, 0.4, 0.44))
-			_box(node, Vector3(0, 0.85, 0.78), Vector3(0.45, 0.45, 0.55), Color(0.48, 0.46, 0.5))
-			_sphere(node, Vector3(-0.14, 0.95, 1.02), 0.07, Color(0.95, 0.3, 0.2))
-			_sphere(node, Vector3(0.14, 0.95, 1.02), 0.07, Color(0.95, 0.3, 0.2))
-			for leg in [Vector3(-0.18, 0.2, 0.4), Vector3(0.18, 0.2, 0.4),
-					Vector3(-0.18, 0.2, -0.4), Vector3(0.18, 0.2, -0.4)]:
-				_box(node, leg, Vector3(0.16, 0.42, 0.16), Color(0.36, 0.34, 0.38))
+	var path := "res://assets/enemies/Skeleton_Warrior.glb" if boss \
+		else "res://assets/enemies/Skeleton_Minion.glb"
+	var scene: PackedScene = load(path)
+	var model: Node3D = scene.instantiate()
+	model.scale = Vector3.ONE * (1.7 if boss else 1.1)
+	node.add_child(model)
 	add_child(node)
+	var anim := _find_anim(model)
+	if anim:
+		for loop_name in ["Idle", "Running_A", "Walking_A"]:
+			if anim.has_animation(loop_name):
+				anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
+		anim.play("Idle")
 	enemies.append({
-		"node": node, "boss": boss,
+		"node": node, "boss": boss, "anim": anim,
 		"hp": 320.0 if boss else 42.0, "max_hp": 320.0 if boss else 42.0,
 		"speed": 2.1 if boss else randf_range(2.6, 3.6),
 		"damage": 22.0 if boss else 8.0,
@@ -407,14 +469,14 @@ func _build_creator() -> void:
 	creator_info = _label(creator_layer, Vector2(440, 500), 20)
 	creator_info.size = Vector2(400, 110)
 	creator_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var rows := [["Hair", "hair"], ["Coat", "coat"], ["Skin", "skin"], ["Weapon", "weapon"]]
+	var rows := [["Character", "character"], ["Weapon", "weapon"], ["Cape", "cape"]]
 	for i in rows.size():
 		var button := Button.new()
 		button.position = Vector2(520, 560 + i * 0)  # replaced below
 		button.custom_minimum_size = Vector2(240, 44)
 		button.add_theme_font_size_override("font_size", 19)
 		button.text = "Change %s" % rows[i][0]
-		button.position = Vector2(90 + i * 260, 600)
+		button.position = Vector2(220 + i * 300, 600)
 		var key: String = rows[i][1]
 		button.pressed.connect(func() -> void: _cycle_appearance(key))
 		creator_layer.add_child(button)
@@ -447,29 +509,29 @@ func _build_creator() -> void:
 
 
 func _cycle_appearance(key: String) -> void:
-	var count := 6
-	match key:
-		"skin": count = SKIN_COLORS.size()
-		"weapon": count = WEAPON_NAMES.size()
+	var count := 2
+	if key == "weapon":
+		count = WEAPON_NAMES[appearance.character].size()
 	appearance[key] = (appearance[key] + 1) % count
 	_build_player()
 	_refresh_creator_info()
 	hud_label.visible = false
 	boss_label.visible = false
-	_play_sfx("metal_click")
+	_play_sfx("ui_click")
 
 
 func _refresh_creator_info() -> void:
-	creator_info.text = "Weapon: %s\nHair %d · Coat %d · Skin %d" % [
-		WEAPON_NAMES[appearance.weapon], appearance.hair + 1,
-		appearance.coat + 1, appearance.skin + 1]
+	creator_info.text = "%s\nWeapon: %s · Cape: %s" % [
+		CHARACTER_NAMES[appearance.character],
+		WEAPON_NAMES[appearance.character][appearance.weapon],
+		"On" if appearance.cape == 1 else "Off"]
 
 
 func _start_dive() -> void:
 	game_state = "dive"
 	dive_timer = 0.0
 	for child in creator_layer.get_children():
-		if child != dive_label:
+		if child != dive_label and child != dive_overlay:
 			child.visible = false
 	_play_sfx("door_open_1")
 
@@ -603,39 +665,36 @@ func _update_player(delta: float) -> void:
 	move_velocity = move_velocity.lerp(target_velocity, 1.0 - exp(-accel * delta))
 	player.position += move_velocity * delta
 	var speed_now := move_velocity.length()
-	if speed_now > 0.4 and grounded:
-		walk_phase += delta * speed_now * 1.55
-		var swing := sin(walk_phase) * clampf(speed_now / 7.0, 0.3, 1.0) * 0.75
-		left_leg.rotation.x = swing
-		right_leg.rotation.x = -swing
-		left_arm.rotation.x = -swing * 0.8
-		if attack_timer <= 0.08:
-			sword_arm.rotation.x = swing * 0.45
-		player.position.y = absf(cos(walk_phase)) * 0.06
-		player.rotation.z = sin(walk_phase) * 0.03
-	else:
-		left_leg.rotation.x = lerpf(left_leg.rotation.x, 0.0, 1.0 - exp(-10.0 * delta))
-		right_leg.rotation.x = lerpf(right_leg.rotation.x, 0.0, 1.0 - exp(-10.0 * delta))
-		left_arm.rotation.x = lerpf(left_arm.rotation.x, sin(elapsed * 1.6) * 0.05, 1.0 - exp(-6.0 * delta))
-		player.rotation.z = lerpf(player.rotation.z, 0.0, 1.0 - exp(-8.0 * delta))
-		if grounded:
-			player.position.y = sin(elapsed * 1.6) * 0.015
 	# Jump (Space) with gravity.
 	if grounded and Input.is_key_pressed(KEY_SPACE):
 		grounded = false
 		vertical_vel = 8.5
-		_play_sfx("footstep_1")
+		_play_sfx("footstep")
 	if not grounded:
 		vertical_vel -= 22.0 * delta
 		player.position.y += vertical_vel * delta
-		left_leg.rotation.x = -0.45
-		right_leg.rotation.x = 0.3
-		left_arm.rotation.x = -0.7
 		if player.position.y <= 0.0:
 			player.position.y = 0.0
 			vertical_vel = 0.0
 			grounded = true
-			_play_sfx("footstep_0")
+			_play_anim(player_anim, "Jump_Land")
+			_play_sfx("footstep")
+	elif player.position.y != 0.0:
+		player.position.y = 0.0
+	player.rotation.z = 0.0
+	# Animation state (attack/hit animations take priority while playing).
+	if attack_timer > 0.05 or hurt_cooldown > 0.32:
+		pass
+	elif not grounded:
+		_play_anim(player_anim, "Jump_Idle")
+	elif speed_now > 0.4:
+		_play_anim(player_anim, "Running_A", clampf(speed_now / 6.8, 0.6, 1.6))
+		_step_timer -= delta
+		if _step_timer <= 0.0:
+			_step_timer = 2.9 / speed_now
+			_play_sfx("footstep")
+	else:
+		_play_anim(player_anim, "Idle")
 	var flat := Vector2(player.position.x, player.position.z)
 	if flat.length() > WORLD_RADIUS - 2.0:
 		flat = flat.normalized() * (WORLD_RADIUS - 2.0)
@@ -644,12 +703,6 @@ func _update_player(delta: float) -> void:
 	_resolve_collisions(player, 0.55)
 	attack_timer = maxf(0.0, attack_timer - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
-	# Sword swing animation: fast arc, then recover.
-	if attack_timer > 0.22:
-		var t := (0.38 - attack_timer) / 0.16
-		sword_arm.rotation.x = lerpf(-2.2, 0.9, clampf(t, 0.0, 1.0))
-	else:
-		sword_arm.rotation.x = lerpf(sword_arm.rotation.x, 0.0, 1.0 - exp(-10.0 * delta))
 	if player_hp < player_max_hp:
 		player_hp = minf(player_max_hp, player_hp + delta * 1.2)
 		_update_hud()
@@ -661,7 +714,8 @@ func _attack() -> void:
 	attack_timer = 0.38
 	var swing := combo
 	combo = (combo + 1) % 3
-	_play_sfx("draw_knife_%d" % (1 + swing % 2))
+	_play_anim(player_anim, ATTACK_ANIMS[swing], 1.35)
+	_play_sfx("sword_swing" if swing < 2 else "melee_swing")
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	var hit_any := false
 	for enemy in enemies.duplicate():
@@ -672,18 +726,25 @@ func _attack() -> void:
 			hit_any = true
 			var damage := 16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)
 			enemy.hp -= damage
+			if enemy.hp > 0.0:
+				_play_anim(enemy.anim, "Hit_A", 1.4)
 			enemy.node.position += to_enemy.normalized() * (0.25 if enemy.boss else 0.8)
 			_burst(enemy.node.position + Vector3(0, 1.0, 0), Color(0.95, 0.8, 0.35))
 			if enemy.hp <= 0.0:
 				_kill_enemy(enemy)
 	if hit_any:
-		_play_sfx("knife_slice" if swing < 2 else "chop")
+		_play_sfx("hit_metal")
 	_update_hud()
 
 
 func _kill_enemy(enemy: Dictionary) -> void:
 	_burst(enemy.node.position + Vector3(0, 1.2, 0), Color(0.6, 0.9, 1.0))
 	_gain_xp(enemy.xp)
+	enemies.erase(enemy)
+	_play_anim(enemy.anim, "Death_C_Skeletons")
+	var corpse: Node3D = enemy.node
+	get_tree().create_timer(1.2).timeout.connect(
+		func() -> void: if is_instance_valid(corpse): corpse.queue_free())
 	if enemy.boss:
 		won = true
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -691,14 +752,10 @@ func _kill_enemy(enemy: Dictionary) -> void:
 		dive_label.visible = false
 		respawn_button.text = "PLAY AGAIN"
 		respawn_button.visible = true
-		enemies.erase(enemy)
-		enemy.node.queue_free()
 		_show_message("FLOOR 1 CLEARED! The gate to Floor 2 is open. Press R to play again.")
-		_play_sfx("handle_coins")
+		_play_sfx("victory")
 	else:
 		_drop_gem(enemy.node.position)
-		enemies.erase(enemy)
-		enemy.node.queue_free()
 		get_tree().create_timer(4.0).timeout.connect(
 			func() -> void: if not won: _spawn_enemy(false))
 
@@ -713,7 +770,7 @@ func _gain_xp(amount: int) -> void:
 		player_hp = player_max_hp
 		_show_message("LEVEL UP! You are now level %d. Sword damage increased." % level)
 		_burst(player.position + Vector3(0, 1.6, 0), Color(1.0, 0.9, 0.4))
-		_play_sfx("handle_coins")
+		_play_sfx("levelup")
 	_update_hud()
 
 
@@ -746,19 +803,26 @@ func _update_enemies(delta: float) -> void:
 			node.position += to_player.normalized() * enemy.speed * delta
 			node.rotation.y = lerp_angle(node.rotation.y,
 				atan2(to_player.x, to_player.z), 1.0 - exp(-6.0 * delta))
-			node.position.y = absf(sin(elapsed * 7.0 + enemy.phase)) * (0.1 if enemy.boss else 0.16)
+			if enemy.attack_cd < 0.75:
+				_play_anim(enemy.anim, "Running_A", clampf(enemy.speed / 3.2, 0.7, 1.3))
+		if dist >= aggro and enemy.attack_cd < 0.75:
+			_play_anim(enemy.anim, "Idle")
+		node.position.y = 0.0
 		_resolve_collisions(node, 1.6 if enemy.boss else 0.6)
 		if dist <= (2.9 if enemy.boss else 1.7) and enemy.attack_cd <= 0.0 \
 				and hurt_cooldown <= 0.0:
 			enemy.attack_cd = 1.15
 			hurt_cooldown = 0.45
+			_play_anim(enemy.anim, "1H_Melee_Attack_Chop", 1.25)
+			_play_sfx("enemy_attack")
 			player_hp -= enemy.damage
 			_burst(player.position + Vector3(0, 1.3, 0), Color(0.95, 0.3, 0.25))
-			_play_sfx("metal_pot_1")
+			_play_anim(player_anim, "Hit_A", 1.4)
+			_play_sfx("hurt")
 			if player_hp <= 0.0:
 				player_hp = 0.0
 				dead = true
-				player.rotation.z = PI / 2.0
+				_play_anim(player_anim, "Death_A")
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 				creator_layer.visible = true
 				dive_label.visible = false
@@ -836,21 +900,63 @@ func _burst(pos: Vector3, color: Color) -> void:
 
 var _sfx_cache := {}
 var _step_timer := 0.0
-var _step_flip := false
+
+const SFX_PATHS := {
+	"sword_swing": "res://assets/audio/sfx/sword_swing.wav",
+	"melee_swing": "res://assets/audio/sfx/melee_swing.wav",
+	"enemy_attack": "res://assets/audio/sfx/enemy_attack.wav",
+	"hit_metal": "res://assets/audio/sfx/impact_metal_medium_000.ogg",
+	"hurt": "res://assets/audio/sfx/impact_punch_medium_000.ogg",
+	"levelup": "res://assets/audio/sfx/jingle_levelup.ogg",
+	"victory": "res://assets/audio/sfx/jingle_victory.ogg",
+	"ui_click": "res://assets/audio/metal_click.ogg",
+	"door_open_1": "res://assets/audio/door_open_1.ogg",
+}
 
 
 func _play_sfx(sfx_name: String) -> void:
-	if not _sfx_cache.has(sfx_name):
-		_sfx_cache[sfx_name] = load("res://assets/audio/%s.ogg" % sfx_name)
-	var stream: AudioStream = _sfx_cache[sfx_name]
+	var path: String
+	if sfx_name == "footstep":
+		path = "res://assets/audio/sfx/footstep_grass_%03d.ogg" % randi_range(0, 4)
+	elif SFX_PATHS.has(sfx_name):
+		path = SFX_PATHS[sfx_name]
+	elif sfx_name.begins_with("res://"):
+		path = sfx_name
+	else:
+		path = "res://assets/audio/%s.ogg" % sfx_name
+	if not _sfx_cache.has(path):
+		_sfx_cache[path] = load(path)
+	var stream: AudioStream = _sfx_cache[path]
 	if not stream:
 		return
 	var player_node := AudioStreamPlayer.new()
 	player_node.stream = stream
-	player_node.volume_db = -4.0
+	var volumes := {"hurt": -10.0, "ui_click": -12.0, "door_open_1": -10.0,
+		"levelup": -8.0, "victory": -6.0, "hit_metal": -9.0, "enemy_attack": -14.0}
+	player_node.volume_db = -17.0 if sfx_name == "footstep" else volumes.get(sfx_name, -11.0)
+	player_node.pitch_scale = randf_range(0.94, 1.06)
 	add_child(player_node)
 	player_node.play()
 	player_node.finished.connect(player_node.queue_free)
+
+
+func _start_music() -> void:
+	music_day = AudioStreamPlayer.new()
+	var day_stream: AudioStream = load("res://assets/audio/music/story_time.ogg")
+	if day_stream is AudioStreamOggVorbis:
+		day_stream.loop = true
+	music_day.stream = day_stream
+	music_day.volume_db = -60.0
+	add_child(music_day)
+	music_day.play()
+	music_night = AudioStreamPlayer.new()
+	var night_stream: AudioStream = load("res://assets/audio/music/shrine_loop.ogg")
+	if night_stream is AudioStreamOggVorbis:
+		night_stream.loop = true
+	music_night.stream = night_stream
+	music_night.volume_db = -60.0
+	add_child(music_night)
+	music_night.play()
 
 
 func _build_stars() -> void:
@@ -902,3 +1008,7 @@ func _update_day_night(delta: float) -> void:
 		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
 	if star_material:
 		star_material.albedo_color.a = clampf(-elevation * 2.5, 0.0, 0.95)
+	if music_day and music_night:
+		var night_mix := clampf(-elevation * 2.0 + 0.15, 0.0, 1.0)
+		music_day.volume_db = lerpf(-18.0, -60.0, night_mix)
+		music_night.volume_db = lerpf(-60.0, -18.0, night_mix)
