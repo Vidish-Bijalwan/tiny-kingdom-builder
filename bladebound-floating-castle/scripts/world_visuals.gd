@@ -796,6 +796,8 @@ static func cloud_material() -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = Color(0.96, 0.97, 0.99, 0.88)
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	m.render_priority = -1
 	m.roughness = 1.0
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 	m.emission_enabled = true
@@ -855,7 +857,7 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 		sun.shadow_normal_bias = 0.7
 		sun.shadow_blur = 1.4
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-		sun.directional_shadow_max_distance = 170.0
+		sun.directional_shadow_max_distance = 125.0
 		sun.directional_shadow_split_1 = 0.18
 		sun.directional_shadow_fade_start = 0.85
 
@@ -885,8 +887,13 @@ static func model_mesh(path: String) -> Mesh:
 ## One MultiMesh draw call. transforms: Array[Transform3D],
 ## colors: Array[Color] or [] (instance tint multiplies the model atlas
 ## when the material opts into vertex colour — handled by _tinted_mesh).
+## vis_end: visibility_range_end for the whole MultiMesh. Scatter
+## helpers pass scatter_radius + view_distance: the range is measured
+## from the node origin, so this culls the batch only once the camera
+## is view_distance beyond the nearest possible instance.
 static func _add_multimesh(parent: Node, mesh: Mesh, transforms: Array,
-		colors: Array = [], cast_shadow: bool = true) -> MultiMeshInstance3D:
+		colors: Array = [], cast_shadow: bool = true,
+		vis_end: float = 0.0) -> MultiMeshInstance3D:
 	if mesh == null or transforms.is_empty():
 		return null
 	var mm := MultiMesh.new()
@@ -903,6 +910,9 @@ static func _add_multimesh(parent: Node, mesh: Mesh, transforms: Array,
 	mmi.multimesh = mm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow \
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if vis_end > 0.0:
+		mmi.visibility_range_end = vis_end
+		mmi.visibility_range_end_margin = 10.0
 	parent.add_child(mmi)
 	return mmi
 
@@ -956,27 +966,27 @@ static func _xf(pos: Vector3, rot_y: float, scale_v: Vector3) -> Transform3D:
 ## (dark, desaturated — the anti-candy fix).
 const SPECIES := [
 	{"path": "res://assets/kaykit/nature/tree_single_A.gltf", "weight": 22.0,
-		"smin": 4.6, "smax": 7.2, "col": 0.55},
+		"smin": 5.8, "smax": 8.3, "col": 0.7, "xz": 1.0},
 	{"path": "res://assets/kaykit/nature/tree_single_B.gltf", "weight": 22.0,
-		"smin": 4.4, "smax": 7.0, "col": 0.55},
+		"smin": 5.8, "smax": 8.3, "col": 0.7, "xz": 1.0},
 	{"path": "res://assets/props/trees_A_medium.gltf", "weight": 14.0,
-		"smin": 3.6, "smax": 5.4, "col": 1.5},
+		"smin": 4.6, "smax": 6.5, "col": 0.8, "xz": 0.5},
 	{"path": "res://assets/props/trees_B_medium.gltf", "weight": 14.0,
-		"smin": 3.6, "smax": 5.4, "col": 1.5},
+		"smin": 5.1, "smax": 7.3, "col": 0.8, "xz": 0.5},
 	{"path": "res://assets/props/trees_A_large.gltf", "weight": 8.0,
-		"smin": 4.6, "smax": 6.4, "col": 1.9},
+		"smin": 9.7, "smax": 12.9, "col": 0.9, "xz": 0.35},
 	{"path": "res://assets/props/trees_B_large.gltf", "weight": 8.0,
-		"smin": 4.6, "smax": 6.4, "col": 1.9},
+		"smin": 7.7, "smax": 10.3, "col": 0.9, "xz": 0.4},
 	{"path": "res://assets/floor2/kenney-nature-kit/tree_pineTallA.glb", "weight": 7.0,
-		"smin": 4.2, "smax": 6.4, "col": 0.5},
+		"smin": 6.5, "smax": 9.2, "col": 0.7, "xz": 1.0},
 	{"path": "res://assets/floor2/kenney-nature-kit/tree_pineRoundA.glb", "weight": 5.0,
-		"smin": 3.8, "smax": 5.6, "col": 0.7},
+		"smin": 5.1, "smax": 7.3, "col": 0.7, "xz": 1.0},
 	{"path": "res://assets/floor2/kenney-nature-kit/tree_default_fall.glb", "weight": 2.0,
-		"smin": 3.4, "smax": 4.8, "col": 0.6},
+		"smin": 4.1, "smax": 5.6, "col": 0.8, "xz": 1.0},
 	{"path": "res://assets/floor2/kenney-nature-kit/tree_oak_fall.glb", "weight": 1.2,
-		"smin": 3.6, "smax": 5.0, "col": 0.7},
+		"smin": 4.9, "smax": 6.9, "col": 0.8, "xz": 1.0},
 	{"path": "res://assets/floor2/kaykit-halloween-bits/tree_dead_large.gltf", "weight": 1.0,
-		"smin": 1.0, "smax": 1.5, "col": 0.6},
+		"smin": 1.2, "smax": 1.6, "col": 0.6, "xz": 1.0},
 ]
 
 
@@ -1009,6 +1019,7 @@ static func _tree_tint(rng: RandomNumberGenerator) -> Color:
 ## origin or centre given in parent space — colliders use centre space).
 static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 		seed_v: int, density: float = 1.0, avoid_rects: Array = []) -> Array:
+	_ensure_batcher(parent)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
 	var colliders: Array = []
@@ -1035,7 +1046,7 @@ static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 			continue
 		var too_close := false
 		for q in placed:
-			if (q as Vector3).distance_squared_to(pos) < 7.3:  # ~2.7 m spacing
+			if (q as Vector3).distance_squared_to(pos) < 16.0:  # ~4 m spacing (real tree scale)
 				too_close = true
 				break
 		if too_close:
@@ -1044,7 +1055,8 @@ static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 		var sp := _pick_species(rng)
 		var s := rng.randf_range(float(sp["smin"]), float(sp["smax"]))
 		var squash := rng.randf_range(0.88, 1.12)
-		var xf := _xf(pos, rng.randf() * TAU, Vector3(s, s * squash, s))
+		var xz := float(sp.get("xz", 1.0))
+		var xf := _xf(pos, rng.randf() * TAU, Vector3(s * xz, s * squash, s * xz))
 		var path: String = sp["path"]
 		if not per_species.has(path):
 			per_species[path] = {"xf": [], "col": []}
@@ -1053,7 +1065,8 @@ static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 		colliders.append({"pos": pos, "radius": float(sp["col"])})
 	for path in per_species:
 		_add_multimesh(parent, _tinted_mesh(path),
-			per_species[path]["xf"], per_species[path]["col"])
+			per_species[path]["xf"], per_species[path]["col"], true,
+			radius + 240.0)
 	_scatter_undergrowth(parent, centre, radius, rng, density, avoid_rects, placed, colliders)
 	return colliders
 
@@ -1081,7 +1094,10 @@ static func _scatter_undergrowth(parent: Node, centre: Vector3, radius: float,
 		bx.append(_xf(pos + Vector3(0, 0.42 * s, 0), rng.randf() * TAU,
 			Vector3(s, s * rng.randf_range(0.55, 0.8), s)))
 		bc.append(_tree_tint(rng).lightened(rng.randf_range(0.0, 0.12)))
-	_add_multimesh(parent, _vertex_color_mesh(bush_mesh), bx, bc)
+	# Bushes sit under the canopy: their shadow blobs are invisible,
+	# their shadow-pass draws are not. Cast off, cull at 115 m.
+	_add_multimesh(parent, _vertex_color_mesh(bush_mesh), bx, bc, false,
+		radius + 115.0)
 	# Ferns: crossed alpha-scissor leaf cards.
 	var fern_n := clampi(int(radius * radius * 0.05 * density), 0, 320)
 	var fx: Array = []
@@ -1093,7 +1109,7 @@ static func _scatter_undergrowth(parent: Node, centre: Vector3, radius: float,
 		var s := rng.randf_range(0.7, 1.5)
 		fx.append(_xf(pos, rng.randf() * TAU, Vector3(s, s, s)))
 		fc.append(Color(0.8, 1.0, 0.8) * rng.randf_range(0.7, 1.05))
-	_add_multimesh(parent, _fern_mesh(), fx, fc, false)
+	_add_multimesh(parent, _fern_mesh(), fx, fc, false, radius + 72.0)
 	# Fallen logs (bark cylinders lying down) + colliders.
 	var log_mesh := CylinderMesh.new()
 	log_mesh.top_radius = 0.30
@@ -1113,7 +1129,7 @@ static func _scatter_undergrowth(parent: Node, centre: Vector3, radius: float,
 		lx.append(Transform3D(basis.scaled(Vector3(s, s, s)),
 			pos + Vector3(0, 0.30 * s, 0)))
 		colliders.append({"pos": pos, "radius": 0.9 * s})
-	_add_multimesh(parent, log_mesh, lx)
+	_add_multimesh(parent, log_mesh, lx, [], true, radius + 150.0)
 	# Mushroom clusters at tree feet.
 	var mush := _tinted_mesh("res://assets/floor2/kenney-nature-kit/mushroom_redTall.glb")
 	if mush:
@@ -1124,7 +1140,7 @@ static func _scatter_undergrowth(parent: Node, centre: Vector3, radius: float,
 				continue
 			var s := rng.randf_range(1.4, 2.6)
 			mx.append(_xf(pos, rng.randf() * TAU, Vector3(s, s, s)))
-		_add_multimesh(parent, mush, mx, [], false)
+		_add_multimesh(parent, mush, mx, [], false, radius + 60.0)
 	# Rocks mixed into the forest floor.
 	colliders.append_array(_rock_instances(parent, centre, radius,
 		clampi(int(radius * 0.35 * density), 0, 60), rng, avoid))
@@ -1211,7 +1227,8 @@ static func _rock_instances(parent: Node, centre: Vector3, radius: float,
 		if s > 3.4 or (path.contains("rock_tall") and s > 1.6):
 			colliders.append({"pos": pos, "radius": 0.42 * s})
 	for path in per:
-		_add_multimesh(parent, _tinted_mesh(path), per[path]["xf"], per[path]["col"])
+		_add_multimesh(parent, _tinted_mesh(path), per[path]["xf"],
+			per[path]["col"], true, radius + 175.0)
 	return colliders
 
 
@@ -1269,8 +1286,8 @@ static func scatter_meadow_flowers(parent: Node, centre: Vector3, radius: float,
 		sx.append(_xf(pos + Vector3(0, 0.21 * s, 0), 0.0, Vector3(s, s, s)))
 		hx.append(_xf(pos + Vector3(0, 0.45 * s, 0), 0.0, Vector3(s, s * 0.8, s)))
 		hc.append(palette[rng.randi_range(0, palette.size() - 1)])
-	_add_multimesh(parent, stem_mesh, sx, [], false)
-	_add_multimesh(parent, head_mesh, hx, hc, false)
+	_add_multimesh(parent, stem_mesh, sx, [], false, radius + 78.0)
+	_add_multimesh(parent, head_mesh, hx, hc, false, radius + 78.0)
 
 
 ## One hero tree (town square / village green): layered model + leaf crown
@@ -1285,7 +1302,7 @@ static func hero_tree(parent: Node, pos: Vector3, scale_v: float = 1.0,
 	var scene: PackedScene = load("res://assets/props/trees_A_large.gltf")
 	if scene:
 		var inst := scene.instantiate() as Node3D
-		inst.scale = Vector3.ONE * 5.2 * scale_v
+		inst.scale = Vector3(3.2, 9.5, 3.2) * scale_v
 		inst.rotation.y = rng.randf() * TAU
 		root.add_child(inst)
 	var crown_mat := leaf_material(Color(0.92, 1.0, 0.9))
@@ -1301,7 +1318,7 @@ static func hero_tree(parent: Node, pos: Vector3, scale_v: float = 1.0,
 		mi.mesh = sm
 		var a := rng.randf() * TAU
 		mi.position = Vector3(cos(a) * 1.3 * scale_v,
-			rng.randf_range(4.4, 6.0) * scale_v, sin(a) * 1.3 * scale_v)
+			rng.randf_range(6.5, 8.5) * scale_v, sin(a) * 1.3 * scale_v)
 		mi.scale.y = 0.78
 		root.add_child(mi)
 	# Trunk flare + root mound so it sits in the ground, not on it.
@@ -1332,6 +1349,10 @@ void vertex() {
 	blade_uv = UV;
 	tint = COLOR.rgb;
 	vec3 world_pos = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	// Distance shrink: tufts fade out 55-90 m instead of shimmering
+	// as sub-pixel stripes against the ground texture (layer glitch).
+	float cam_dist = distance(world_pos, CAMERA_POSITION_WORLD);
+	VERTEX.y *= clamp(1.0 - (cam_dist - 55.0) / 35.0, 0.0, 1.0);
 	float phase = world_pos.x * 0.35 + world_pos.z * 0.27;
 	float sway = sin(TIME * wind_speed + phase) + 0.5 * sin(TIME * wind_speed * 2.3 + phase * 1.7);
 	float bend = UV.y * UV.y;
@@ -1393,6 +1414,7 @@ static func _tuft_mesh() -> Mesh:
 ## count 6000 over radius 60 reads lush at 720p on UHD; shadows off.
 static func grass_field(parent: Node, centre: Vector3, radius: float,
 		count: int, seed_v: int, avoid_rects: Array = []) -> MultiMeshInstance3D:
+	_ensure_batcher(parent)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
 	count = clampi(count, 0, 20000)
@@ -1419,7 +1441,8 @@ static func grass_field(parent: Node, centre: Vector3, radius: float,
 		var v := rng.randf_range(0.58, 0.98)
 		var warm := rng.randf_range(-0.04, 0.10)
 		cols.append(Color(v * (0.92 + warm), v, v * (0.88 - warm * 0.4)))
-	return _add_multimesh(parent, _tuft_mesh(), xf, cols, false)
+	return _add_multimesh(parent, _tuft_mesh(), xf, cols, false,
+		radius + 95.0)
 
 
 # ------------------------------------------------------------------ water --
@@ -1532,17 +1555,19 @@ static func lake_shore(parent: Node, centre: Vector3, radius: float,
 	var sand := MeshInstance3D.new()
 	sand.mesh = _ring_mesh(radius * 0.94, radius * 1.22)
 	sand.mesh.surface_set_material(0, sand_material(Color.WHITE, 10.0))
-	sand.position.y = 0.015
+	sand.position.y = 0.03
+	sand.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(sand)
 	var wet := MeshInstance3D.new()
 	wet.mesh = _ring_mesh(radius * 0.90, radius * 0.99)
 	wet.mesh.surface_set_material(0, sand_material(Color(0.62, 0.56, 0.48), 10.0))
-	wet.position.y = 0.03
+	wet.position.y = 0.07
+	wet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(wet)
 	var water := MeshInstance3D.new()
 	water.mesh = _disc_mesh(radius)
 	water.mesh.surface_set_material(0, water_material())
-	water.position.y = 0.06
+	water.position.y = 0.12
 	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(water)
 	# Reeds around the waterline (crossed leaf cards, tall + thin).
@@ -1555,7 +1580,7 @@ static func lake_shore(parent: Node, centre: Vector3, radius: float,
 		var s := rng.randf_range(1.1, 2.0)
 		rx.append(_xf(pos, rng.randf() * TAU, Vector3(s * 0.4, s * 1.05, s * 0.4)))
 		rc.append(Color(0.75, 0.95, 0.62) * rng.randf_range(0.75, 1.05))
-	_add_multimesh(root, _fern_mesh(), rx, rc, false)
+	_add_multimesh(root, _fern_mesh(), rx, rc, false, radius + 72.0)
 	# Lily pads + a few blooms.
 	var pad_mesh := CylinderMesh.new()
 	pad_mesh.top_radius = 0.42
@@ -1572,9 +1597,9 @@ static func lake_shore(parent: Node, centre: Vector3, radius: float,
 		var a := rng.randf() * TAU
 		var r := sqrt(rng.randf()) * radius * 0.82
 		var s := rng.randf_range(0.6, 1.5)
-		px.append(_xf(Vector3(cos(a) * r, 0.085, sin(a) * r),
+		px.append(_xf(Vector3(cos(a) * r, 0.155, sin(a) * r),
 			rng.randf() * TAU, Vector3(s, 1.0, s)))
-	_add_multimesh(root, pad_mesh, px, [], false)
+	_add_multimesh(root, pad_mesh, px, [], false, radius + 90.0)
 	scatter_meadow_flowers(root, Vector3.ZERO, radius * 0.7, 10, rng.randi())
 	return _rock_instances(parent, centre, radius * 1.15,
 		clampi(int(radius * 0.8), 4, 30), rng, [])
@@ -1592,7 +1617,8 @@ static func path_strip(parent: Node, from: Vector3, to: Vector3, width: float,
 	bmesh.size = Vector2(width + 0.9, length + 0.4)
 	bmesh.material = path_material(Color(0.52, 0.50, 0.44), maxf(2.0, length / 7.0))
 	border.mesh = bmesh
-	border.position = Vector3(mid.x, maxf(from.y, to.y) + 0.028, mid.z)
+	border.position = Vector3(mid.x, maxf(from.y, to.y) + 0.045, mid.z)
+	border.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	border.rotation.y = atan2(to.x - from.x, to.z - from.z)
 	parent.add_child(border)
 	var mi := MeshInstance3D.new()
@@ -1600,7 +1626,11 @@ static func path_strip(parent: Node, from: Vector3, to: Vector3, width: float,
 	mesh.size = Vector2(width, length)
 	mesh.material = mat if mat else path_material(Color.WHITE, maxf(2.0, length / 7.0))
 	mi.mesh = mesh
-	mi.position = Vector3(mid.x, maxf(from.y, to.y) + 0.035, mid.z)
+	# 95 mm proud of the ground with a 45 mm border step: reads as a
+	# built path edge, and the 50 mm layer gap survives depth-buffer
+	# precision at plaza viewing distances (7 mm did not: flicker).
+	mi.position = Vector3(mid.x, maxf(from.y, to.y) + 0.095, mid.z)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.rotation.y = atan2(to.x - from.x, to.z - from.z)
 	parent.add_child(mi)
 	return mi
@@ -1614,12 +1644,14 @@ static func plaza_disc(parent: Node, centre: Vector3, radius: float) -> Node3D:
 	var disc := MeshInstance3D.new()
 	disc.mesh = _disc_mesh(radius, 48)
 	disc.mesh.surface_set_material(0, cobble_material(Color.WHITE, radius / 1.6))
-	disc.position.y = 0.04
+	disc.position.y = 0.10
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(disc)
 	var trim := MeshInstance3D.new()
 	trim.mesh = _ring_mesh(radius * 0.99, radius * 1.07, 48)
 	trim.mesh.surface_set_material(0, stone_material(Color(0.8, 0.8, 0.82), 6.0))
-	trim.position.y = 0.045
+	trim.position.y = 0.145
+	trim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(trim)
 	return root
 
@@ -1630,7 +1662,8 @@ static func ground_disc(parent: Node, centre: Vector3, radius: float,
 	var mi := MeshInstance3D.new()
 	mi.mesh = _disc_mesh(radius, 56)
 	mi.mesh.surface_set_material(0, ground_material(tint, radius / 2.6))
-	mi.position = centre + Vector3(0, 0.02, 0)
+	mi.position = centre + Vector3(0, 0.03, 0)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 	return mi
 
@@ -1639,8 +1672,8 @@ static func ground_disc(parent: Node, centre: Vector3, radius: float,
 ## Distant silhouette mountain ring: two ridges, vertex-coloured
 ## blue-grey with snow above the line, one draw call, fog does the rest.
 ## Sits far outside gameplay; cast/receive shadow off.
-static func distant_mountains(parent: Node, radius: float = 430.0,
-		seed_v: int = 31, height: float = 78.0) -> MeshInstance3D:
+static func distant_mountains(parent: Node, radius: float = 295.0,
+		seed_v: int = 31, height: float = 54.0) -> MeshInstance3D:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
 	var noise := FastNoiseLite.new()
@@ -1753,7 +1786,7 @@ static func _particle_quad(size: float, tint: Color, additive: bool) -> Mesh:
 static func chimney_smoke(parent: Node, pos: Vector3, scale_v: float = 1.0) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	p.position = pos
-	p.amount = 22
+	p.amount = 16
 	p.lifetime = 4.5
 	p.preprocess = 4.5
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
@@ -1780,7 +1813,7 @@ static func fireflies(parent: Node, centre: Vector3, radius: float = 26.0,
 		count: int = 42) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	p.position = centre + Vector3(0, 1.6, 0)
-	p.amount = clampi(count, 4, 90)
+	p.amount = clampi(count, 4, 60)
 	p.lifetime = 6.0
 	p.preprocess = 6.0
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
@@ -1811,7 +1844,7 @@ static func pollen(parent: Node, centre: Vector3, radius: float = 20.0,
 		count: int = 60) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	p.position = centre + Vector3(0, 2.0, 0)
-	p.amount = clampi(count, 4, 120)
+	p.amount = clampi(count, 4, 80)
 	p.lifetime = 8.0
 	p.preprocess = 8.0
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
@@ -1860,3 +1893,552 @@ static func falling_leaves(parent: Node, centre: Vector3, radius: float = 9.0,
 	p.mesh = _particle_quad(0.22, Color(0.9, 0.58, 0.22, 1.0), false)
 	parent.add_child(p)
 	return p
+
+# ------------------------------------------------------- static batching --
+## Lane 2 (world performance): runtime static-geometry batcher.
+##
+## Why runtime instead of editing every builder in main.gd: houses,
+## villages, the palace, landmarks, chunk ruins and props are all built
+## by main.gd (coordinator-owned, parallel lanes) from hundreds of
+## individual _box()/_sphere()/_model() MeshInstance3D nodes. Each one is
+## a draw call in the main pass AND in every directional-shadow split,
+## which is how the town reached ~5.6k draw calls. This batcher is
+## hooked from grass_field()/scatter_forest() (calls main.gd already
+## makes), scans the host tree a few times a second, and merges every
+## *static* MeshInstance3D into one ArrayMesh per (40 m cell, material,
+## shadow-casting flag, interior flag). Dynamic content (player,
+## enemies, villagers, adventurers, animals, dragons, horse, doors,
+## windmill/waterwheel, loot, projectiles, trajectory, bars, moon) is
+## excluded via the host's own registries plus a two-scan transform
+## stability check, so nothing that moves is ever merged. Merging is
+## lossless: same meshes, same materials, same world transforms, same
+## UVs/normals; only the node count changes.
+##
+## It also applies the cheap culling the builders never set:
+##  * sun shadow: 2 splits (was engine-default 4), 125 m max distance
+##  * camera near/far 0.12/460 (was 0.05/340: mountains at 430 m and
+##    stars at 420 m were beyond the far plane, and the near/far ratio
+##    starved depth precision -> z-fighting on overlapping ground layers)
+##  * shadow casters off for small props, flat ground slabs, island
+##    undersides and house interiors (roof already shadows those)
+##  * visibility ranges on merged cells, labels, actor models and
+##    small-instance MultiMeshes (chunk tufts/flowers)
+##  * distance toggling for chimney smoke / fireflies / pollen and for
+##    fireplace/chandelier omni lights (lamp lights are main.gd-managed)
+##  * AnimationPlayer.active off for far NPCs/enemies (poses freeze at
+##    >110 m where they are a few pixels; boss/villains excluded)
+
+static var _batcher_inst: Node = null
+
+
+static func _ensure_batcher(parent: Node) -> void:
+	if parent == null or not is_instance_valid(parent):
+		return
+	if _batcher_inst != null and is_instance_valid(_batcher_inst):
+		return
+	for child in parent.get_children():
+		if child.name == "WVBatcher":
+			_batcher_inst = child
+			return
+	var b := Batcher.new()
+	b.name = "WVBatcher"
+	b.host = parent
+	for m in building_materials().values():
+		if m is Material:
+			b.shared_mat_ids[(m as Material).get_instance_id()] = true
+	parent.add_child(b)
+	_batcher_inst = b
+
+
+class Batcher:
+	extends Node
+
+	const CELL := 64.0
+	const SCAN_INTERVAL := 0.6
+
+	var host: Node
+	var shared_mat_ids := {}
+	var _scan_t := 1.0
+	var _configured := false
+	var _seen := {}          # instance_id -> Transform3D at first sight
+	var _groups := {}        # key -> group Dictionary
+	var _merged_root: Node3D
+	var _merged_total := 0
+	var _reported := false
+
+	func _process(delta: float) -> void:
+		_scan_t -= delta
+		if _scan_t > 0.0:
+			return
+		_scan_t = SCAN_INTERVAL
+		if host == null or not is_instance_valid(host):
+			return
+		if not _configured:
+			_configure()
+		_scan()
+		_cull_by_distance()
+
+	# -- one-time renderer setup the builders left at engine defaults --
+	func _configure() -> void:
+		var sun: DirectionalLight3D = host.get("sun_light")
+		var cam: Camera3D = host.get("camera")
+		if sun == null and cam == null:
+			return  # host not built yet; retry next scan
+		_configured = true
+		if sun:
+			sun.directional_shadow_mode = \
+				DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			sun.directional_shadow_max_distance = 125.0
+			sun.directional_shadow_split_1 = 0.16
+			sun.directional_shadow_fade_start = 0.82
+			sun.shadow_bias = 0.04
+			sun.shadow_normal_bias = 0.7
+			sun.shadow_blur = 1.2
+		if cam:
+			cam.near = 0.12
+			cam.far = 460.0
+
+	func _excluded_roots() -> Dictionary:
+		var roots := {}
+		var add := func(n: Variant) -> void:
+			if n is Node and is_instance_valid(n):
+				roots[(n as Node).get_instance_id()] = true
+		add.call(host.get("player"))
+		add.call(host.get("moon_node"))
+		add.call(host.get("_windmill_blades"))
+		add.call(host.get("_waterwheel"))
+		add.call(host.get("waypoint_marker"))
+		add.call(host.get("traj_ring"))
+		add.call(host.get("traj_aoe_ring"))
+		add.call(host.get("traj_beam"))
+		add.call(host.get("lock_marker"))
+		add.call(host.get("portal_node"))
+		add.call(host.get("cape_node"))
+		var horse: Dictionary = host.get("horse")
+		if horse is Dictionary and not horse.is_empty():
+			add.call(horse.get("node"))
+		for key in ["enemies", "animals", "villagers", "adventurers",
+				"dragons", "loot", "xp_orbs", "projectiles", "effects",
+				"player_projectiles", "enemy_projectiles"]:
+			var arr: Variant = host.get(key)
+			if arr is Array:
+				for entry in arr:
+					if entry is Dictionary:
+						add.call(entry.get("node"))
+						add.call(entry.get("bar_root"))
+		var dots: Variant = host.get("traj_dots")
+		if dots is Array:
+			for d in dots:
+				add.call(d)
+		var houses: Variant = host.get("houses")
+		if houses is Array:
+			for h in houses:
+				if h is Dictionary:
+					add.call(h.get("door_pivot"))
+		var gates: Variant = host.get("gates")
+		if gates is Array:
+			for g in gates:
+				if g is Dictionary and g.get("doors") is Array:
+					for pivot in g.doors:
+						add.call(pivot)
+		var remote: Variant = host.get("remote_players")
+		if remote is Dictionary:
+			for k in remote:
+				if remote[k] is Dictionary:
+					add.call(remote[k].get("node"))
+		return roots
+
+	func _actor_roots() -> Array:
+		var out: Array = []
+		for key in ["enemies", "animals", "villagers", "adventurers"]:
+			var arr: Variant = host.get(key)
+			if arr is Array:
+				for entry in arr:
+					if entry is Dictionary and entry.get("node") is Node:
+						out.append(entry)
+		return out
+
+	func _protected_materials() -> Dictionary:
+		# Materials main.gd mutates at runtime (roof fade, glow pulse):
+		# merging would freeze one house's roof state into a shared mesh.
+		var mats := {}
+		var glow: Variant = host.get("glow_mats")
+		if glow is Array:
+			for m in glow:
+				if m is Material:
+					mats[(m as Material).get_instance_id()] = true
+		var shared := shared_mat_ids
+		var houses: Variant = host.get("houses")
+		if houses is Array:
+			for h in houses:
+				if h is Dictionary and h.get("roof_mats") is Array:
+					for m in h.roof_mats:
+						if m is Material and not shared.has(
+								(m as Material).get_instance_id()):
+							mats[(m as Material).get_instance_id()] = true
+		return mats
+
+	func _scan() -> void:
+		if _merged_root == null or not is_instance_valid(_merged_root):
+			_merged_root = Node3D.new()
+			_merged_root.name = "WVMergedStatic"
+			host.add_child(_merged_root)
+		var excluded := _excluded_roots()
+		var protected := _protected_materials()
+		var chunk_roots := {}
+		var chunks: Variant = host.get("chunks")
+		if chunks is Dictionary:
+			for coord in chunks:
+				if chunks[coord] is Dictionary \
+						and chunks[coord].get("node") is Node:
+					chunk_roots[(chunks[coord].node as Node)
+						.get_instance_id()] = coord
+		_prune_unloaded_chunks(chunks if chunks is Dictionary else {})
+		var stack: Array = []
+		for child in host.get_children():
+			stack.append([child, null])
+		while not stack.is_empty():
+			var entry: Array = stack.pop_back()
+			var node: Node = entry[0]
+			var chunk_coord: Variant = entry[1]
+			if chunk_roots.has(node.get_instance_id()):
+				chunk_coord = chunk_roots[node.get_instance_id()]
+			if node == self or node == _merged_root:
+				continue
+			if excluded.has(node.get_instance_id()):
+				continue
+			if node is CanvasLayer or node is Control:
+				continue
+			for child in node.get_children():
+				stack.append([child, chunk_coord])
+			if node is MeshInstance3D:
+				_consider(node as MeshInstance3D, protected, chunk_coord)
+			elif node is MultiMeshInstance3D:
+				_tune_multimesh(node as MultiMeshInstance3D)
+			elif node is Label3D:
+				_tune_label(node as Label3D, 85.0)
+		_flush_groups()
+		_tune_actors()
+		if not _reported and _merged_total > 0:
+			_reported = true
+			print("[WVBatcher] merged ", _merged_total,
+				" static instances into ", _groups.size(), " cell groups")
+
+	func _tune_label(label: Label3D, vis_end: float) -> void:
+		if label.has_meta("wv_tuned"):
+			return
+		label.set_meta("wv_tuned", true)
+		label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if label.visibility_range_end <= 0.0:
+			label.visibility_range_end = vis_end
+
+	func _tune_multimesh(mmi: MultiMeshInstance3D) -> void:
+		if mmi.has_meta("wv_tuned") or mmi.multimesh == null:
+			return
+		var mm := mmi.multimesh
+		if mm.mesh == null or mm.instance_count == 0:
+			return
+		mmi.set_meta("wv_tuned", true)
+		# Sample instance origins/scales: spread decides whether a
+		# visibility range is safe (range is measured from node origin).
+		var lo := Vector3.INF
+		var hi := -Vector3.INF
+		var scale_sum := 0.0
+		var samples := mini(mm.instance_count, 96)
+		for i in samples:
+			var xf := mm.get_instance_transform(
+				int(float(i) / float(samples) * float(mm.instance_count - 1))
+				if mm.instance_count > 1 else 0)
+			lo = lo.min(xf.origin)
+			hi = hi.max(xf.origin)
+			scale_sum += xf.basis.get_scale().length() / sqrt(3.0)
+		var avg_scale := scale_sum / float(samples)
+		var mesh_size := mm.mesh.get_aabb().size
+		var inst_h := mesh_size.y * avg_scale
+		var spread := Vector2(hi.x - lo.x, hi.z - lo.z).length()
+		var centre_dist := Vector2((lo.x + hi.x) * 0.5,
+			(lo.z + hi.z) * 0.5).length()
+		# Sky layers (stars) and other far-flung instances never cast.
+		if centre_dist > 220.0 or lo.y > 60.0:
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# Small ground detail (chunk tufts/flowers, ferns, mushrooms):
+		# shadow blobs are invisible, shadow-pass draws are not.
+		elif inst_h < 0.95 and mesh_size.x * avg_scale < 2.2:
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if mmi.visibility_range_end <= 0.0 and spread < 62.0:
+			if inst_h < 1.0:
+				mmi.visibility_range_end = 85.0
+			elif inst_h < 2.6:
+				mmi.visibility_range_end = 135.0
+			else:
+				mmi.visibility_range_end = 195.0
+
+	func _tune_actors() -> void:
+		var player: Node3D = host.get("player")
+		for entry in _actor_roots():
+			var root: Node3D = entry.node
+			if not is_instance_valid(root):
+				continue
+			if not root.has_meta("wv_actor_tuned"):
+				root.set_meta("wv_actor_tuned", true)
+				var stack: Array = [root]
+				while not stack.is_empty():
+					var n: Node = stack.pop_back()
+					for c in n.get_children():
+						stack.append(c)
+					if n is MeshInstance3D:
+						var mi := n as MeshInstance3D
+						if mi.visibility_range_end <= 0.0:
+							mi.visibility_range_end = 175.0
+					elif n is Label3D:
+						_tune_label(n as Label3D, 75.0)
+			# Freeze far-away skeletal animation (CPU skinning + anim
+			# evaluation); boss/villain poses stay live as landmarks.
+			var anim: Variant = entry.get("anim")
+			if player and anim is AnimationPlayer and is_instance_valid(anim) \
+					and not bool(entry.get("boss", false)):
+				var dist := root.global_position.distance_to(
+					player.global_position)
+				(anim as AnimationPlayer).active = dist < 115.0
+
+	func _cull_by_distance() -> void:
+		var player: Node3D = host.get("player")
+		if player == null or not is_instance_valid(player):
+			return
+		var ppos := player.global_position
+		var lamp_ids := {}
+		var lamps: Variant = host.get("lamp_lights")
+		if lamps is Array:
+			for e in lamps:
+				if e is Dictionary and e.get("light") is Node:
+					lamp_ids[(e.light as Node).get_instance_id()] = true
+		var stack: Array = []
+		for child in host.get_children():
+			stack.append(child)
+		while not stack.is_empty():
+			var node: Node = stack.pop_back()
+			if node is CanvasLayer or node is Control or node == _merged_root:
+				continue
+			for child in node.get_children():
+				stack.append(child)
+			if node is CPUParticles3D:
+				var p := node as CPUParticles3D
+				if not p.one_shot and p.amount <= 96:
+					var near := p.global_position.distance_squared_to(ppos) \
+						< 115.0 * 115.0
+					if p.visible != near:
+						p.visible = near
+						p.emitting = near
+			elif node is OmniLight3D:
+				var light := node as OmniLight3D
+				if not lamp_ids.has(light.get_instance_id()):
+					var near := light.global_position \
+						.distance_squared_to(ppos) < 65.0 * 65.0
+					if light.visible != near:
+						light.visible = near
+
+	func _mat_key(mat: Material) -> String:
+		if mat is StandardMaterial3D:
+			var m := mat as StandardMaterial3D
+			return "std|%s|%d|%.3f|%.3f|%d|%s|%.2f|%d|%d|%.2f|%d|%d|%s|%d|%d|%.2f|%d|%d|%d|%d" % [
+				m.albedo_color.to_html(),
+				m.albedo_texture.get_instance_id() if m.albedo_texture else 0,
+				m.roughness, m.metallic,
+				1 if m.emission_enabled else 0,
+				m.emission.to_html(), m.emission_energy_multiplier,
+				m.shading_mode, m.transparency, m.alpha_scissor_threshold,
+				m.cull_mode, 1 if m.vertex_color_use_as_albedo else 0,
+				m.uv1_scale, m.texture_filter,
+				m.normal_texture.get_instance_id() if m.normal_texture else 0,
+				m.normal_scale, 1 if m.normal_enabled else 0,
+				m.blend_mode, m.depth_draw_mode, m.render_priority]
+		return "mat%d" % mat.get_instance_id()
+
+	func _inside_house(pos: Vector3) -> bool:
+		var houses: Variant = host.get("houses")
+		if not (houses is Array):
+			return false
+		for h in houses:
+			if not (h is Dictionary) or not h.has("pos"):
+				continue
+			var local: Vector3 = Basis(Vector3.UP,
+				-float(h.get("rot_y", 0.0))) * (pos - (h.pos as Vector3))
+			if absf(local.x) < 4.6 and absf(local.z) < 4.1 \
+					and pos.y > -0.5 and pos.y < 4.2:
+				return true
+		return false
+
+	func _consider(mi: MeshInstance3D, protected: Dictionary,
+			chunk_coord: Variant = null) -> void:
+		if mi.has_meta("wv_done") or mi.mesh == null or not mi.visible:
+			return
+		if not mi.is_visible_in_tree():
+			return
+		var id := mi.get_instance_id()
+		var xf := mi.global_transform
+		if not _seen.has(id):
+			_seen[id] = xf
+			return  # first sight: let builder code finish mutating it
+		var prev: Transform3D = _seen[id]
+		if prev.origin.distance_squared_to(xf.origin) > 0.000001 \
+				or not prev.basis.is_equal_approx(xf.basis):
+			_seen[id] = xf
+			return  # moved between scans: not static (yet)
+		mi.set_meta("wv_done", true)
+		_seen.erase(id)
+		if mi.skin != null:
+			return
+		var mesh := mi.mesh
+		if mesh is ArrayMesh \
+				and (mesh as ArrayMesh).get_blend_shape_count() > 0:
+			return
+		if xf.basis.determinant() <= 0.0:
+			return
+		var aabb := xf * mesh.get_aabb()
+		var max_dim := maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z))
+		# Effective material per surface; bail on anything dynamic,
+		# transparent-sorted, billboarded or shader-driven.
+		var surf_mats: Array = []
+		for s in mesh.get_surface_count():
+			var mat: Material = mi.material_override
+			if mat == null:
+				mat = mi.get_surface_override_material(s)
+			if mat == null:
+				mat = mesh.surface_get_material(s)
+			if mat == null or protected.has(mat.get_instance_id()):
+				return
+			if mat is ShaderMaterial:
+				return
+			if mat is StandardMaterial3D:
+				var sm := mat as StandardMaterial3D
+				if sm.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA \
+						or sm.transparency == \
+							BaseMaterial3D.TRANSPARENCY_ALPHA_HASH \
+						or sm.billboard_mode != \
+							BaseMaterial3D.BILLBOARD_DISABLED \
+						or sm.no_depth_test:
+					return
+				if sm.vertex_color_use_as_albedo:
+					var arrays := mesh.surface_get_arrays(s)
+					if arrays.size() <= Mesh.ARRAY_COLOR \
+							or arrays[Mesh.ARRAY_COLOR] == null:
+						return
+			surf_mats.append(mat)
+		var interior := _inside_house(aabb.get_center())
+		var cast := mi.cast_shadow != \
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if max_dim < 0.85:
+			cast = false  # books, candles, knobs, emblems
+		if aabb.size.y < 0.55 and aabb.size.x * aabb.size.z > 30.0:
+			cast = false  # ground/path/plaza/courtyard slabs
+		if aabb.get_center().y < -1.5 and aabb.size.y > 4.0:
+			cast = false  # island underside cones
+		if interior:
+			cast = false  # roof shadows the interior already
+		var centre := aabb.get_center()
+		var big := aabb.size.x > 55.0 or aabb.size.z > 55.0
+		var cell := Vector2i(floori(centre.x / CELL), floori(centre.z / CELL))
+		for s in mesh.get_surface_count():
+			var mat: Material = surf_mats[s]
+			var key := "%s|%s|%d|%d|%s" % [
+				"big" if big else str(cell), _mat_key(mat),
+				1 if cast else 0, 1 if interior else 0,
+				"vc" if (mat is StandardMaterial3D and
+					(mat as StandardMaterial3D).vertex_color_use_as_albedo)
+					else ""]
+			if not _groups.has(key):
+				_groups[key] = {
+					"mat": mat, "cast": cast, "interior": interior,
+					"big": big,
+					"centre": Vector3(centre.x, 0, centre.z) if big else
+						Vector3((cell.x + 0.5) * CELL, 0,
+							(cell.y + 0.5) * CELL),
+					"items": [], "pending": [], "mi": null,
+					"max_dim": 0.0, "aabb": AABB(),
+				}
+			var group: Dictionary = _groups[key]
+			group.max_dim = maxf(float(group.max_dim), max_dim)
+			group.pending.append({
+				"node": mi, "mesh": mesh, "surf": s, "xf": xf,
+				"aabb": aabb, "chunk": chunk_coord,
+			})
+
+	func _prune_unloaded_chunks(chunks: Dictionary) -> void:
+		# Chunk ground/ruins merged into cell groups must not outlive
+		# their chunk: on unload, drop those items and rebuild, or the
+		# regenerated chunk would double-draw (z-fight) forever.
+		for key in _groups:
+			var group: Dictionary = _groups[key]
+			var kept: Array = []
+			var dropped := false
+			for item in group.items:
+				if item.chunk != null and not chunks.has(item.chunk):
+					dropped = true
+				else:
+					kept.append(item)
+			if dropped:
+				group.items = kept
+				if kept.is_empty():
+					if group.mi != null and is_instance_valid(group.mi):
+						(group.mi as Node).queue_free()
+					group.mi = null
+				else:
+					_rebuild(group)
+
+	func _flush_groups() -> void:
+		for key in _groups:
+			var group: Dictionary = _groups[key]
+			if group.pending.is_empty():
+				continue
+			# Lone items merge too: same draw count, but they gain the
+			# cast/visibility tuning, and multi-surface models never
+			# end up half-merged (original freed, one surface pending).
+			for item in group.pending:
+				group.items.append(item)
+				var node: Node = item.node
+				if is_instance_valid(node) and not node.has_meta("wv_freed"):
+					node.set_meta("wv_freed", true)
+					node.queue_free()
+					_merged_total += 1
+			group.pending.clear()
+			_rebuild(group)
+
+	func _rebuild(group: Dictionary) -> void:
+		var centre: Vector3 = group.centre
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var merged_aabb := AABB()
+		var first := true
+		for item in group.items:
+			var rel := Transform3D(Basis.IDENTITY, -centre) \
+				* (item.xf as Transform3D)
+			st.append_from(item.mesh, item.surf, rel)
+			var local_aabb: AABB = Transform3D(Basis.IDENTITY, -centre) \
+				* (item.aabb as AABB)
+			merged_aabb = local_aabb if first \
+				else merged_aabb.merge(local_aabb)
+			first = false
+		var mesh := st.commit()
+		if mesh == null:
+			return
+		mesh.surface_set_material(0, group.mat)
+		var mi: MeshInstance3D = group.mi
+		if mi == null or not is_instance_valid(mi):
+			mi = MeshInstance3D.new()
+			mi.name = "MergedCell"
+			_merged_root.add_child(mi)
+			group.mi = mi
+		mi.mesh = mesh
+		mi.position = centre
+		mi.custom_aabb = merged_aabb.grow(0.5)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
+			if group.cast else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if group.big:
+			mi.visibility_range_end = 0.0
+		elif group.interior:
+			mi.visibility_range_end = 115.0
+		elif not group.cast and float(group.max_dim) < 2.0:
+			mi.visibility_range_end = 180.0
+		else:
+			mi.visibility_range_end = 235.0
+		mi.visibility_range_end_margin = 12.0

@@ -3,7 +3,16 @@ extends Control
 ## dark outline so it reads on sky and grass. Gold diamond on soft lock-on,
 ## expand pulse on cast, tighter in FPP, catapult power arc + bar while
 ## charging a power in first-person aim mode.
+##
+## CROSSHAIR REMOVED per user playtest 2026-12-19 ("remove the crosshair,
+## we will fix it later"): crosshair_enabled defaults OFF, so the ring /
+## ticks / centre dot / lock-on diamond / hitmarker are never drawn in any
+## mode (third-person, FPP aim, soft lock-on). The catapult power arc,
+## segmented power bar, POWER % text and selected-power name are NOT the
+## crosshair and still draw while charging / in FPP. To bring the reticle
+## back later, flip crosshair_enabled to true (or set it from main.gd).
 
+var crosshair_enabled := false  # master flag, default OFF (see above)
 var locked := false
 var fpp := false
 var charging := false
@@ -35,7 +44,7 @@ func _text(txt: String, pos: Vector2, font_size: int, color: Color) -> void:
 
 
 func _process(delta: float) -> void:
-	if hit_flash > 0.0:
+	if crosshair_enabled and hit_flash > 0.0:
 		hit_flash = maxf(0.0, hit_flash - delta * 5.0)
 		queue_redraw()
 
@@ -47,6 +56,19 @@ func _draw() -> void:
 	var main_col := lock_col if locked else Color(0.97, 0.98, 1.0, 0.95)
 	var outline := Color(0.02, 0.03, 0.05, 0.85)
 	var ring_r := (13.0 if fpp else 16.0) + expand
+	if crosshair_enabled:
+		_draw_reticle(c, ring_r, main_col, lock_col, outline)
+	if fpp and selected_name != "":
+		_text(selected_name, c + Vector2(0, -ring_r - 34.0), 16,
+			Color(1.0, 0.92, 0.72))
+	if charging or (fpp and power > 0.001):
+		_draw_power_ui(c, ring_r)
+
+
+## Ring + ticks + centre dot + lock-on diamond + hitmarker.
+## Only called when crosshair_enabled (currently OFF by default).
+func _draw_reticle(c: Vector2, ring_r: float, main_col: Color,
+		lock_col: Color, outline: Color) -> void:
 	# Ring: four arcs with gaps at the cardinal ticks.
 	for pass_i in 2:
 		var col := outline if pass_i == 0 else main_col
@@ -81,31 +103,31 @@ func _draw() -> void:
 			var d: Vector2 = dir.normalized()
 			draw_line(c + d * (ring_r + 2.0), c + d * (ring_r + 11.0),
 				hc, 2.6, true)
-	if fpp and selected_name != "":
-		_text(selected_name, c + Vector2(0, -ring_r - 34.0), 16,
-			Color(1.0, 0.92, 0.72))
-	if charging or (fpp and power > 0.001):
-		# Power arc around the ring.
-		var arc_r := ring_r + 24.0
-		draw_arc(c, arc_r, -PI * 0.5, PI * 1.5, 48,
-			Color(0, 0, 0, 0.55), 6.0, true)
-		var pcol := Color(0.45, 0.90, 0.40).lerp(Color(0.98, 0.35, 0.18),
-			power)
-		if power > 0.005:
-			draw_arc(c, arc_r, -PI * 0.5, -PI * 0.5 + TAU * power, 48,
-				pcol, 4.0, true)
-		# Segmented power bar under the crosshair.
-		var bw := 200.0
-		var origin := c + Vector2(-bw * 0.5, 52.0)
-		draw_rect(Rect2(origin - Vector2(3, 3), Vector2(bw + 6, 18)),
-			Color(0.02, 0.03, 0.05, 0.78))
-		for i in 10:
-			var seg := Rect2(origin + Vector2(i * (bw / 10.0) + 1, 1),
-				Vector2(bw / 10.0 - 2, 10))
-			var filled := power * 10.0 > float(i)
-			draw_rect(seg, pcol if filled else Color(1, 1, 1, 0.16))
-		_text("POWER %d%%" % int(round(power * 100.0)),
-			c + Vector2(0, 92.0), 16, Color(1, 1, 1))
-		if charging:
-			_text("pull mouse down to charge · release to launch",
-				c + Vector2(0, 114.0), 14, Color(1, 1, 1, 0.85))
+
+
+## Catapult power arc + segmented bar + POWER % (kept while crosshair off).
+func _draw_power_ui(c: Vector2, ring_r: float) -> void:
+	# Power arc around the ring.
+	var arc_r := ring_r + 24.0
+	draw_arc(c, arc_r, -PI * 0.5, PI * 1.5, 48,
+		Color(0, 0, 0, 0.55), 6.0, true)
+	var pcol := Color(0.45, 0.90, 0.40).lerp(Color(0.98, 0.35, 0.18),
+		power)
+	if power > 0.005:
+		draw_arc(c, arc_r, -PI * 0.5, -PI * 0.5 + TAU * power, 48,
+			pcol, 4.0, true)
+	# Segmented power bar under the crosshair.
+	var bw := 200.0
+	var origin := c + Vector2(-bw * 0.5, 52.0)
+	draw_rect(Rect2(origin - Vector2(3, 3), Vector2(bw + 6, 18)),
+		Color(0.02, 0.03, 0.05, 0.78))
+	for i in 10:
+		var seg := Rect2(origin + Vector2(i * (bw / 10.0) + 1, 1),
+			Vector2(bw / 10.0 - 2, 10))
+		var filled := power * 10.0 > float(i)
+		draw_rect(seg, pcol if filled else Color(1, 1, 1, 0.16))
+	_text("POWER %d%%" % int(round(power * 100.0)),
+		c + Vector2(0, 92.0), 16, Color(1, 1, 1))
+	if charging:
+		_text("pull mouse down to charge · release to launch",
+			c + Vector2(0, 114.0), 14, Color(1, 1, 1, 0.85))
