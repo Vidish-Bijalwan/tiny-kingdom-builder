@@ -149,6 +149,7 @@ func _build_world() -> void:
 	env.fog_light_color = Color(0.55, 0.74, 0.92)
 	env.fog_density = 0.0028
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 0.82
 	env_node.environment = env
 	environment_ref = env
 	add_child(env_node)
@@ -234,8 +235,8 @@ func _build_world() -> void:
 		var tuft_pos := Vector3(cos(a) * r, 0.4, sin(a) * r)
 		if absf(tuft_pos.x) < 3.2 and tuft_pos.z < 24.0:
 			tuft_pos.x += 6.0
-		var basis := Basis(Vector3.UP, randf() * TAU).scaled(Vector3.ONE * randf_range(0.7, 1.6))
-		multimesh.set_instance_transform(i, Transform3D(basis, tuft_pos))
+		var tuft_basis := Basis(Vector3.UP, randf() * TAU).scaled(Vector3.ONE * randf_range(0.7, 1.6))
+		multimesh.set_instance_transform(i, Transform3D(tuft_basis, tuft_pos))
 	var tufts := MultiMeshInstance3D.new()
 	tufts.multimesh = multimesh
 	add_child(tufts)
@@ -882,7 +883,7 @@ func _update_day_night(delta: float) -> void:
 	var elevation := sin(sun_angle)
 	if sun_light:
 		sun_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle), -35.0, 0)
-		sun_light.light_energy = clampf(elevation, 0.0, 1.0) * 1.25
+		sun_light.light_energy = clampf(elevation, 0.0, 1.0) * 0.82
 		sun_light.light_color = Color(1.0, 0.55 + clampf(elevation, 0.0, 1.0) * 0.42, 0.35 + clampf(elevation, 0.0, 1.0) * 0.6)
 		sun_light.shadow_enabled = elevation > 0.02
 	if moon_light:
@@ -896,7 +897,7 @@ func _update_day_night(delta: float) -> void:
 		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.3, 0.38, 0.45), day)
 		sky_material.ground_horizon_color = sky_material.sky_horizon_color
 	if environment_ref:
-		environment_ref.ambient_light_energy = lerpf(0.14, 0.55, day)
+		environment_ref.ambient_light_energy = lerpf(0.12, 0.36, day)
 		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.9, 0.93, 0.97), day).lerp(Color(1.0, 0.7, 0.5), dusk * 0.4)
 		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
 	if star_material:
