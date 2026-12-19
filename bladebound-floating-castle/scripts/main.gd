@@ -28,6 +28,9 @@ const ExternalAssetsRef = preload("res://scripts/external_assets.gd")
 const BBWorldCalendarRef = preload("res://scripts/world_calendar.gd")
 const BBFloorThemesRef = preload("res://scripts/floor_themes.gd")
 const BBDiveIntroRef = preload("res://scripts/dive_intro.gd")
+const WaterFxRef = preload("res://scripts/water_fx.gd")
+const ElementsFxRef = preload("res://scripts/elements_fx.gd")
+const EcosystemRef = preload("res://scripts/ecosystem.gd")
 # Round-4 integration state (surface/calendar/clock/dive/floor edge).
 var surface_fx
 var calendar
@@ -40,6 +43,20 @@ var _dive_intro_done := false
 var _fall_death_done := false
 var cave_lights: Array = []
 var _lod_queue: Array = []
+# ENV integration (E1 terrain builders + E2 water + E3 elements + E4 ecosystem).
+var water_fx
+var elements_fx
+var ecosystem
+var env_terrain_counts: Dictionary = {}
+var env_mist_root: Node3D
+var env_snapshot: Dictionary = {}
+var _env_timer := 0.0
+var _env_wetness := 0.0
+var _env_rain01 := 0.0
+var _env_season := ""
+var _env_moonlight := 0.5
+var _env_storm_dark := 0.0
+var _env_lightning_flash := 0.0
 const WORLD_RADIUS := 85.0  # town island radius; open world streams beyond it
 const CHUNK_SIZE := 40.0
 const CHUNK_RADIUS := 3  # 7x7 chunks loaded around the player
@@ -345,6 +362,10 @@ func _init_swarm_systems() -> void:
 		{"y_offset": 134.0, "width": 330.0, "height": 104.0})
 	clock_hud.set_calendar(calendar, weather.current, floor_num)
 	achievements = BBAchievementsRef.new()
+	if water_fx:
+		water_fx.setup({"audio": audio, "environment": environment_ref,
+			"camera": camera})
+	_update_env_context(0.5, true)
 	rain_particles = weather.build_rain_particles()
 	add_child(rain_particles)
 	ui_layer = CanvasLayer.new()
@@ -572,13 +593,21 @@ func _build_world() -> void:
 
 	_build_props()
 	Terrain.build_distant_terrain(self)
-	Terrain.build_river(self)
-	Terrain.build_lake(self)
+	# E2 water: river/lake presets + authored dressing (waterfall, hot
+	# spring, foam rocks, wet bands, reflections, ice, puddles, life).
+	# setup() runs again in _init_swarm_systems once audio exists.
+	water_fx = WaterFxRef.new()
+	add_child(water_fx)
+	water_fx.setup({"environment": environment_ref, "camera": camera})
+	water_fx.apply_river(Terrain.build_river(self))
+	water_fx.apply_lake(Terrain.build_lake(self))
+	colliders.append_array(water_fx.build_all(self))
 	Terrain.build_roads(self)
 	colliders.append_array(Terrain.build_bridges(self))
 	var caves := Terrain.build_caves(self)
 	colliders.append_array(caves.colliders)
 	cave_lights = caves.lights
+	_build_env_terrain()
 
 	# The gate to Floor 2, guarded by the boss.
 	_model("res://assets/kaykit/buildings/building_castle_blue.gltf",
@@ -637,11 +666,267 @@ func _build_world() -> void:
 	WV.hero_tree(self, Vector3(40, 0, -30), 1.1, 9)
 	WV.fireflies(self, Vector3(0, 1.2, 0), 60.0, 60)
 	WV.pollen(self, Vector3(0, 1.0, 10), 50.0, 50)
+	_build_env_lanes(avoid, height_fn)
 
 
 # ---- Enterable houses -------------------------------------------------------
 # Footprint 9 x 8 m, walls 3.6 m, roof peak ~6.2 m, door 1.25 x 2.3 m.
 # Character is ~1.95 m tall, so the door clears him with headroom to spare.
+
+# ---- ENV integration: E1 builders / E2 water / E3 elements / E4 ecosystem --
+
+## Distance culling for authored env dressing: visibility range on every
+## geometry child (origins are world sites, so ranges are honest). The
+## WV batcher still merges opaque statics into culled cells on top.
+func _env_cull(root: Node, range_m: float) -> int:
+	if root == null:
+		return 0
+	var n := 0
+	var stack: Array = [root]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		for child in node.get_children():
+			stack.append(child)
+		if node is GeometryInstance3D:
+			var gi := node as GeometryInstance3D
+			gi.visibility_range_end = range_m
+			gi.visibility_range_end_margin = 14.0
+			n += 1
+	return n
+
+
+func _build_env_terrain() -> void:
+	# E1 authored builders (counts kept for QA/reporting).
+	env_terrain_counts = {}
+	env_terrain_counts.merge(Terrain.build_cave_dressing(self))
+	env_terrain_counts.merge(Terrain.build_rock_formations(self))
+	env_terrain_counts.merge(Terrain.build_stepping_stones(self))
+	env_terrain_counts.merge(Terrain.build_summit_cairns(self))
+	var mist: Dictionary = Terrain.build_mist_pockets(self, Vector2.ZERO, 300.0)
+	env_mist_root = mist.get("root", null)
+	env_terrain_counts["mist_pockets"] = int(mist.get("pockets", 0))
+	_env_cull(get_node_or_null("CaveDressing"), 130.0)
+	_env_cull(get_node_or_null("RockFormations"), 250.0)
+	_env_cull(get_node_or_null("SteppingStones"), 140.0)
+	_env_cull(get_node_or_null("SummitCairns"), 280.0)
+	_env_cull(env_mist_root, 190.0)
+
+
+func _env_fire(pos: Vector3, kind: String, scale_factor: float) -> void:
+	# Physical base so the flame never floats: stone bowl for braziers,
+	# log ring for campfires. Flame/embers/light come from ElementsFx.
+	var ground := Terrain.height(pos.x, pos.z)
+	var base := Vector3(pos.x, ground, pos.z)
+	if kind == "brazier":
+		var bowl := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.62 * scale_factor
+		cm.bottom_radius = 0.30 * scale_factor
+		cm.height = 0.55 * scale_factor
+		cm.radial_segments = 10
+		cm.material = WV.stone_material(Color(0.55, 0.52, 0.48), 1.0)
+		bowl.mesh = cm
+		bowl.position = base + Vector3(0, 0.85 * scale_factor, 0)
+		bowl.visibility_range_end = 120.0
+		add_child(bowl)
+		_box(self, base + Vector3(0, 0.32 * scale_factor, 0),
+			Vector3(0.34, 0.64, 0.34) * scale_factor, Color(0.32, 0.30, 0.28))
+		elements_fx.register_fire(base + Vector3(0, 1.05 * scale_factor, 0),
+			kind, scale_factor)
+	else:
+		for i in 7:
+			var a := TAU * float(i) / 7.0
+			_sphere(self, base + Vector3(cos(a) * 0.85, 0.16, sin(a) * 0.85),
+				0.24, Color(0.45, 0.43, 0.40))
+		for i in 3:
+			var log_mi := _box(self, base + Vector3(0, 0.14 + i * 0.07, 0),
+				Vector3(1.15, 0.16, 0.20), Color(0.30, 0.19, 0.11))
+			log_mi.rotation.y = i * PI / 3.0
+		elements_fx.register_fire(base + Vector3(0, 0.22, 0), kind, scale_factor)
+	colliders.append({"pos": base, "radius": 0.95 * scale_factor})
+
+
+func _build_env_lanes(avoid: Array, height_fn: Callable) -> void:
+	# E3 elements/sky. Calendar starts in spring; context tick corrects.
+	elements_fx = ElementsFxRef.new()
+	add_child(elements_fx)
+	elements_fx.setup({"quality": 1.0, "seed": 1337})
+	# Main star dome already exists; elements phase moon replaces the
+	# main moon disc (hidden in _update_day_night) — one sky, one moon.
+	var sky_root: Node = elements_fx.get_node_or_null("ElementsSky")
+	if sky_root:
+		var dup_stars: Node = sky_root.get_node_or_null("Stars")
+		if dup_stars:
+			(dup_stars as Node3D).visible = false
+	elements_fx.thunder_now.connect(func(distance_m: float) -> void:
+		var pitch := clampf(1.05 - distance_m / 1400.0, 0.5, 1.0)
+		if audio and audio.has_method("play_sfx"):
+			audio.play_sfx("thunder", pitch)
+		else:
+			_play_sfx("lightning_strike", pitch * 0.6))
+	elements_fx.lightning_struck.connect(
+		func(_d: float, _p: Vector3) -> void:
+			_env_lightning_flash = 1.0)
+	# Authored fires: gate + plaza braziers, tavern/goblin-clearing and
+	# village campfires. Cap is 24 in ElementsFx; we register 9.
+	_env_fire(Vector3(-4.6, 0, -62.5), "brazier", 1.15)
+	_env_fire(Vector3(4.6, 0, -62.5), "brazier", 1.15)
+	_env_fire(Vector3(-9.5, 0, 27.5), "brazier", 0.95)
+	_env_fire(Vector3(9.5, 0, 27.5), "brazier", 0.95)
+	_env_fire(Vector3(-13.5, 0, 33.0), "campfire", 1.0)
+	_env_fire(Vector3(-132, 0, -330), "campfire", 1.1)
+	_env_fire(Vector3(202, 0, 148), "campfire", 1.0)
+	_env_fire(Vector3(-258, 0, -188), "campfire", 1.0)
+	_env_fire(Vector3(328, 0, -268), "campfire", 1.0)
+	# Flame/glow distance culling (sky meshes keep their own ranges).
+	var stack: Array = [elements_fx]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		for child in node.get_children():
+			stack.append(child)
+		if node is GeometryInstance3D and node.get_parent() \
+				and str(node.get_parent().name).begins_with("Fire_"):
+			(node as GeometryInstance3D).visibility_range_end = 110.0
+	# Water dressing culling (MultiMesh pools keep origin-free ranges).
+	if water_fx:
+		var wstack: Array = [water_fx]
+		while not wstack.is_empty():
+			var wnode: Node = wstack.pop_back()
+			for child in wnode.get_children():
+				wstack.append(child)
+			if wnode is MeshInstance3D:
+				(wnode as MeshInstance3D).visibility_range_end = 220.0
+				(wnode as MeshInstance3D).visibility_range_end_margin = 16.0
+	# E4 ecosystem: town meadow + Mirror Lake shore, vine-dressed ruins.
+	ecosystem = EcosystemRef.new()
+	add_child(ecosystem)
+	var season0 := "spring"
+	var meadow: Dictionary = ecosystem.populate(Vector3(0, 0, 8), 78.0,
+		"meadow", season0, 4242,
+		{"avoid": avoid, "height_fn": height_fn, "density": 0.55})
+	colliders.append_array(meadow.get("colliders", []))
+	var shore: Dictionary = ecosystem.populate(Vector3(120, -0.7, 345), 54.0,
+		"shore", season0, 5151, {"height_fn": height_fn, "density": 0.7})
+	colliders.append_array(shore.get("colliders", []))
+	# Vine walls on the temple ruins + ruined-city wall + gate pillars;
+	# vine pillar on the temple idol plinth corner.
+	ecosystem.add_vine_wall(Vector3(-160, Terrain.height(-160, -352), -352),
+		20.0, 7.5, 0.0, 99)
+	ecosystem.add_vine_wall(Vector3(-140, Terrain.height(-140, -368), -368),
+		20.0, 6.5, PI, 100)
+	ecosystem.add_vine_pillar(Vector3(-145, Terrain.height(-145, -360), -360),
+		0.85, 8.0, 98)
+	ecosystem.add_vine_wall(Vector3(-4.15, 0, -66), 1.2, 5.6, PI * 0.5, 101)
+	ecosystem.add_vine_wall(Vector3(4.15, 0, -66), 1.2, 5.6, -PI * 0.5, 102)
+	# Critter parts (the only plain MeshInstance3Ds under ecosystem)
+	# cull at 65 m; undergrowth/flower MultiMeshes carry their own.
+	var estack: Array = [ecosystem]
+	while not estack.is_empty():
+		var enode: Node = estack.pop_back()
+		for child in enode.get_children():
+			estack.append(child)
+		if enode is MeshInstance3D:
+			(enode as MeshInstance3D).visibility_range_end = 65.0
+			(enode as MeshInstance3D).visibility_range_end_margin = 8.0
+	ecosystem.harvested.connect(func(result: Dictionary) -> void:
+		_show_message("Harvested %s x%d" % [
+			str(result.get("item", "herbs")).replace("_", " "),
+			int(result.get("yield", 1))]))
+
+
+## 2 Hz environment context: weather/calendar -> elements snapshot,
+## terrain wetness/snowline/season tint, ecosystem season/day, grass
+## wind uniforms. Called from the existing 0.5 s weather tick.
+func _update_env_context(step: float, force: bool,
+		wp: Dictionary = {}, biome_name: String = "") -> void:
+	if not elements_fx and not ecosystem:
+		return
+	var season: String = calendar.season_key() if calendar else "spring"
+	_env_season = season
+	var state: String = weather.current if weather else "clear"
+	var biome := biome_name
+	if biome == "" and player:
+		biome = str(_biome_at(player.position).get("name", "grass"))
+	if wp.is_empty() and weather:
+		wp = weather.params(biome, floor_num, time_of_day)
+	_env_rain01 = float(wp.get("rain01", wp.get("rain_amount", 0.0)))
+	if elements_fx:
+		env_snapshot = elements_fx.set_context({
+			"weather_state": state, "biome": biome, "floor_num": floor_num,
+			"time_of_day": time_of_day,
+			"day": calendar.day_of_year() if calendar else 1,
+			"season": season,
+			"focus": player.position if player else Vector3.ZERO,
+			"wind_vector": wp.get("wind_vector", Vector3(0.8, 0, 1.2)),
+			"wind_speed": float(wp.get("wind_speed", 1.5)),
+			"temperature_c": calendar.temperature_c(floor_num)
+				if calendar else 18.0})
+		_env_storm_dark = float(env_snapshot.get("storm_darkening", 0.0))
+		_env_moonlight = float(env_snapshot.get("moonlight", 0.5))
+		_env_lightning_flash = maxf(_env_lightning_flash,
+			float(env_snapshot.get("lightning_flash", 0.0)))
+		# Grass sway: WV grass shader declares wind_strength/wind_speed.
+		var sway: Dictionary = elements_fx.sway_data()
+		var grass_mat := WV.grass_material()
+		if grass_mat:
+			grass_mat.set_shader_parameter("wind_strength",
+				clampf(0.05 + float(sway.get("grass_sway_amp", 0.06)) * 1.6,
+					0.04, 0.34))
+			grass_mat.set_shader_parameter("wind_speed",
+				clampf(float(sway.get("grass_sway_freq", 1.3)), 0.7, 3.2))
+	# Terrain weather/season hooks (E1): wetness soaks in rain, dries
+	# slowly; snowline drops in winter/storm; grass tint by season.
+	if _env_rain01 > 0.02:
+		_env_wetness = clampf(_env_wetness + _env_rain01 * step / 20.0,
+			0.0, 1.0)
+	else:
+		_env_wetness = clampf(_env_wetness - step / 170.0, 0.0, 1.0)
+	Terrain.set_wetness(_env_wetness)
+	var snowline := 30.0
+	match season:
+		"winter":
+			snowline = 13.0
+		"autumn":
+			snowline = 24.0
+		"spring":
+			snowline = 27.0
+	if state == "storm":
+		snowline -= 3.0
+	Terrain.set_snowline(snowline)
+	var season_tints := {
+		"spring": Color(0.96, 1.07, 0.93), "summer": Color(1.05, 1.02, 0.89),
+		"autumn": Color(1.11, 0.89, 0.67), "winter": Color(1.16, 1.20, 1.30)}
+	Terrain.set_season_tint(season_tints.get(season, Color.WHITE))
+	if ecosystem:
+		ecosystem.set_season(season)
+		var day_f := clampf(sin((time_of_day - 0.25) * TAU) * 1.6 + 0.45,
+			0.0, 1.0)
+		ecosystem.set_day_factor(day_f)
+	if force:
+		_env_timer = 0.0
+
+
+func _harvest_env() -> void:
+	if not ecosystem or not player:
+		return
+	var result: Dictionary = ecosystem.harvest_near(player.position, 2.8)
+	if bool(result.get("ok", false)):
+		var amount := int(result.get("yield", 1))
+		# Berries restore a little HP; herbs restore mana. Honest small
+		# reward, no new inventory system invented for the lane.
+		if str(result.get("kind", "")) == "berry":
+			player_hp = minf(player_max_hp, player_hp + 4.0 * amount)
+		else:
+			mana = minf(mana_max, mana + 5.0 * amount)
+		_burst(result.get("pos", player.position) + Vector3(0, 0.8, 0),
+			Color(0.55, 0.95, 0.45))
+		_play_sfx("loot_gem", 1.15)
+		_update_bars()
+	elif str(result.get("reason", "")) == "depleted":
+		_show_message("%s is still regrowing (%ds)." % [
+			str(result.get("item", "plant")).replace("_", " ").capitalize(),
+			int(ceil(float(result.get("respawn_in", 0.0))))])
+
 
 ## Round 4: guard-rail ring at the town-island edge (WORLD_RADIUS, gaps
 ## at the road exits so the open world stays reachable; rails are 0.85 m
@@ -1685,6 +1970,16 @@ func _nearest_interact() -> Dictionary:
 		var d_ret: float = player.position.distance_to(floor_zones[floor_num].return_pos)
 		if d_ret < 3.6:
 			best = {"kind": "return", "prompt": "[E] Return to Floor 1 town"}
+	# E4 harvest nodes only win when nothing else is in reach, so doors,
+	# vendors and animals keep priority on the shared E key.
+	if best.is_empty() and ecosystem:
+		var node: Dictionary = ecosystem.nearest_harvest(player.position, 2.8)
+		if not node.is_empty():
+			var item_name := str(node.get("item", "herbs")).replace("_", " ")
+			best = {"kind": "harvest",
+				"prompt": "[E] Harvest %s" % item_name
+					if bool(node.get("ready", true))
+					else "%s is still regrowing" % item_name.capitalize()}
 	return best
 
 
@@ -1732,6 +2027,8 @@ func _interact() -> void:
 			var gate: Dictionary = target.gate
 			gate.target = 0.0 if gate.target > 0.5 else 1.0
 			_play_sfx("door_open_1", 0.8)
+		"harvest":
+			_harvest_env()
 		"animal":
 			var animal: Dictionary = target.animal
 			if animal.pet_cooldown > 0.0:
@@ -6126,6 +6423,11 @@ func _update_swarm(delta: float) -> void:
 		dodge_timer = maxf(0.0, dodge_timer - delta)
 		if player and game_state == "playing":
 			player.position += dodge_dir * 9.0 * delta
+	# E2 water per frame (rings/splash/life/underwater); rain/season/tod
+	# ride along so puddles, ice and sky tint stay in sync.
+	if water_fx and player:
+		water_fx.update(delta, player.position, move_velocity, _env_rain01,
+			_env_season, time_of_day)
 	_weather_timer -= delta
 	if weather and _weather_timer <= 0.0 and game_state == "playing":
 		_weather_timer = 0.5
@@ -6145,6 +6447,8 @@ func _update_swarm(delta: float) -> void:
 					BBWorldCalendarRef.weather_label(next_state),
 					calendar.full_text()])
 		var wp: Dictionary = weather.update(0.5, biome.name, floor_num, time_of_day)
+		_env_rain01 = float(wp.get("rain01", wp.get("rain_amount", 0.0)))
+		_update_env_context(0.5, false, wp, biome.name)
 		if environment_ref:
 			environment_ref.fog_density = lerpf(environment_ref.fog_density,
 				0.0035 + float(wp.get("fog_density_add", 0.0)), 0.4)
@@ -6381,12 +6685,16 @@ func _update_player(delta: float) -> void:
 			vertical_vel = 0.0
 		else:
 			player.position.y = ground_y
-	# Swimming: chest-deep water slows + bobs.
+	# Swimming: chest-deep water slows + bobs; E2 river current pushes
+	# the swimmer downstream (scaled by depth so wading barely drifts).
 	if not mounted and inside_house.is_empty():
 		var depth := Terrain.swim_depth(player.position)
 		if depth > 0.55 and grounded:
 			player.position.y = Terrain.water_level_at(player.position.x, player.position.z) - 0.55 + sin(elapsed * 2.2) * 0.08
 			move_velocity *= 0.55
+		if water_fx and depth > 0.25:
+			move_velocity += water_fx.current_at(player.position) \
+				* delta * 2.2 * clampf(depth, 0.0, 1.0)
 	player.rotation.z = 0.0
 	# Ninja-run hysteresis so the animation never pops at the threshold.
 	if _ninja and _smoothed_speed < 6.8:
@@ -7214,9 +7522,11 @@ func _update_day_night(delta: float) -> void:
 	var dusk_f := clampf(1.0 - absf(elevation) * 3.2, 0.0, 1.0)
 	var morning_f := clampf(1.0 - absf(time_of_day - 0.32) * 9.0, 0.0, 1.0) \
 		* elev01
+	_env_lightning_flash = maxf(0.0, _env_lightning_flash - delta * 3.2)
 	if sun_light:
 		sun_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle), -35.0, 0)
-		sun_light.light_energy = elev01 * 1.08
+		sun_light.light_energy = elev01 * 1.08 \
+			* (1.0 - 0.38 * _env_storm_dark)
 		var noon_col := Color(1.0, 0.91, 0.76)
 		var morning_col := Color(1.0, 0.78, 0.55)
 		var dusk_col := Color(1.0, 0.58, 0.34)
@@ -7225,7 +7535,8 @@ func _update_day_night(delta: float) -> void:
 		sun_light.shadow_enabled = elevation > 0.02
 	if moon_light:
 		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
-		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.42
+		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.42 \
+			* (0.25 + 0.75 * _env_moonlight)
 	var day := clampf(elevation * 2.2 + 0.25, 0.0, 1.0)
 	var dusk := clampf(1.0 - absf(elevation) * 3.5, 0.0, 1.0)
 	if sky_material:
@@ -7234,17 +7545,15 @@ func _update_day_night(delta: float) -> void:
 		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.3, 0.38, 0.45), day)
 		sky_material.ground_horizon_color = sky_material.sky_horizon_color
 	if environment_ref:
-		environment_ref.ambient_light_energy = lerpf(0.16, 0.34, day)
+		environment_ref.ambient_light_energy = lerpf(0.16, 0.34, day) \
+			* (1.0 - 0.22 * _env_storm_dark) + _env_lightning_flash * 0.55
 		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.80, 0.85, 0.92), day).lerp(Color(1.0, 0.72, 0.52), dusk * 0.45)
 		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
 	if star_material:
 		star_material.albedo_color.a = clampf(-elevation * 2.5, 0.0, 0.95)
 	if moon_node:
-		# Moon opposite the sun, arcing across the night sky.
-		var moon_angle := sun_angle + PI
-		moon_node.position = Vector3(cos(moon_angle) * 0.8,
-			sin(moon_angle) * 0.52, -0.85).normalized() * 340.0
-		moon_node.visible = sin(moon_angle) > -0.08
+		# ElementsFx phase moon is the one moon now; main disc stays off.
+		moon_node.visible = false
 	if music_day and music_night:
 		var night_mix := clampf(-elevation * 2.0 + 0.15, 0.0, 1.0)
 		music_day.volume_db = lerpf(-18.0, -60.0, night_mix)

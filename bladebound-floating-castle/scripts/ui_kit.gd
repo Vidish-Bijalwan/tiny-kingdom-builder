@@ -128,6 +128,10 @@ static func _load_font(path: String) -> Font:
 		f = load(path) as Font
 	if f == null:
 		f = ThemeDB.fallback_font
+	if f is FontFile:
+		f = (f as FontFile).duplicate() as FontFile
+		(f as FontFile).oversampling = 2.0
+		(f as FontFile).generate_mipmaps = true
 	_font_cache[path] = f
 	return f
 
@@ -192,7 +196,7 @@ static func _panel_texture(kind: String) -> Texture2D:
 	var key := "panel_" + kind
 	if _tex_cache.has(key):
 		return _tex_cache[key]
-	var S := 192
+	var S := 384  # LOW-RES: was 192, centre field stretched ~5x on panels
 	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
 	var blotch := _noise(7101, 0.012)
 	var grain := _noise(7102, 0.09)
@@ -204,8 +208,8 @@ static func _panel_texture(kind: String) -> Texture2D:
 	for y in S:
 		for x in S:
 			var d := float(mini(mini(x, y), mini(S - 1 - x, S - 1 - y)))
-			var b := blotch.get_noise_2d(x, y) * 0.5 + 0.5
-			var g := grain.get_noise_2d(x * 0.35, y * 2.6) * 0.5 + 0.5
+			var b := blotch.get_noise_2d(x * 0.5, y * 0.5) * 0.5 + 0.5
+			var g := grain.get_noise_2d(x * 0.175, y * 1.3) * 0.5 + 0.5
 			var f := fine.get_noise_2d(x, y) * 0.5 + 0.5
 			var col: Color
 			if d < 3.0:
@@ -246,7 +250,7 @@ static func _panel_texture(kind: String) -> Texture2D:
 						burn * burn * 0.45)  # burnt/inked edge
 				elif kind == "wood":
 					col = WOOD_DARK.lerp(WOOD, g)
-					if int(y) % 46 < 2:
+					if int(y) % 92 < 3:
 						col = col.darkened(0.45)  # plank seams
 					col = col.lerp(Color(0.45, 0.30, 0.16), b * 0.3)
 				else:  # leather
@@ -276,16 +280,16 @@ static func _plaque_texture(state: String, accent: bool) -> Texture2D:
 	var key := "plaque_%s_%s" % [state, accent]
 	if _tex_cache.has(key):
 		return _tex_cache[key]
-	var W := 192
-	var H := 72
+	var W := 384  # LOW-RES: was 192x72
+	var H := 144
 	var img := Image.create(W, H, false, Image.FORMAT_RGBA8)
 	var blotch := _noise(7201, 0.02)
 	var grain := _noise(7202, 0.08)
 	for y in H:
 		for x in W:
 			var d := float(mini(mini(x, y), mini(W - 1 - x, H - 1 - y)))
-			var b := blotch.get_noise_2d(x, y) * 0.5 + 0.5
-			var g := grain.get_noise_2d(x * 0.3, y * 2.8) * 0.5 + 0.5
+			var b := blotch.get_noise_2d(x * 0.5, y * 0.5) * 0.5 + 0.5
+			var g := grain.get_noise_2d(x * 0.15, y * 1.4) * 0.5 + 0.5
 			var col: Color
 			if accent:
 				col = Color(0.30, 0.07, 0.06).lerp(
@@ -328,14 +332,14 @@ static func _plaque_texture(state: String, accent: bool) -> Texture2D:
 static func _slot_texture() -> Texture2D:
 	if _tex_cache.has("slot"):
 		return _tex_cache["slot"]
-	var S := 96
+	var S := 192  # LOW-RES: was 96
 	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
 	var blotch := _noise(7301, 0.03)
 	var fine := _noise(7302, 0.3)
 	for y in S:
 		for x in S:
 			var d := float(mini(mini(x, y), mini(S - 1 - x, S - 1 - y)))
-			var b := blotch.get_noise_2d(x, y) * 0.5 + 0.5
+			var b := blotch.get_noise_2d(x * 0.5, y * 0.5) * 0.5 + 0.5
 			var f := fine.get_noise_2d(x, y) * 0.5 + 0.5
 			var col: Color
 			if d < 3.0:
@@ -3492,6 +3496,11 @@ class AutoQuality:
 
 	## Knobs the coordinator maps onto chunk density / shadows / particles.
 	## density values are multipliers against the current authored counts.
+	## LOW-RES lane: msaa (0/2/4), fxaa, render_scale (+FSR1 when <1),
+	## fsr_sharpness, mip_bias and shadow_size are applied by
+	## apply_to_viewport(); aniso is data only (project setting, restart).
+	## Medium == project.godot defaults, so boot needs no apply call.
+	## Presets sized for i3 / Intel UHD / 8 GB at 1920x1080 Compatibility.
 	func settings() -> Dictionary:
 		match quality_level:
 			0:
@@ -3499,34 +3508,61 @@ class AutoQuality:
 					"tree_density": 0.55, "prop_density": 0.6,
 					"particle_scale": 0.4, "shadow_enabled": false,
 					"shadow_size": 1024, "view_distance": 220.0,
-					"chunk_radius": 3, "msaa": 0, "glow": false}
+					"chunk_radius": 3, "msaa": 0, "fxaa": true,
+					"render_scale": 0.85, "fsr_sharpness": 0.15,
+					"mip_bias": 0.0, "aniso": 2, "glow": false}
 			1:
 				return {"level": 1, "name": "Balanced",
 					"grass_density": 0.5, "tree_density": 0.75,
 					"prop_density": 0.8, "particle_scale": 0.65,
 					"shadow_enabled": true, "shadow_size": 2048,
 					"view_distance": 300.0, "chunk_radius": 4,
-					"msaa": 0, "glow": true}
+					"msaa": 0, "fxaa": true, "render_scale": 0.92,
+					"fsr_sharpness": 0.2, "mip_bias": -0.15,
+					"aniso": 4, "glow": true}
 			3:
 				return {"level": 3, "name": "High", "grass_density": 1.25,
 					"tree_density": 1.0, "prop_density": 1.0,
 					"particle_scale": 1.0, "shadow_enabled": true,
 					"shadow_size": 4096, "view_distance": 460.0,
-					"chunk_radius": 6, "msaa": 2, "glow": true}
+					"chunk_radius": 6, "msaa": 4, "fxaa": false,
+					"render_scale": 1.0, "fsr_sharpness": 0.2,
+					"mip_bias": -0.5, "aniso": 16, "glow": true}
 			_:
-				return {"level": 2, "name": "Medium", "grass_density": 0.85,
-					"tree_density": 0.9, "prop_density": 0.95,
-					"particle_scale": 0.85, "shadow_enabled": true,
-					"shadow_size": 2048, "view_distance": 380.0,
-					"chunk_radius": 5, "msaa": 0, "glow": true}
+				return {"level": 2, "name": "Medium",
+					"grass_density": 0.85, "tree_density": 0.9,
+					"prop_density": 0.95, "particle_scale": 0.85,
+					"shadow_enabled": true, "shadow_size": 2048,
+					"view_distance": 380.0, "chunk_radius": 5,
+					"msaa": 2, "fxaa": false, "render_scale": 1.0,
+					"fsr_sharpness": 0.2, "mip_bias": -0.25,
+					"aniso": 8, "glow": true}
 
-	## Applies the viewport-side knobs directly; density/shadow knobs are
-	## the coordinator's (they live in main.gd's chunk/light code).
+	## Applies the viewport-side knobs directly; density/shadow-enabled/
+	## view-distance knobs are the coordinator's (main.gd chunk/light
+	## code). NOTE: manual preset changes must call this too — sample()
+	## only returns true for auto changes. See docs/LOW-RES.md hook.
 	func apply_to_viewport(viewport: Viewport) -> void:
-		var msaa := int(settings().msaa)
-		viewport.msaa_3d = (Viewport.MSAA_2X if msaa >= 2
+		var q := settings()
+		var msaa := int(q.get("msaa", 0))
+		viewport.msaa_3d = (Viewport.MSAA_4X if msaa >= 4
+			else Viewport.MSAA_2X if msaa >= 2
 			else Viewport.MSAA_DISABLED) as Viewport.MSAA
-
+		viewport.screen_space_aa = (Viewport.SCREEN_SPACE_AA_FXAA
+			if bool(q.get("fxaa", false))
+			else Viewport.SCREEN_SPACE_AA_DISABLED) as Viewport.ScreenSpaceAA
+		var scale := clampf(float(q.get("render_scale", 1.0)), 0.5, 1.0)
+		viewport.scaling_3d_scale = scale
+		# FSR1 upscales sharper than bilinear in Compatibility; at 1.0
+		# bilinear is a no-op and avoids FSR ringing on text-free 3D.
+		viewport.scaling_3d_mode = (Viewport.SCALING_3D_MODE_FSR
+			if scale < 0.999 else Viewport.SCALING_3D_MODE_BILINEAR) \
+			as Viewport.Scaling3DMode
+		viewport.fsr_sharpness = float(q.get("fsr_sharpness", 0.2))
+		viewport.texture_mipmap_bias = float(q.get("mip_bias", 0.0))
+		var shadow := int(q.get("shadow_size", 2048))
+		RenderingServer.directional_shadow_atlas_set_size(shadow, true)
+		viewport.positional_shadow_atlas_size = mini(shadow * 2, 4096)
 
 class FpsWidget:
 	extends PanelContainer

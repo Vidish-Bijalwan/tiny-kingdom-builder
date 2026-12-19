@@ -165,6 +165,72 @@ const CAVES := [
 		"chamber_r": 7.0, "loot": "crystals+ore", "enemy": "skeleton"},
 ]
 
+# ---- ENVIRONMENT-500 lane E1 authored features -------------------------
+# Foot trails (desire lines): [a, b] segments. Worn dirt tread, slight
+# depression; cave approaches, lake-shore path, summit path, ford path.
+const TRAILS := [
+	[Vector2(96, -84), Vector2(146, -112)],    # to Emberfall Cave
+	[Vector2(-96, 128), Vector2(-140, 170)],   # to Aurelion Road Cave
+	[Vector2(408, 6), Vector2(460, 30)],       # to Eastwilds Cave
+	[Vector2(156, 298), Vector2(178, 330)],    # lake shore east
+	[Vector2(178, 330), Vector2(168, 378)],
+	[Vector2(66, 330), Vector2(58, 372)],      # lake shore west
+	[Vector2(120, -396), Vector2(120, -420)],  # World-Tree approach
+	[Vector2(96, -322), Vector2(146, -336)],   # to the ford
+	[Vector2(-150, -336), Vector2(-150, -360)],# Temple approach
+	[Vector2(470, 96), Vector2(512, 116)],     # Ruined Tower climb
+]
+# Tributary streams: [point, water_y] polylines joining river / lake.
+const TRIBUTARIES := [
+	{"name": "Pinehollow Brook", "pts": [[Vector2(-228, -286), 7.5],
+		[Vector2(-206, -340), 4.6], [Vector2(-198, -378), 2.2],
+		[Vector2(-185, -410), 1.5]]},
+	{"name": "Eastwilds Beck", "pts": [[Vector2(548, -168), 3.4],
+		[Vector2(584, -218), 0.6], [Vector2(620, -264), -2.4]]},
+	{"name": "Mirror Lake Inlet", "pts": [[Vector2(52, 478), 3.2],
+		[Vector2(78, 438), 1.2], [Vector2(104, 402), -0.7]]},
+]
+# Dry wash (wadi): gravel channel that only runs after storms.
+const WADI := [Vector2(238, 84), Vector2(312, 18), Vector2(392, -52),
+	Vector2(468, -128)]
+# River fords: [centre, water_y]. Bed raised to a gravel bar so the
+# crossing is wadeable; stepping stones are built on top.
+const FORDS := [
+	[Vector2(150, -340), -0.1],
+	[Vector2(-25, -370), 0.7],
+]
+# Waterfalls: [top, base, drop_m, name]. Plunge pool carved at base.
+const WATERFALLS := [
+	[Vector2(-202, -362), Vector2(-198, -378), 2.4, "Pinehollow Falls"],
+	[Vector2(574, -204), Vector2(584, -218), 2.8, "Eastwilds Falls"],
+	[Vector2(70, 452), Vector2(78, 438), 2.0, "Mirror Inlet Falls"],
+]
+# Named mountain passes (saddles) for map / audio / mist data.
+const PASSES := [
+	{"name": "Boss Gate Pass", "pos": Vector2(-70, -215)},
+	{"name": "Aurelion Col", "pos": Vector2(-505, 430)},
+	{"name": "Eastwilds Saddle", "pos": Vector2(650, 215)},
+	{"name": "Northwind Col", "pos": Vector2(-90, -520)},
+]
+# Cirque bowls carved into massif flanks: [centre, radius, depth].
+const CIRQUES := [
+	[Vector2(-585, -120), 30.0, 2.4],
+	[Vector2(-140, -585), 34.0, 2.6],
+	[Vector2(720, 270), 30.0, 2.2],
+]
+# Authored rock formations: [kind, pos, scale, rot_y]. Arches sit on
+# cliff country, hoodoos on dry terraces; chunk scatter adds more.
+const ROCK_FORMATIONS := [
+	["arch", Vector2(-512, -158), 1.0, 0.6],
+	["arch", Vector2(498, 88), 0.8, -0.4],
+	["hoodoo", Vector2(452, 168), 1.0, 0.2],
+	["hoodoo", Vector2(476, 142), 0.7, 1.1],
+	["hoodoo", Vector2(-388, -318), 0.9, 0.0],
+	["arch", Vector2(-96, -512), 1.15, 1.3],
+]
+# Prevailing wind (from NW): lee drifts, cornice side, particle drift.
+const WIND_DIR := Vector2(0.78, 0.63)
+
 static var _ready_done := false
 static var _n_hills: FastNoiseLite
 static var _n_warp: FastNoiseLite
@@ -174,6 +240,8 @@ static var _n_detail: FastNoiseLite
 static var _n_moist: FastNoiseLite
 static var _n_micro: FastNoiseLite   # ground micro-relief (bumps/dips)
 static var _n_gully: FastNoiseLite   # erosion channels on steep ground
+static var _n_form: FastNoiseLite    # E1 spur/talus/chute landforms
+static var _n_patch: FastNoiseLite   # E1 bog/litter/char/flower patches
 static var _road_segs: Array = []    # {a,b,ha,hb} densified, grade-clamped
 # Flat float arrays for the hot path (height() runs ~1k times per chunk;
 # Dictionary/Array-of-Vector2 access in GDScript is the bottleneck).
@@ -185,6 +253,16 @@ static var _cave_flat := PackedFloat32Array()   # ex,ez,fx,fz,floor_y,hx,hz,ax,a
 static var _grid_cache: Dictionary = {}
 static var _road_buckets: Dictionary = {}   # Vector2i cell -> PackedInt32Array seg offsets
 static var _river_buckets: Dictionary = {}
+# E1 buckets: feature centres + trail/tributary/wadi segments, so the
+# hot height() path never scans authored lists or hashes 3x3 grids.
+static var _sink_buckets: Dictionary = {}   # cell(95m) -> PackedVector2Array
+static var _pond_buckets: Dictionary = {}   # cell(135m) -> PackedVector2Array
+static var _trail_flat := PackedFloat32Array()
+static var _trail_buckets: Dictionary = {}
+static var _trib_flat := PackedFloat32Array()
+static var _trib_buckets: Dictionary = {}
+static var _wadi_flat := PackedFloat32Array()
+static var _wadi_buckets: Dictionary = {}
 static var _material: ShaderMaterial
 static var _tex_cache: Dictionary = {}
 
@@ -214,6 +292,8 @@ static func _ensure() -> void:
 	_n_moist = _noise(6, 0.0028, 2)
 	_n_micro = _noise(7, 0.13, 3)    # ~8 m swell + ~2 m detail octaves
 	_n_gully = _noise(8, 0.05, 2)
+	_n_form = _noise(9, 0.016, 2)
+	_n_patch = _noise(10, 0.021, 2)
 	for pad in PADS:
 		_pad_flat.append_array(PackedFloat32Array(
 			[pad[1].x, pad[1].y, pad[2], pad[3], pad[4]]))
@@ -240,6 +320,54 @@ static func _ensure() -> void:
 			[seg.a.x, seg.a.y, seg.b.x, seg.b.y, seg.ha, seg.hb]))
 	_build_buckets(_road_flat, 6, 13.0, _road_buckets)
 	_build_buckets(_river_flat, 8, 30.0, _river_buckets)
+	_build_e1_buckets()
+
+
+# Precompute sinkhole/pond centres over the authored extent (+-1500 m)
+# and bucket trail/tributary/wadi segments. Outside the extent the
+# public sinkhole_at/pond_at fall back to direct grid hashing.
+static func _build_e1_buckets() -> void:
+	for gx in range(-16, 17):
+		for gz in range(-16, 17):
+			if _cell_hash(gx, gz, 31) <= 0.34:
+				var c := Vector2((float(gx) + 0.22
+					+ 0.56 * _cell_hash(gx, gz, 32)) * 95.0,
+					(float(gz) + 0.22 + 0.56 * _cell_hash(gx, gz, 33)) * 95.0)
+				if 0.5 + 0.5 * _n_moist.get_noise_2d(c.x, c.y) <= 0.58:
+					var arr: PackedVector2Array = _sink_buckets.get(
+						Vector2i(gx, gz), PackedVector2Array())
+					arr.append(c)
+					_sink_buckets[Vector2i(gx, gz)] = arr
+	for gx in range(-12, 13):
+		for gz in range(-12, 13):
+			if _cell_hash(gx, gz, 47) <= 0.40:
+				var c := Vector2((float(gx) + 0.22
+					+ 0.56 * _cell_hash(gx, gz, 48)) * 135.0,
+					(float(gz) + 0.22 + 0.56 * _cell_hash(gx, gz, 49)) * 135.0)
+				if 0.5 + 0.5 * _n_moist.get_noise_2d(c.x, c.y) >= 0.56:
+					var arr: PackedVector2Array = _pond_buckets.get(
+						Vector2i(gx, gz), PackedVector2Array())
+					arr.append(c)
+					pond_buckets_set(gx, gz, arr)
+	for seg in TRAILS:
+		_trail_flat.append_array(PackedFloat32Array(
+			[seg[0].x, seg[0].y, seg[1].x, seg[1].y]))
+	for trib in TRIBUTARIES:
+		var pts: Array = trib.pts
+		for i in pts.size() - 1:
+			_trib_flat.append_array(PackedFloat32Array([
+				pts[i][0].x, pts[i][0].y, pts[i + 1][0].x,
+				pts[i + 1][0].y, pts[i][1], pts[i + 1][1]]))
+	for i in WADI.size() - 1:
+		_wadi_flat.append_array(PackedFloat32Array(
+			[WADI[i].x, WADI[i].y, WADI[i + 1].x, WADI[i + 1].y]))
+	_build_buckets(_trail_flat, 4, 7.0, _trail_buckets)
+	_build_buckets(_trib_flat, 6, 12.0, _trib_buckets)
+	_build_buckets(_wadi_flat, 4, 10.0, _wadi_buckets)
+
+
+static func pond_buckets_set(gx: int, gz: int, arr: PackedVector2Array) -> void:
+	_pond_buckets[Vector2i(gx, gz)] = arr
 
 
 # Spatial buckets (64 m cells) so height() only tests the handful of
@@ -416,11 +544,14 @@ static func _seg_dist(p: Vector2, a: Vector2, b: Vector2) -> Array:
 	return [p.distance_to(a + ab * t), t]
 
 
-# Nearest river point: [distance, water_y, half_width] (INF if far).
+# Nearest river point: [distance, water_y, half_width, signed_lateral]
+# (INF if far). Lateral > 0 = left bank (gravel point bar), < 0 = right
+# bank (muddy cut bank) — the asymmetry real meanders have.
 static func _river_near(x: float, z: float) -> Array:
 	var best_d := INF
 	var best_w := 0.0
 	var best_hw := 5.0
+	var best_lat := 0.0
 	var bucket: PackedInt32Array = _river_buckets.get(
 		Vector2i(floori(x / 64.0), floori(z / 64.0)), PackedInt32Array())
 	for i in bucket:
@@ -442,7 +573,9 @@ static func _river_near(x: float, z: float) -> Array:
 			best_d = d
 			best_w = lerpf(_river_flat[i + 4], _river_flat[i + 5], t)
 			best_hw = lerpf(_river_flat[i + 6], _river_flat[i + 7], t)
-	return [best_d, best_w, best_hw]
+			var seg_len := sqrt(abx * abx + abz * abz)
+			best_lat = (abx * dz - abz * dx) / seg_len if seg_len > 0.001 else 0.0
+	return [best_d, best_w, best_hw, best_lat]
 
 
 # Nearest road point: [distance, road_height, signed_lateral] (INF if
@@ -494,8 +627,143 @@ static func _in_bridge_corridor(x: float, z: float) -> bool:
 	return false
 
 
+# ------------------------------------------------- E1 feature helpers --
+
+# Deterministic 0..1 hash for jittered feature grids (sinkholes, ponds).
+static func _cell_hash(cx: int, cz: int, salt: int) -> float:
+	var v := sin(float(cx) * 127.1 + float(cz) * 311.7
+		+ float(salt) * 74.7) * 43758.5453
+	return v - floorf(v)
+
+
+# Nearest jittered-grid feature centre within reach of (x, z), or
+# [false, Vector2.ZERO, 0.0]. Eligibility (hash roll + moisture at the
+# CENTRE) is centre-based so height() and water_level_at() agree.
+static func _grid_feature(x: float, z: float, cell: float, salt: int,
+		roll: float, moist_lo: float, moist_hi: float) -> Array:
+	_ensure()
+	var ccx := floori(x / cell)
+	var ccz := floori(z / cell)
+	var best: Array = [false, Vector2.ZERO, 0.0]
+	var best_d := INF
+	for gx in range(ccx - 1, ccx + 2):
+		for gz in range(ccz - 1, ccz + 2):
+			if _cell_hash(gx, gz, salt) > roll:
+				continue
+			var centre := Vector2(
+				(float(gx) + 0.22 + 0.56 * _cell_hash(gx, gz, salt + 1)) * cell,
+				(float(gz) + 0.22 + 0.56 * _cell_hash(gx, gz, salt + 2)) * cell)
+			var moist := 0.5 + 0.5 * _n_moist.get_noise_2d(centre.x, centre.y)
+			if moist < moist_lo or moist > moist_hi:
+				continue
+			var d := Vector2(x, z).distance_to(centre)
+			if d < best_d:
+				best_d = d
+				best = [true, centre, d]
+	return best
+
+
+## Sinkhole (doline) at (x, z): [found, centre, dist]. Dry limestone
+## country only; the depression + raised rim are carved in height().
+static func sinkhole_at(x: float, z: float) -> Array:
+	_ensure()
+	if absf(x) > 1500.0 or absf(z) > 1500.0:
+		return _grid_feature(x, z, 95.0, 31, 0.34, 0.0, 0.58)
+	return _bucket_feature(x, z, 95.0, _sink_buckets, 17.0)
+
+
+## Rain pond at (x, z): [found, centre, dist]. Moist lowland bowls;
+## water_level_at() fills them, scatter/footing treat them as water.
+static func pond_at(x: float, z: float) -> Array:
+	_ensure()
+	if absf(x) > 1500.0 or absf(z) > 1500.0:
+		return _grid_feature(x, z, 135.0, 47, 0.40, 0.56, 1.0)
+	return _bucket_feature(x, z, 135.0, _pond_buckets, 20.0)
+
+
+static func _bucket_feature(x: float, z: float, cell: float,
+		buckets: Dictionary, reach: float) -> Array:
+	# Own cell always; neighbour cells only within reach of the border
+	# (feature centres can sit across it). 1 dict get for most calls.
+	var ccx := floori(x / cell)
+	var ccz := floori(z / cell)
+	var fx := x - float(ccx) * cell
+	var fz := z - float(ccz) * cell
+	var x0 := ccx - 1 if fx < reach else ccx
+	var x1 := ccx + 1 if fx > cell - reach else ccx
+	var z0 := ccz - 1 if fz < reach else ccz
+	var z1 := ccz + 1 if fz > cell - reach else ccz
+	var best: Array = [false, Vector2.ZERO, 0.0]
+	var best_d2 := INF
+	for gx in range(x0, x1 + 1):
+		for gz in range(z0, z1 + 1):
+			var arr = buckets.get(Vector2i(gx, gz))
+			if arr == null:
+				continue
+			for c in arr:
+				var dx: float = x - c.x
+				var dz: float = z - c.y
+				var d2: float = dx * dx + dz * dz
+				if d2 < best_d2:
+					best_d2 = d2
+					best = [true, c, sqrt(d2)]
+	return best
+
+
+# Nearest segment in a bucketed flat array: [distance, t, offset].
+static func _bucket_seg_near(x: float, z: float, flat: PackedFloat32Array,
+		stride: int, buckets: Dictionary) -> Array:
+	var best_d := INF
+	var best_t := 0.0
+	var best_i := -1
+	var bucket = buckets.get(Vector2i(floori(x / 64.0), floori(z / 64.0)))
+	if bucket == null:
+		return [INF, 0.0, -1]
+	for i in bucket:
+		var ax: float = flat[i]
+		var az: float = flat[i + 1]
+		var abx: float = flat[i + 2] - ax
+		var abz: float = flat[i + 3] - az
+		var len2 := abx * abx + abz * abz
+		var t := 0.0 if len2 < 0.0001 else clampf(
+			((x - ax) * abx + (z - az) * abz) / len2, 0.0, 1.0)
+		var dx := x - (ax + abx * t)
+		var dz := z - (az + abz * t)
+		var d := sqrt(dx * dx + dz * dz)
+		if d < best_d:
+			best_d = d
+			best_t = t
+			best_i = i
+	return [best_d, best_t, best_i]
+
+
+static func _trail_dist(x: float, z: float) -> float:
+	if x < -175.0 or x > 535.0 or z < -435.0 or z > 395.0:
+		return INF
+	return _bucket_seg_near(x, z, _trail_flat, 4, _trail_buckets)[0]
+
+
+# Nearest tributary point: [distance, water_y] (INF if far).
+static func _tributary_near(x: float, z: float) -> Array:
+	if x < -245.0 or x > 645.0 or z < -425.0 or z > 495.0:
+		return [INF, 0.0]
+	var near := _bucket_seg_near(x, z, _trib_flat, 6, _trib_buckets)
+	if near[2] < 0:
+		return [INF, 0.0]
+	var i: int = near[2]
+	return [near[0], lerpf(_trib_flat[i + 4], _trib_flat[i + 5], near[1])]
+
+
+static func _wadi_dist(x: float, z: float) -> float:
+	if x < 225.0 or x > 485.0 or z < -145.0 or z > 100.0:
+		return INF
+	return _bucket_seg_near(x, z, _wadi_flat, 4, _wadi_buckets)[0]
+
+
 # Full height + surface weights:
-# [height, sand_w, dirt_w, moisture, mud_w, gravel_w, rut_w, gully_w].
+# [height, sand_w, dirt_w, moisture, mud_w, gravel_w, rut_w, gully_w,
+#  talus_w, bog_w, dune_w, flower_w, litter_w, avalanche_w, spring_w,
+#  char_w]  (indices 8+ are ENVIRONMENT-500 lane E1).
 # One pass so mesh vertex colours reuse the river/road queries.
 # with_weights=false is the lean path for gameplay sampling (height is
 # IDENTICAL either way: micro-relief/ruts/gullies always apply).
@@ -508,6 +776,17 @@ static func _height_info(x: float, z: float, with_weights: bool = true) -> Array
 	var gravel_w := 0.0
 	var rut_w := 0.0
 	var gully_w := 0.0
+	var talus_w := 0.0
+	var bog_w := 0.0
+	var dune_w := 0.0
+	var flower_w := 0.0
+	var litter_w := 0.0
+	var avalanche_w := 0.0
+	var spring_w := 0.0
+	var char_w := 0.0
+	# Moisture is needed by E1 landforms in BOTH paths (height must be
+	# identical with/without weights), so sample it unconditionally.
+	var moisture_val := 0.5 + 0.5 * _n_moist.get_noise_2d(x, z)
 	# Lake basin + rim.
 	var ldx := x - LAKE_CENTRE.x
 	var ldz := z - LAKE_CENTRE.y
@@ -519,6 +798,21 @@ static func _height_info(x: float, z: float, with_weights: bool = true) -> Array
 		var w := 1.0 - smoothstep(LAKE_RADIUS * 0.72, LAKE_RADIUS * 1.04, lake_d)
 		h = lerpf(h, bed, w)
 		h += 1.5 * exp(-pow((lake_d - LAKE_RADIUS * 1.16) / 13.0, 2.0)) * (1.0 - w)
+		# E1 beach berm: storm ridge just above the waterline, broken
+		# into cusps (scallops) around the shore.
+		var shore_ang := atan2(ldz, ldx)
+		var cusp := 0.72 + 0.28 * sin(shore_ang * 18.0
+			+ _n_patch.get_noise_2d(x * 0.4, z * 0.4) * 2.0)
+		h += 0.34 * cusp * exp(-pow((lake_d - LAKE_RADIUS * 1.035) / 3.4, 2.0))
+		# E1 inlet delta: shallow sediment fan where the inlet stream
+		# meets the lake (north shore), walkable gravel/sand shallows.
+		var delta_d := Vector2(x, z).distance_to(Vector2(104, 402))
+		if delta_d < 26.0:
+			var fan := exp(-pow(delta_d / 15.0, 2.0))
+			h = lerpf(h, LAKE_WATER_Y - 0.28, fan * 0.75)
+			if with_weights:
+				sand_w = maxf(sand_w, fan * 0.9)
+				gravel_w = maxf(gravel_w, fan * 0.55)
 		if with_weights:
 			sand_w = maxf(sand_w, (1.0 - smoothstep(LAKE_RADIUS * 0.86,
 				LAKE_RADIUS * 1.10, lake_d)) * smoothstep(LAKE_WATER_Y - 1.6,
@@ -583,6 +877,35 @@ static func _height_info(x: float, z: float, with_weights: bool = true) -> Array
 			var levee: float = river[1] + 1.45 * exp(
 				-pow((river_d - (river[2] + 2.6)) / 5.2, 2.0))
 			h = maxf(h, levee)
+		# E1 floodplain: gentle flat bench beyond the levee where the
+		# valley is low (spring floods spread here, not into towns).
+		if not in_bridge and pad_w < 0.6 and road_d > 6.0 \
+				and river_d > river[2] + 4.0 and river_d < river[2] + 22.0 \
+				and h < river[1] + 3.4 and h > river[1] + 0.4:
+			var fp_w := smoothstep(river[2] + 4.0, river[2] + 9.0, river_d) \
+				* (1.0 - smoothstep(river[2] + 15.0, river[2] + 22.0, river_d))
+			h = lerpf(h, river[1] + 1.55, fp_w * 0.38)
+		# E1 fords: gravel bar raises the bed to wading depth.
+		for ford in FORDS:
+			var fdx: float = x - ford[0].x
+			var fdz: float = z - ford[0].y
+			var fd2 := fdx * fdx + fdz * fdz
+			if fd2 < 56.25 and river_d < river[2] + 1.5:
+				var fd := sqrt(fd2)
+				var bar := exp(-pow(fd / 4.6, 2.0))
+				h = maxf(h, lerpf(h, ford[1] - 0.36, bar))
+				if with_weights:
+					gravel_w = maxf(gravel_w, bar * 0.9)
+		if with_weights:
+			# E1 meander asymmetry: gravel point bar on the left bank,
+			# muddy cut bank on the right.
+			if river[3] > 0.0:
+				gravel_w = maxf(gravel_w, 0.8 * smoothstep(river[2] - 0.5,
+					river[2] + 1.2, river_d) * (1.0 - smoothstep(
+					river[2] + 3.2, river[2] + 6.0, river_d)))
+			elif h > river[1] + 1.1:
+				mud_w = maxf(mud_w, 0.65 * (1.0 - smoothstep(river[2] + 0.4,
+					river[2] + 3.4, river_d)))
 		if with_weights:
 			sand_w = maxf(sand_w, (1.0 - smoothstep(river[2] + 0.5,
 				river[2] + 3.6, river_d)) * smoothstep(river[1] - 1.4,
@@ -638,6 +961,227 @@ static func _height_info(x: float, z: float, with_weights: bool = true) -> Array
 		h -= 0.42 * gully_w
 		if with_weights:
 			gravel_w = maxf(gravel_w, gully_w * 0.65)  # scree in gullies
+	# ---- ENVIRONMENT-500 lane E1 landforms ----------------------------
+	# All masked away from pads/cave aprons/bridges and faded off road
+	# tread + river channel, so towns, grades and banks never change.
+	var civ := (1.0 - pad_w) * (1.0 - cave_w)
+	if in_bridge:
+		civ = 0.0
+	var road_fade := 1.0
+	if road_d < 10.0:
+		road_fade = smoothstep(3.6, 9.5, road_d)
+	var river_fade := 1.0
+	if river_d < river[2] + 8.0:
+		river_fade = smoothstep(river[2] + 1.0, river[2] + 7.0, river_d)
+	var wild := civ * road_fade * river_fade
+	if wild > 0.003:
+		# Shared E1 fields (2 noise evals feed ~10 landforms via
+		# thresholds/transforms — per-feature noise calls tripled
+		# chunk build time on the UHD target).
+		var form_v := _n_form.get_noise_2d(x * 0.8, z * 0.8)
+		var patch_v := _n_patch.get_noise_2d(x * 0.55, z * 0.55)
+		# Ridge spurs: elongated ridged fingers running off the massifs
+		# (rotated coords stretch the noise along the spur direction);
+		# arête sharpening adds a crisper crest line above the snowline.
+		if h > 9.0:
+			var su := x * 0.8 + z * 0.6
+			var sv := -x * 0.6 + z * 0.8
+			var spur := pow(1.0 - absf(_n_form.get_noise_2d(
+				su * 0.55, sv * 0.16)), 3.0)
+			h += spur * 2.1 * smoothstep(9.0, 26.0, h) * wild
+			if h > 30.0:
+				h += (spur) * (spur) * 1.15 * smoothstep(30.0, 40.0, h) * wild
+			# Fine terrace steps: a second, tighter benching on mid
+			# slopes (strata ledges you can walk along), patch-masked.
+			if h < 32.0:
+				var bench_mask := 0.30 + 0.70 * smoothstep(-0.25, 0.55, patch_v)
+				h = lerpf(h, _terrace(h, 2.3),
+					0.30 * bench_mask * smoothstep(8.0, 15.0, h) * wild)
+		# Scree / talus aprons: loose stone cones below cliff country —
+		# slight raise, heavy gravel weight, slide data for footing.
+		if h > 11.0 and h < 34.0:
+			talus_w = smoothstep(12.0, 19.0, h) \
+				* (1.0 - smoothstep(27.0, 34.0, h)) \
+				* smoothstep(-0.15, 0.6, form_v) * wild
+			h += talus_w * 0.34 * (0.55 + 0.45 * form_v)
+			if with_weights:
+				gravel_w = maxf(gravel_w, talus_w * 0.88)
+		# Alluvial fans: sediment spreads where gullies leave the hills.
+		if h > 5.0 and h < 17.0:
+			var fan_w := smoothstep(0.25, 0.75, -patch_v) \
+				* smoothstep(5.0, 8.0, h) * (1.0 - smoothstep(13.0, 17.0, h))
+			h += fan_w * 0.16 * wild
+			if with_weights:
+				gravel_w = maxf(gravel_w, fan_w * 0.5 * wild)
+				sand_w = maxf(sand_w, fan_w * 0.3 * wild)
+		# Moraine ridges: glacial debris arcs ringing each massif.
+		if h < 36.0 and patch_v > -0.35:
+			for i in range(0, _massif_flat.size(), 4):
+				var mdx := x - _massif_flat[i]
+				var mdz := z - _massif_flat[i + 1]
+				var mr: float = _massif_flat[i + 3]
+				var md2 := mdx * mdx + mdz * mdz
+				if md2 > mr * mr * 0.38 and md2 < mr * mr * 1.56:
+					var md := sqrt(md2)
+					h += 0.85 * exp(-pow((md - mr * 0.92) / 9.0, 2.0)) \
+						* smoothstep(-0.35, 0.45, patch_v) * wild
+		# Cirque bowls carved into three massif flanks.
+		if h > 18.0:
+			for cirque in CIRQUES:
+				var cdx: float = x - cirque[0].x
+				var cdz: float = z - cirque[0].y
+				var cd2 := cdx * cdx + cdz * cdz
+				if cd2 < cirque[1] * cirque[1] * 2.56:
+					h -= cirque[2] * exp(-cd2 / (cirque[1] * cirque[1])) * wild
+		# Snow cornices + lee drifts + crevasse slots above snowline.
+		if h > 29.0:
+			var snow_mask := smoothstep(29.0, 37.0, h)
+			var drift := pow(1.0 - absf(_n_form.get_noise_2d(
+				(x + WIND_DIR.x * 14.0) * 0.7,
+				(z + WIND_DIR.y * 14.0) * 0.7)), 2.0)
+			h += drift * 0.38 * snow_mask * wild  # cornice lip / drift
+			var crev := pow(smoothstep(0.80, 0.97, 1.0 - absf(
+				_n_gully.get_noise_2d(x * 0.22 - z * 0.5,
+					z * 0.22 + x * 0.5))), 2.0)
+			h -= crev * 0.30 * snow_mask * wild
+			# Avalanche chutes: smooth steep tracks down snow slopes.
+			avalanche_w = pow(smoothstep(0.55, 0.95, 1.0 - absf(
+				_n_form.get_noise_2d(x * 0.16 + 97.0, z * 0.85))), 2.0) \
+				* snow_mask * wild
+			h -= avalanche_w * 0.22
+		# Sinkholes: dry-country dolines with a raised rim lip.
+		if h > 2.5 and h < 22.0 and moisture_val < 0.62:
+			var sink := sinkhole_at(x, z)
+			if sink[0] and sink[2] < 17.0:
+				var sd: float = sink[2]
+				h -= 1.15 * exp(-(sd / 6.0) * (sd / 6.0)) * wild
+				h += 0.26 * exp(-pow((sd - 8.5) / 2.6, 2.0)) * wild
+				if with_weights:
+					gravel_w = maxf(gravel_w,
+						exp(-(sd / 7.0) * (sd / 7.0)) * 0.45)
+		# Rain ponds: moist lowland bowls (water_level_at fills them).
+		if h < 9.5 and moisture_val > 0.52:
+			var pond := pond_at(x, z)
+			if pond[0] and pond[2] < 20.0:
+				var pd: float = pond[2]
+				h -= 0.85 * exp(-(pd / 9.0) * (pd / 9.0)) * wild
+				if with_weights:
+					mud_w = maxf(mud_w, exp(-(pd / 11.0) * (pd / 11.0)) * 0.8)
+		# Dune ridges in dry patches: asymmetric slip-face profile.
+		if h > 1.2 and h < 15.0 and moisture_val < 0.46:
+			dune_w = smoothstep(0.05, 0.55, form_v) \
+				* (1.0 - moisture_val * 1.6) * wild
+			if dune_w > 0.01:
+				var phase := fposmod((x * 0.55 + z * 1.35) * 0.16
+					+ patch_v * 0.8, 1.0)
+				var profile := pow(phase, 1.7) if phase < 0.82 \
+					else 1.0 - (phase - 0.82) / 0.18 * 0.85
+				h += dune_w * 0.30 * profile
+				if with_weights:
+					sand_w = maxf(sand_w, dune_w * 0.95)
+		# Bog: waterlogged peat flats in moist hollows (soft footing).
+		if h < 6.5 and moisture_val > 0.66:
+			bog_w = smoothstep(0.66, 0.85, moisture_val) \
+				* smoothstep(0.05, 0.6, patch_v) * wild
+			h -= bog_w * 0.07
+			if with_weights:
+				mud_w = maxf(mud_w, bog_w * 0.75)
+		# Frost-heave hummocks (moist lowland) + molehill bumps (meadow).
+		if h < 9.0:
+			var micro_v := _n_micro.get_noise_2d(x * 1.9 + 307.0, z * 1.9 - 113.0)
+			var hum := (0.5 + 0.5 * micro_v) * (0.5 + 0.5 * micro_v)
+			h += hum * 0.085 * smoothstep(0.55, 0.8, moisture_val) * wild
+			var mole := pow(smoothstep(0.72, 0.97,
+				fposmod(micro_v * 5.7 + patch_v, 1.0)), 2.0)
+			h += mole * 0.055 * (1.0 - smoothstep(0.6, 0.85, moisture_val)) * wild
+			if with_weights:
+				dirt_w = maxf(dirt_w, mole * 0.55)
+		# Badland rills (dry high dirt) + crossing erosion rill set:
+		# one anisotropic gully sample, two channel transforms.
+		if h > 11.0:
+			var gully_v := 1.0 - absf(_n_gully.get_noise_2d(x * 0.9 + 53.0, z * 0.24))
+			if moisture_val < 0.45:
+				var rill := (smoothstep(0.6, 0.95, gully_v)) * (smoothstep(0.6, 0.95, gully_v))
+				h -= rill * 0.13 * wild
+				if with_weights:
+					dirt_w = maxf(dirt_w, rill * 0.5)
+			if h > 13.0:
+				var rill2 := pow(smoothstep(0.66, 0.96,
+					fposmod(gully_v * 3.1 + form_v * 0.5, 1.0)), 2.0)
+				h -= rill2 * 0.20 * smoothstep(13.0, 24.0, h) * wild
+				if with_weights:
+					gravel_w = maxf(gravel_w, rill2 * 0.4)
+		# Talus cones at cave-hill bases (rubble aprons by entrances).
+		for i in range(0, _cave_flat.size(), 9):
+			var tdx := x - _cave_flat[i + 5]
+			var tdz := z - _cave_flat[i + 6]
+			var td2 := tdx * tdx + tdz * tdz
+			if td2 > 169.0 and td2 < 900.0:
+				var td := sqrt(td2)
+				var cone := exp(-pow((td - 19.0) / 6.5, 2.0)) * civ
+				h += cone * 0.4
+				if with_weights:
+					gravel_w = maxf(gravel_w, cone * 0.6)
+		# Waterfall plunge pools at each fall base.
+		for fall in WATERFALLS:
+			var wdx: float = x - fall[1].x
+			var wdz: float = z - fall[1].y
+			if wdx * wdx + wdz * wdz < 121.0:
+				var wd := sqrt(wdx * wdx + wdz * wdz)
+				h -= 0.8 * exp(-(wd / 5.0) * (wd / 5.0)) * civ
+				if with_weights:
+					mud_w = maxf(mud_w, exp(-(wd / 7.0) * (wd / 7.0)) * 0.7)
+					gravel_w = maxf(gravel_w, exp(-(wd / 9.0) * (wd / 9.0)) * 0.5)
+		# Tributary channels: shallow carved beds with their own water.
+		var trib := _tributary_near(x, z)
+		if trib[0] < 9.0:
+			var cap := lerpf(trib[1] - 0.75, trib[1] + 1.5,
+				smoothstep(0.9, 5.5, trib[0]))
+			h = minf(h, lerpf(h, cap, civ))
+			if with_weights:
+				mud_w = maxf(mud_w, (1.0 - smoothstep(1.2, 3.6, trib[0])) * 0.8)
+				gravel_w = maxf(gravel_w,
+					smoothstep(2.0, 3.4, trib[0])
+					* (1.0 - smoothstep(4.5, 7.5, trib[0])) * 0.6)
+		# Dry wash (wadi): gravel bed, storm-carved, usually dry.
+		var wadi_d := _wadi_dist(x, z)
+		if wadi_d < 8.0:
+			h -= 0.5 * exp(-(wadi_d / 3.2) * (wadi_d / 3.2)) * wild
+			if with_weights:
+				gravel_w = maxf(gravel_w,
+					exp(-(wadi_d / 4.2) * (wadi_d / 4.2)) * 0.85)
+				sand_w = maxf(sand_w, exp(-(wadi_d / 6.0) * (wadi_d / 6.0)) * 0.4)
+		# Foot trails: worn tread depression + dirt (desire lines).
+		var trail_d := _trail_dist(x, z)
+		if trail_d < 6.0:
+			var tread := exp(-(trail_d / 1.15) * (trail_d / 1.15))
+			h -= tread * 0.045 * civ * road_fade
+			if with_weights:
+				dirt_w = maxf(dirt_w, tread * 0.92)
+				gravel_w = maxf(gravel_w, exp(-pow((trail_d - 1.9) / 0.9, 2.0)) * 0.35)
+		if with_weights:
+			# Spring seeps: muddy slope-break patches (particle/audio
+			# data via spring_w; feature points find the strongest).
+			if h > 7.0 and h < 21.0 and moisture_val > 0.58:
+				var spring_t := smoothstep(0.22, 0.72, patch_v * 0.6 + form_v * 0.4)
+				spring_w = spring_t * spring_t * wild
+				mud_w = maxf(mud_w, spring_w * 0.85)
+			# Leaf litter under moist forest floor; pine-needle carpet
+			# in the cooler upland band.
+			if h < 24.0 and moisture_val > 0.52:
+				litter_w = smoothstep(0.52, 0.78, moisture_val) \
+					* smoothstep(0.0, 0.55, -form_v) * wild
+				dirt_w = maxf(dirt_w, litter_w * 0.45)
+			# Wildflower meadow weight (vegetation lane density data).
+			if h > 0.5 and h < 22.0:
+				flower_w = smoothstep(0.45, 0.72, moisture_val) \
+					* (1.0 - smoothstep(0.78, 0.95, moisture_val)) \
+					* smoothstep(0.15, 0.7, patch_v) * wild
+			# Old burn scar: rare charcoal patches on dry slopes.
+			if h > 4.0 and h < 26.0 and moisture_val < 0.52:
+				var char_t := smoothstep(0.40, 0.80, -patch_v)
+				char_w = char_t * char_t * wild
+				dirt_w = maxf(dirt_w, char_w * 0.8)
 	# Micro-relief: small bumps/dips everywhere EXCEPT where feet and
 	# buildings need level ground (pads, road tread, river channel,
 	# lake bed, cave aprons, bridge corridors).
@@ -657,15 +1201,16 @@ static func _height_info(x: float, z: float, with_weights: bool = true) -> Array
 		h += _n_micro.get_noise_2d(x, z) * amp * micro_mask
 		h += _n_micro.get_noise_2d(x * 3.1 + 91.0, z * 3.1 - 47.0) \
 			* 0.026 * micro_mask
-	var moisture := 0.5
+	var moisture := moisture_val
 	if with_weights:
-		moisture = 0.5 + 0.5 * _n_moist.get_noise_2d(x, z)
 		# Dry sand patches: wind-blown drifts on dry, gentle lowland.
 		if h > 1.5 and h < 15.0 and pad_w < 0.4:
 			var dry := _n_moist.get_noise_2d(x * 0.8 - 733.0, z * 0.8 + 389.0)
 			sand_w = maxf(sand_w, smoothstep(0.38, 0.72, dry)
 				* (1.0 - moisture) * 1.15 * (1.0 - pad_w))
-	return [h, sand_w, dirt_w, moisture, mud_w, gravel_w, rut_w, gully_w]
+	return [h, sand_w, dirt_w, moisture, mud_w, gravel_w, rut_w, gully_w,
+		talus_w, bog_w, dune_w, flower_w, litter_w, avalanche_w, spring_w,
+		char_w]
 
 
 # ------------------------------------------------------------- sampling --
@@ -689,8 +1234,7 @@ static func _info_cached(x: float, z: float) -> PackedFloat32Array:
 	if _grid_cache.size() > 240000:
 		_grid_cache.clear()
 	var info := _height_info(x, z, true)
-	var packed := PackedFloat32Array([info[0], info[1], info[2], info[3],
-		info[4], info[5], info[6], info[7]])
+	var packed := PackedFloat32Array(info)
 	_grid_cache[key] = packed
 	return packed
 
@@ -719,6 +1263,20 @@ static func water_level_at(x: float, z: float) -> float:
 	var river := _river_near(x, z)
 	if river[0] < river[2] + 1.0:
 		return river[1]
+	# E1 tributary streams carry their own water surface.
+	var trib := _tributary_near(x, z)
+	if trib[0] < 2.4:
+		return trib[1]
+	# E1 rain ponds: level sits 0.45 m over the carved bowl centre;
+	# rejected near pads/roads so towns never flood.
+	var pond := pond_at(x, z)
+	if pond[0] and pond[2] < 17.0:
+		var centre: Vector2 = pond[1]
+		if _pad_at(centre.x, centre.y)[0] < 0.25 \
+				and road_distance(centre.x, centre.y) > 15.0:
+			var level := height(centre.x, centre.y) + 0.45
+			if level < 9.5 and height(x, z) < level + 0.05:
+				return level
 	return -9999.0
 
 
@@ -838,7 +1396,11 @@ static func surface_at(x: float, z: float) -> Dictionary:
 		"road_dist": road_distance(x, z), "river_dist": river_distance(x, z),
 		"moisture": info[3], "sand_w": info[1], "dirt_w": info[2],
 		"mud_w": info[4], "gravel_w": info[5], "rut_w": info[6],
-		"gully_w": info[7],
+		"gully_w": info[7], "talus_w": info[8], "bog_w": info[9],
+		"dune_w": info[10], "flower_w": info[11], "litter_w": info[12],
+		"avalanche_w": info[13], "spring_w": info[14], "char_w": info[15],
+		"strata_band": strata_band_at(x, z, h).band,
+		"habitat": habitat_at(x, z, info),
 		"walkable": slope <= MAX_WALK_SLOPE_DEG and depth < 1.1}
 
 
@@ -879,6 +1441,26 @@ static func scatter_ok(x: float, z: float, kind: String) -> bool:
 	var gz := (height(x, z + e) - h) / e
 	var slope := rad_to_deg(atan(sqrt(gx * gx + gz * gz)))
 	match kind:
+		"boulder":  # E1: talus / boulder-field stones, steep ok
+			return slope < 46.0 and h < 44.0
+		"erratic":  # E1: glacial boulders stranded on gentle ground
+			return slope < 16.0 and h < 26.0
+		"reed":     # E1: shore reeds need wet feet, gentle slope
+			return slope < 14.0 and h < 8.0
+		"deadwood": # E1: fallen logs on forest floor
+			return slope < 24.0 and h < 28.0
+		"mushroom": # E1: moist shaded floor
+			_ensure()
+			return slope < 20.0 and h < 24.0 \
+				and _n_moist.get_noise_2d(x, z) > 0.05
+		"hoodoo":   # E1: dry terrace pillars
+			return slope < 30.0 and h > 7.0 and h < 34.0
+		"arch":     # E1: cliff-country arches
+			return slope < 38.0 and h > 9.0
+		"burrow":   # E1: animal burrow mouths in soft banks
+			return slope > 8.0 and slope < 34.0 and h < 20.0
+		"mound":    # E1: ant/termite mounds on dry grass
+			return slope < 18.0 and h < 22.0
 		"tree":
 			return slope < 21.0 and h < 30.0 and river_distance(x, z) > 8.0
 		"rock":
@@ -926,6 +1508,10 @@ uniform sampler2D mud_tex : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D grass_n : repeat_enable, filter_linear_mipmap;
 uniform sampler2D rock_n : repeat_enable, filter_linear_mipmap;
 uniform sampler2D dirt_n : repeat_enable, filter_linear_mipmap;
+uniform float wetness : hint_range(0.0, 1.0) = 0.0;      // rain-soaked ground
+uniform float snowline_y = 30.0;                          // seasonal snowline
+uniform vec3 season_tint : source_color = vec3(1.0);      // grass season tint
+uniform float strata_strength : hint_range(0.0, 1.0) = 0.62;
 varying vec3 wp;
 varying vec3 wn;
 varying vec4 vcol;   // r=AO/gully shade, g=dirt, b=moisture, a=sand
@@ -966,6 +1552,18 @@ void fragment() {
 	grass = mix(grass, grass * vec3(0.72, 0.88, 0.66),
 		smoothstep(0.55, 0.85, patch2) * vcol.b * 0.55);        // lush hollow
 	grass = mix(grass, vec3(dot(grass, vec3(0.333))), 0.14) * 0.94;
+	grass *= season_tint;
+	// E1 alpine grass: meadow greens out to straw/olive with altitude.
+	grass = mix(grass, grass * vec3(1.22, 1.05, 0.58),
+		smoothstep(17.0, 29.0, wp.y) * 0.75);
+	// E1 leaf litter: brown carpet patches on moist forest floor.
+	float litter = smoothstep(0.58, 0.82, tnoise(wp.xz * 0.30 + 41.3))
+		* smoothstep(0.45, 0.75, vcol.b) * (1.0 - smoothstep(20.0, 27.0, wp.y));
+	grass = mix(grass, vec3(0.34, 0.24, 0.13), litter * 0.55);
+	// E1 old burn scar: charcoal-black patches, rare and dry.
+	float char_patch = pow(smoothstep(0.86, 0.985,
+		tnoise(wp.xz * 0.045 + 91.7)), 2.0) * (1.0 - vcol.b);
+	grass = mix(grass, vec3(0.05, 0.045, 0.04), char_patch * 0.9);
 	// Rock: triplanar so cliffs don't stretch.
 	vec3 bw = pow(abs(wn), vec3(4.0));
 	bw /= (bw.x + bw.y + bw.z);
@@ -978,6 +1576,32 @@ void fragment() {
 	float gully = smoothstep(0.60, 0.92, streak)
 		* smoothstep(0.10, 0.30, slope);
 	rock *= 1.0 - gully * 0.25;
+	// E1 strata bands: sedimentary layers wrap the cliffs, warped by
+	// noise so they dip/fold instead of ruling straight lines; hard
+	// bands stand pale, soft bands weather dark and warm.
+	float strata_phase = wp.y * 0.92 + tnoise(wp.xz * 0.07) * 2.6
+		+ tnoise(wp.xz * 0.23) * 0.7;
+	float strata = sin(strata_phase);
+	float hard_band = smoothstep(0.15, 0.85, strata);
+	rock *= mix(1.0, mix(0.86, 1.09, hard_band), strata_strength
+		* smoothstep(0.08, 0.28, slope));
+	rock = mix(rock, rock * vec3(1.10, 0.94, 0.80),
+		(1.0 - hard_band) * 0.24 * strata_strength);
+	// E1 lichen colonies: orange/grey-green crust patches on rock.
+	float lich = smoothstep(0.66, 0.85, tnoise(wp.xz * 0.85 + 13.1)
+		* 0.6 + tnoise(vec2(wp.x + wp.y, wp.z - wp.y) * 0.5) * 0.4);
+	rock = mix(rock, vec3(0.72, 0.42, 0.20), lich * 0.38
+		* smoothstep(0.10, 0.35, slope));
+	float lich2 = smoothstep(0.70, 0.88, tnoise(wp.xz * 1.15 - 7.3));
+	rock = mix(rock, vec3(0.55, 0.62, 0.48), lich2 * 0.30
+		* smoothstep(0.10, 0.35, slope));
+	// E1 fresh rockfall scars: pale unweathered patches on steep faces.
+	float scar = smoothstep(0.72, 0.90, tnoise(wp.xz * 0.16 + 29.7))
+		* smoothstep(0.32, 0.55, slope);
+	rock = mix(rock, rock * 1.35 + vec3(0.05), scar * 0.55);
+	// E1 frost shattering: pale dusty rubble tint high on the mountain.
+	rock = mix(rock, vec3(0.62, 0.64, 0.68),
+		smoothstep(24.0, 36.0, wp.y) * 0.35);
 	// Sand with wind ripples (albedo stripes + normal perturbation).
 	float ripple = sin((wp.x * 0.9 + wp.z * 2.6)
 		+ tnoise(wp.xz * 0.14) * 9.0) * 0.5 + 0.5;
@@ -987,6 +1611,25 @@ void fragment() {
 		texture(dirt_tex, wp.xz * 0.045 + 0.61).rgb, 0.4);
 	vec3 gravel = texture(gravel_tex, wp.xz * 0.22).rgb;
 	vec3 mud = texture(mud_tex, wp.xz * 0.13).rgb;
+	// E1 dried-mud cracks: polygonal crack lines on dry dirt/mud.
+	float crack_n = abs(tnoise(wp.xz * 1.35) - 0.5);
+	float cracks = smoothstep(0.045, 0.008, crack_n)
+		* max(dirt_w, mud_w) * (1.0 - vcol.b) * (1.0 - wetness);
+	dirt *= 1.0 - cracks * 0.45;
+	mud *= 1.0 - cracks * 0.35;
+	// E1 salt efflorescence: white mineral crust on dry sand flats.
+	float salt = smoothstep(0.68, 0.88, tnoise(wp.xz * 0.42 - 17.9))
+		* (1.0 - vcol.b);
+	sand = mix(sand, vec3(0.92, 0.91, 0.86), salt * 0.55);
+	// E1 badland rill striping on dry dirt slopes.
+	float rill_stripe = 0.5 + 0.5 * sin(wp.x * 2.3 + wp.z * 0.8
+		+ tnoise(wp.xz * 0.2) * 6.0);
+	dirt *= 1.0 - smoothstep(0.65, 0.95, rill_stripe) * (1.0 - vcol.b)
+		* smoothstep(0.06, 0.25, slope) * 0.22;
+	// E1 scree sorting: coarse pale stones speckling gravel slopes.
+	float scree_spk = smoothstep(0.62, 0.9, tnoise(wp.xz * 2.6 + 3.7));
+	gravel = mix(gravel, gravel * 1.45 + vec3(0.06),
+		scree_spk * smoothstep(0.08, 0.3, slope) * 0.6);
 	float rock_w = smoothstep(0.16, 0.40, slope);
 	rock_w = max(rock_w, smoothstep(24.0, 36.0, wp.y) * 0.55
 		* smoothstep(0.05, 0.22, slope));
@@ -997,19 +1640,50 @@ void fragment() {
 	col = mix(col, sand, sand_w);
 	col = mix(col, mud, mud_w * 0.95);
 	col = mix(col, rock, rock_w);
-	// Snow: high + not too steep, jittered line, sparkle variation.
-	float snow_w = smoothstep(30.0, 41.0, wp.y + (vcol.b - 0.5) * 9.0
-		+ edge_n * 3.0) * smoothstep(0.52, 0.26, slope);
+	// E1 moss on north-facing moist slopes (wn.z < 0 faces north).
+	float moss = smoothstep(-0.12, -0.55, wn.z)
+		* smoothstep(0.45, 0.75, vcol.b) * smoothstep(0.04, 0.22, slope)
+		* (1.0 - smoothstep(26.0, 34.0, wp.y));
+	col = mix(col, vec3(0.20, 0.36, 0.16), moss * 0.5 * (1.0 - rock_w * 0.4));
+	// E1 mesa caprock: warm hard cap on flat high plateaus.
+	float caprock = smoothstep(25.0, 31.0, wp.y)
+		* smoothstep(0.16, 0.05, slope);
+	col = mix(col, vec3(0.55, 0.42, 0.30), caprock * 0.45);
+	// E1 meltwater streaks: dark wet runnels below the snowline.
+	float melt = smoothstep(0.58, 0.9, streak)
+		* smoothstep(snowline_y - 11.0, snowline_y - 3.0, wp.y)
+		* (1.0 - smoothstep(snowline_y + 1.0, snowline_y + 5.0, wp.y))
+		* smoothstep(0.08, 0.3, slope);
+	col *= 1.0 - melt * 0.30;
+	// Snow: seasonal snowline uniform, jittered line, sparkle.
+	float snow_w = smoothstep(snowline_y, snowline_y + 11.0,
+		wp.y + (vcol.b - 0.5) * 9.0 + edge_n * 3.0)
+		* smoothstep(0.52, 0.26, slope);
 	vec3 snow = vec3(0.86, 0.90, 0.96)
 		* (0.94 + tnoise(wp.xz * 1.7) * 0.10);
+	// E1 sastrugi: wind-carved snow ripples aligned to prevailing wind.
+	float sast = 0.5 + 0.5 * sin((wp.x * 0.63 - wp.z * 0.78) * 2.4
+		+ tnoise(wp.xz * 0.35) * 5.0);
+	snow *= 0.93 + sast * 0.10;
+	// E1 crevasse shadow lines + wind-scoured blue ice patches.
+	float crev_line = smoothstep(0.035, 0.0,
+		abs(tnoise(vec2(wp.x * 0.14 - wp.z * 0.32, wp.z * 0.14 + wp.x * 0.32)) - 0.5));
+	snow = mix(snow, vec3(0.35, 0.52, 0.72), crev_line * 0.65);
+	float scour = smoothstep(0.62, 0.88, tnoise(wp.xz * 0.18 - 23.1))
+		* smoothstep(0.10, 0.35, slope);
+	snow = mix(snow, vec3(0.62, 0.74, 0.86), scour * 0.5);
 	col = mix(col, snow, snow_w);
+	// E1 rain wetness: soaked ground darkens, flat ground sheens.
+	col *= 1.0 - wetness * 0.30 * (1.0 - snow_w * 0.6);
 	// Valley-floor / crevice / gully darkening baked in vertex red.
 	col *= 0.78 + 0.22 * vcol.r;
 	ALBEDO = col;
 	// Wet mud is glossy, sand/dirt matte, snow soft-sheen.
 	ROUGHNESS = mix(0.96, 0.38, mud_w * (1.0 - rock_w));
 	ROUGHNESS = mix(ROUGHNESS, 0.72, snow_w);
+	ROUGHNESS *= 1.0 - wetness * 0.45;
 	SPECULAR = mix(0.12, 0.55, mud_w * (1.0 - rock_w));
+	SPECULAR = max(SPECULAR, wetness * smoothstep(0.94, 0.995, wn.y) * 0.7);
 	// Normal detail: two grass scales, dirt in ruts/paths, rock on
 	// cliffs, ripple ridges on sand. Stronger than round 3 (flat look).
 	vec3 n_grass = mix(texture(grass_n, wp.xz * 0.135).rgb,
@@ -1135,7 +1809,23 @@ static func material() -> ShaderMaterial:
 	_material.set_shader_parameter("grass_n", _normal_texture("grass"))
 	_material.set_shader_parameter("rock_n", _normal_texture("rock"))
 	_material.set_shader_parameter("dirt_n", _normal_texture("dirt"))
+	_material.set_shader_parameter("strata_strength", 0.62)
 	return _material
+
+
+## E1 seasonal/weather hooks for the weather lane: rain-soaked ground,
+## moving snowline and grass season tint on the shared material.
+static func set_wetness(v: float) -> void:
+	material().set_shader_parameter("wetness", clampf(v, 0.0, 1.0))
+
+
+static func set_snowline(y: float) -> void:
+	material().set_shader_parameter("snowline_y", y)
+
+
+static func set_season_tint(c: Color) -> void:
+	material().set_shader_parameter("season_tint",
+		Vector3(c.r, c.g, c.b))
 
 
 # ------------------------------------------------------------ chunk mesh --
@@ -1183,6 +1873,8 @@ static func build_chunk(coord: Vector2i, lod: int) -> MeshInstance3D:
 			# b = moisture, a = sand; UV2 = (mud, gravel).
 			var ao := clampf(0.55 + info[0] * 0.045, 0.45, 1.0)
 			ao *= 1.0 - info[7] * 0.45
+			ao *= 1.0 - info[9] * 0.22 - info[12] * 0.12  # bog/litter
+			ao *= 1.0 + info[13] * 0.18 + info[8] * 0.06  # chute/talus
 			colors[j * n + i] = Color(ao, info[2], info[3], info[1])
 			colors2[j * n + i] = Vector2(info[4], info[5])
 	for i in n + 2:
@@ -1310,14 +2002,18 @@ static func chunk_scatter_points(coord: Vector2i,
 	var centre := Vector2((coord.x + 0.5) * CHUNK_SIZE,
 		(coord.y + 0.5) * CHUNK_SIZE)
 	var out := {"trees": [], "rocks": [], "tufts": [], "flowers": [],
-		"bushes": [], "pebbles": [], "twigs": [], "clumps": []}
+		"bushes": [], "pebbles": [], "twigs": [], "clumps": [],
+		"boulders": [], "reeds": [], "deadwood": [], "mushrooms": []}
 	var plan := [["trees", "tree", rng.randi_range(11, 16), 18.0],
 		["rocks", "rock", rng.randi_range(4, 7), 18.0],
 		["tufts", "grass", 80, 19.5],
 		["flowers", "flower", 12, 19.0],  # bushes dropped: main never used them
 		["pebbles", "pebble", 70, 19.5],
 		["twigs", "twig", 22, 19.0],
-		["clumps", "clump", 110, 19.5]]
+		["clumps", "clump", 110, 19.5],
+		["boulders", "boulder", 5, 19.0], ["reeds", "reed", 14, 19.5],
+		["deadwood", "deadwood", 4, 19.0],
+		["mushrooms", "mushroom", 8, 19.0]]
 	for entry in plan:
 		var placed := 0
 		var attempts := 0
@@ -1327,6 +2023,14 @@ static func chunk_scatter_points(coord: Vector2i,
 			var pz := centre.y + rng.randf_range(-entry[3], entry[3])
 			if not scatter_ok(px, pz, entry[1]):
 				continue
+			if entry[0] == "reeds":
+				var wl := water_level_at(px, pz)
+				var hh := height(px, pz)
+				if wl < -9000.0 or hh > wl + 0.55 or hh < wl - 0.4:
+					continue
+			if entry[0] == "boulders" and height(px, pz) < 9.0 \
+					and rng.randf() > 0.18:
+				continue  # mostly upland; rare glacial erratic below
 			out[entry[0]].append(Vector3(px, height(px, pz), pz))
 			placed += 1
 	return out
@@ -1524,6 +2228,62 @@ static func build_ground_detail(coord: Vector2i, lod: int) -> Node3D:
 				var b := rng.randf_range(0.7, 1.1)
 				veg_col.append(Color(2.3 * b, 1.55 * b, 0.85 * b))
 			placed += 1
+	# E1 boulders + shore reeds (separate RNG stream so the existing
+	# pebble/clump layout is unchanged). Boulders favour talus/gravel;
+	# reeds stand in the shallows at lake/river/pond edges.
+	var rng2 := RandomNumberGenerator.new()
+	rng2.seed = rng.seed + 555001
+	var boulder_n := int(7.0 * scale_n)
+	var placed_b := 0
+	var tries_b := 0
+	while placed_b < boulder_n and tries_b < boulder_n * 6:
+		tries_b += 1
+		var px := centre.x + rng2.randf_range(-19.0, 19.0)
+		var pz := centre.z + rng2.randf_range(-19.0, 19.0)
+		if road_distance(px, pz) < 4.5:
+			continue
+		var cell_x := clampi(int((px - centre.x + 20.0) / 4.0), 0, 10)
+		var cell_z := clampi(int((pz - centre.z + 20.0) / 4.0), 0, 10)
+		var info: Array = grid[cell_z * 11 + cell_x]
+		var affinity := maxf(info[8], info[5] * 0.7)
+		if info[0] > 10.0:
+			affinity = maxf(affinity, 0.45)
+		if rng2.randf() > affinity:
+			continue
+		var py := height(px, pz)
+		var wl := water_level_at(px, pz)
+		if wl > -9000.0 and wl - py > 0.3:
+			continue
+		var sc := rng2.randf_range(0.55, 1.5)
+		var basis := Basis(Vector3.UP, rng2.randf() * TAU) \
+			* Basis(Vector3.RIGHT, rng2.randf_range(-0.35, 0.35))
+		stone_xf.append(Transform3D(
+			basis.scaled(Vector3(sc * rng2.randf_range(0.85, 1.4),
+				sc * rng2.randf_range(0.55, 0.95),
+				sc * rng2.randf_range(0.85, 1.3))),
+			Vector3(px, py, pz) - centre + Vector3(0, sc * 0.18, 0)))
+		var g := rng2.randf_range(0.8, 1.25)
+		stone_col.append(Color(g, g * 0.97, g * 0.92))
+		placed_b += 1
+	var reed_n := int(26.0 * scale_n)
+	var placed_r := 0
+	var tries_r := 0
+	while placed_r < reed_n and tries_r < reed_n * 8:
+		tries_r += 1
+		var px := centre.x + rng2.randf_range(-19.5, 19.5)
+		var pz := centre.z + rng2.randf_range(-19.5, 19.5)
+		var py := height(px, pz)
+		var wl := water_level_at(px, pz)
+		if wl < -9000.0 or py > wl + 0.5 or py < wl - 0.45:
+			continue
+		var sc := rng2.randf_range(0.8, 1.5)
+		veg_xf.append(Transform3D(
+			Basis(Vector3.UP, rng2.randf() * TAU)
+				.scaled(Vector3(sc * 0.45, sc * 2.6, sc * 0.45)),
+			Vector3(px, py, pz) - centre + Vector3(0, 0.1, 0)))
+		var v := rng2.randf_range(0.9, 1.3)
+		veg_col.append(Color(v * 0.75, v * 1.15, v * 0.62))
+		placed_r += 1
 	var stones := _detail_multimesh(_detail_mesh("stone"), stone_xf, stone_col)
 	if stones:
 		root.add_child(stones)
@@ -2391,3 +3151,626 @@ static func build_distant_terrain(parent: Node,
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 	return mi
+
+
+# ============================================ ENVIRONMENT-500 lane E1 ==
+# Landform data + builders other lanes consume. Height/shader/scatter
+# items above apply automatically through build_chunk/material/main's
+# existing chunk loop; builders below need one call from main (or a
+# lane) — docs/ENVIRONMENT-500.md marks those "partial" until wired.
+
+## Registry of E1-implemented items (names match ENVIRONMENT-500.md).
+const E1_FEATURES := [
+	"ridge spur fingers", "arete crest sharpening", "fine terrace steps",
+	"scree talus aprons", "alluvial fans", "moraine ridges",
+	"cirque bowls", "snow cornice lips", "lee snow drifts",
+	"crevasse slots", "avalanche chutes", "sinkhole dolines",
+	"sinkhole rim lips", "rain ponds", "dune ridges", "dune slip faces",
+	"peat bog flats", "frost-heave hummocks", "molehill bumps",
+	"badland rills", "crossing erosion rills", "cave talus cones",
+	"waterfall plunge pools", "tributary stream channels",
+	"dry wash wadi", "foot trail desire lines", "trail tread depression",
+	"spring seeps", "leaf litter carpet", "wildflower meadow weight",
+	"burn scar charcoal", "beach berm ridge", "beach cusps",
+	"lake inlet delta", "floodplain bench", "river ford gravel bars",
+	"point bar gravel", "cut bank mud", "strata bands on cliffs",
+	"strata hard/soft band tint", "lichen colonies", "rockfall scars",
+	"frost-shattered rock tint", "alpine grass tint", "season grass tint",
+	"dried mud cracks", "salt efflorescence", "badland rill striping",
+	"scree stone sorting", "north-slope moss", "mesa caprock",
+	"meltwater streaks", "seasonal snowline", "sastrugi snow ripples",
+	"crevasse shadow lines", "wind-scoured blue ice", "rain wetness darkening",
+	"wet ground sheen", "boulder field scatter", "glacial erratics",
+	"shore reed scatter", "deadwood scatter", "mushroom scatter",
+	"hoodoo scatter rules", "arch scatter rules", "burrow scatter rules",
+	"mound scatter rules", "ground-detail boulders", "ground-detail reeds",
+	"cave mouth dressing data", "cave stalactites", "cave stalagmites",
+	"cave rubble aprons", "cave drip pools", "valley mist pockets",
+	"rock arch builder", "hoodoo builder", "stepping stones",
+	"summit cairns", "named mountain passes", "waterfall data",
+	"habitat classification", "footing speed factors", "scree slide factor",
+	"wind exposure", "slope shade factor", "snow depth estimate",
+	"soil moisture estimate", "microclimate frost pockets",
+	"environment audio cues", "strata band lookup", "env feature points",
+]
+
+
+## Strata band at (x, z): which sedimentary layer the surface sits in,
+## its hardness (0 soft .. 1 hard) and a display tint. Mirrors the
+## shader phase so gameplay (climbing/mining) matches the visuals.
+static func strata_band_at(x: float, z: float, h_in: float = INF) -> Dictionary:
+	_ensure()
+	var h := height(x, z) if h_in == INF else h_in
+	var phase := h * 0.92 + _n_patch.get_noise_2d(x * 0.24, z * 0.24) * 1.4
+	var band := int(floorf(phase / PI))
+	var hard := 0.5 + 0.5 * sin(phase)
+	return {"band": band, "hardness": hard,
+		"tint": Color(0.62, 0.55, 0.47).lerp(Color(0.78, 0.72, 0.64), hard)}
+
+
+## Habitat class for vegetation/fauna/audio lanes.
+static func habitat_at(x: float, z: float, info_in: Array = []) -> String:
+	var info := info_in if not info_in.is_empty() else _height_info(x, z)
+	var h: float = info[0]
+	var wl := water_level_at(x, z)
+	if wl > -9000.0 and wl - h > 0.25:
+		return "open_water"
+	if wl > -9000.0 and h < wl + 0.7:
+		return "shore"
+	if info[9] > 0.4:
+		return "bog"
+	if h > 33.0:
+		return "snowfield"
+	if h > 24.0:
+		return "alpine_rock"
+	if info[8] > 0.45:
+		return "scree"
+	if info[10] > 0.4:
+		return "dry_dune"
+	if info[3] > 0.62 and h < 24.0:
+		return "forest_floor"
+	if info[3] < 0.38:
+		return "dry_scrub"
+	if info[11] > 0.45:
+		return "flower_meadow"
+	return "meadow"
+
+
+## Footing speed multiplier + reason (bog/scree/dune/snow/litter drag).
+static func footing_at(x: float, z: float) -> Dictionary:
+	var info := _height_info(x, z)
+	var factor := 1.0
+	var reason := "firm"
+	if info[9] > 0.35:
+		factor = minf(factor, 1.0 - info[9] * 0.38)
+		reason = "bog"
+	if info[8] > 0.4:
+		factor = minf(factor, 1.0 - info[8] * 0.30)
+		reason = "scree"
+	if info[10] > 0.4:
+		factor = minf(factor, 1.0 - info[10] * 0.26)
+		reason = "soft_sand"
+	if info[0] > 31.0:
+		factor = minf(factor, 0.78)
+		reason = "deep_snow"
+	if info[12] > 0.55:
+		factor = minf(factor, 0.94)
+		if reason == "firm":
+			reason = "leaf_litter"
+	return {"factor": factor, "reason": reason}
+
+
+## Loose-scree slide tendency 0..1 (surface_fx / movement lane).
+static func scree_slide_factor(x: float, z: float) -> float:
+	var info := _height_info(x, z)
+	var slope := slope_deg_at(x, z)
+	return clampf(info[8] * smoothstep(18.0, 38.0, slope) * 1.4, 0.0, 1.0)
+
+
+## Wind exposure 0..1: altitude + slope facing the prevailing wind.
+## Drives particle drift, tree lean, grass sway amplitude, audio.
+static func wind_exposure(x: float, z: float) -> float:
+	var h := height(x, z)
+	var n := normal_at(x, z)
+	var facing := clampf(Vector2(n.x, n.z).normalized().dot(-WIND_DIR)
+		if Vector2(n.x, n.z).length() > 0.05 else 0.0, -1.0, 1.0)
+	return clampf(0.18 + smoothstep(2.0, 42.0, h) * 0.62
+		+ facing * 0.20, 0.0, 1.0)
+
+
+## Shade factor 0..1 for a sun direction (aspect lighting / melt /
+## frost persistence): north slopes stay shaded and cold.
+static func shade_factor(x: float, z: float, sun_dir: Vector3) -> float:
+	var n := normal_at(x, z)
+	return clampf(1.0 - n.dot(sun_dir.normalized()), 0.0, 1.0)
+
+
+## Snow depth estimate (m) by altitude/slope/drift, season 0..1
+## (0 = high summer, 1 = deep winter).
+static func snow_depth_at(x: float, z: float, season: float = 0.5) -> float:
+	var h := height(x, z)
+	var slope := slope_deg_at(x, z)
+	var base := smoothstep(26.0 - season * 9.0, 44.0, h) * (0.25 + season * 1.1)
+	return base * (1.0 - smoothstep(30.0, 52.0, slope) * 0.8)
+
+
+## Soil moisture 0..1: climate noise + proximity to water + bog.
+static func soil_moisture_at(x: float, z: float) -> float:
+	var info := _height_info(x, z)
+	var m: float = info[3]
+	var wl := water_level_at(x, z)
+	if wl > -9000.0:
+		m = maxf(m, 0.92)
+	var rd := river_distance(x, z)
+	if rd < 26.0:
+		m = maxf(m, lerpf(0.88, m, rd / 26.0))
+	m = maxf(m, info[9])
+	return clampf(m, 0.0, 1.0)
+
+
+## Microclimate: temperature offset (deg C) vs regional — cold air
+## pools in sinkholes/valley floors (frost pockets), summits lapse,
+## south slopes warm. Weather/fog/frost lanes consume this.
+static func microclimate_at(x: float, z: float) -> Dictionary:
+	var h := height(x, z)
+	var offset := -h * 0.055  # lapse rate ~5.5 C/km scaled to world
+	var sink := sinkhole_at(x, z)
+	if sink[0] and sink[2] < 12.0:
+		offset -= 2.4 * exp(-pow(sink[2] / 8.0, 2.0))  # frost pocket
+	var n := normal_at(x, z)
+	offset += n.z * 1.1  # south-facing (n.z>0) warmer
+	var wl := water_level_at(x, z)
+	if wl > -9000.0:
+		offset += 0.7  # water moderates
+	return {"temp_offset_c": offset,
+		"frost_pocket": sink[0] and sink[2] < 12.0,
+		"mist_likelihood": clampf(soil_moisture_at(x, z) * 0.7
+			+ (0.3 if h < 6.0 else 0.0), 0.0, 1.0)}
+
+
+## Environment audio cues at (x, z): named sources + gain 0..1 for the
+## audio lane (waterfall roar, cave drips, wind, shore lap, bog frogs
+## habitat flag, spring trickle).
+static func env_audio_cues(x: float, z: float) -> Array:
+	var cues: Array = []
+	for fall in WATERFALLS:
+		var d := Vector2(x, z).distance_to(fall[1])
+		if d < 90.0:
+			cues.append({"cue": "waterfall", "name": fall[3],
+				"gain": clampf(1.0 - d / 90.0, 0.0, 1.0),
+				"pos": Vector3(fall[1].x, height(fall[1].x, fall[1].y), fall[1].y)})
+	for cave in CAVES:
+		var d := Vector2(x, z).distance_to(cave.entrance)
+		if d < 45.0:
+			cues.append({"cue": "cave_drips", "name": cave.name,
+				"gain": clampf(1.0 - d / 45.0, 0.0, 1.0),
+				"pos": Vector3(cave.entrance.x, cave.floor_y, cave.entrance.y)})
+	var rd := river_distance(x, z)
+	if rd < 40.0:
+		cues.append({"cue": "river_flow", "name": "River",
+			"gain": clampf(1.0 - rd / 40.0, 0.0, 1.0), "pos": Vector3(x, height(x, z), z)})
+	var lake_d := Vector2(x, z).distance_to(LAKE_CENTRE)
+	if lake_d < LAKE_RADIUS + 45.0:
+		cues.append({"cue": "shore_lap", "name": "Mirror Lake",
+			"gain": clampf(1.0 - maxf(lake_d - LAKE_RADIUS, 0.0) / 45.0, 0.0, 1.0),
+			"pos": Vector3(LAKE_CENTRE.x, LAKE_WATER_Y, LAKE_CENTRE.y)})
+	var info := _height_info(x, z)
+	if info[14] > 0.3:
+		cues.append({"cue": "spring_trickle", "name": "Spring seep",
+			"gain": info[14], "pos": Vector3(x, info[0], z)})
+	if info[9] > 0.4:
+		cues.append({"cue": "bog_frogs", "name": "Bog",
+			"gain": info[9], "pos": Vector3(x, info[0], z)})
+	cues.append({"cue": "wind", "name": "Wind",
+		"gain": wind_exposure(x, z), "pos": Vector3(x, info[0], z)})
+	return cues
+
+
+## Named passes with sampled heights (map labels / mist / audio).
+static func passes_data() -> Array:
+	var out: Array = []
+	for pass_def in PASSES:
+		var pos: Vector2 = pass_def.pos
+		out.append({"name": pass_def.name,
+			"pos": Vector3(pos.x, height(pos.x, pos.y), pos.y),
+			"wind": wind_exposure(pos.x, pos.y)})
+	return out
+
+
+## Waterfalls with sampled top/base heights (particles/audio/map).
+static func waterfall_data() -> Array:
+	var out: Array = []
+	for fall in WATERFALLS:
+		out.append({"name": fall[3], "drop_m": fall[2],
+			"top": Vector3(fall[0].x, height(fall[0].x, fall[0].y), fall[0].y),
+			"base": Vector3(fall[1].x, height(fall[1].x, fall[1].y), fall[1].y)})
+	return out
+
+
+## Cave mouth dressing data: stalactite ring, stalagmites, rubble and
+## drip-pool transforms per cave (deterministic). Builder consumes it;
+## particle lane can drip from stalactite tips.
+static func cave_dressing_data() -> Array:
+	var out: Array = []
+	for cave in CAVES:
+		var entrance: Vector2 = cave.entrance
+		var facing: Vector2 = cave.facing.normalized()
+		var side := Vector2(-facing.y, facing.x)
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash(cave.name) & 0x7fffffff
+		var stalactites: Array = []
+		for i in 9:
+			var t := (float(i) / 8.0 - 0.5) * 5.6
+			var pos2: Vector2 = entrance - facing * rng.randf_range(0.5, 3.2) \
+				+ side * t
+			stalactites.append({
+				"pos": Vector3(pos2.x, cave.floor_y + rng.randf_range(3.4, 4.6), pos2.y),
+				"len": rng.randf_range(0.7, 1.9),
+				"radius": rng.randf_range(0.14, 0.34)})
+		var stalagmites: Array = []
+		for i in 6:
+			var pos2: Vector2 = entrance - facing * rng.randf_range(1.0, 5.5) \
+				+ side * rng.randf_range(-2.4, 2.4)
+			stalagmites.append({
+				"pos": Vector3(pos2.x, cave.floor_y, pos2.y),
+				"len": rng.randf_range(0.5, 1.4),
+				"radius": rng.randf_range(0.2, 0.42)})
+		var rubble: Array = []
+		for i in 14:
+			var pos2: Vector2 = entrance + facing * rng.randf_range(-1.5, 6.5) \
+				+ side * rng.randf_range(-4.2, 4.2)
+			rubble.append({"pos": Vector3(pos2.x, height(pos2.x, pos2.y), pos2.y),
+				"scale": rng.randf_range(0.18, 0.65),
+				"rot_y": rng.randf() * TAU})
+		out.append({"name": cave.name, "entrance": entrance,
+			"facing": facing, "floor_y": cave.floor_y,
+			"stalactites": stalactites, "stalagmites": stalagmites,
+			"rubble": rubble,
+			"drip_pool": Vector3(entrance.x - facing.x * 2.6,
+				cave.floor_y + 0.04, entrance.y - facing.y * 2.6),
+			"moss_side": side})
+	return out
+
+
+## Valley mist pockets: deterministic low, moist, sheltered spots near
+## water where dawn fog pools. density 0..1 for particle/fog lanes.
+static func mist_pocket_points(centre: Vector2, radius: float = 260.0,
+		count: int = 14) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(Vector2i(int(centre.x), int(centre.y))) & 0x7fffffff
+	var scored: Array = []
+	for i in 260:
+		var px := centre.x + rng.randf_range(-radius, radius)
+		var pz := centre.y + rng.randf_range(-radius, radius)
+		var info := _height_info(px, pz)
+		var h: float = info[0]
+		if h > 9.0:
+			continue
+		var score: float = info[3] * 0.55 + info[9] * 0.5
+		var rd := river_distance(px, pz)
+		if rd < 60.0:
+			score += (1.0 - rd / 60.0) * 0.45
+		var lake_d := Vector2(px, pz).distance_to(LAKE_CENTRE)
+		if lake_d < LAKE_RADIUS + 60.0:
+			score += 0.4
+		score += clampf(1.0 - h / 9.0, 0.0, 1.0) * 0.3
+		if score > 0.72:
+			scored.append([score, Vector3(px, h, pz)])
+	scored.sort_custom(func(a, b): return a[0] > b[0])
+	var out: Array = []
+	for entry in scored:
+		if out.size() >= count:
+			break
+		var pos: Vector3 = entry[1]
+		var too_close := false
+		for kept in out:
+			if Vector2(pos.x, pos.z).distance_to(
+					Vector2(kept.pos.x, kept.pos.z)) < 34.0:
+				too_close = true
+				break
+		if not too_close:
+			out.append({"pos": pos + Vector3(0, 1.1, 0),
+				"density": clampf(entry[0] - 0.55, 0.15, 1.0),
+				"radius": rng.randf_range(13.0, 26.0)})
+	return out
+
+
+## Unified per-chunk environment feature points (deterministic):
+## boulders, erratics, reeds, deadwood, mushrooms, burrows, mounds,
+## springs, hoodoo/arch sites. Each {kind, pos, scale, rot_y}.
+static func env_feature_points(coord: Vector2i) -> Array:
+	_ensure()
+	var centre := Vector2((coord.x + 0.5) * CHUNK_SIZE,
+		(coord.y + 0.5) * CHUNK_SIZE)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = (hash(coord) & 0x7fffffff) + 90210
+	var out: Array = []
+	for i in 240:
+		var px := centre.x + rng.randf_range(-19.5, 19.5)
+		var pz := centre.y + rng.randf_range(-19.5, 19.5)
+		if road_distance(px, pz) < 4.2:
+			continue
+		var info := _height_info(px, pz)
+		var h: float = info[0]
+		var wl := water_level_at(px, pz)
+		var slope := slope_deg_at(px, pz)
+		var kind := ""
+		var scale_v := 1.0
+		if wl > -9000.0 and h > wl - 0.45 and h < wl + 0.55 and slope < 15.0:
+			kind = "reed"
+			scale_v = rng.randf_range(0.8, 1.5)
+		elif info[14] > 0.45:
+			kind = "spring"
+		elif info[8] > 0.5 and slope > 14.0:
+			kind = "boulder"
+			scale_v = rng.randf_range(0.6, 1.8)
+		elif h > 10.0 and slope > 24.0 and rng.randf() < 0.10:
+			kind = "arch_site"
+			scale_v = rng.randf_range(0.7, 1.2)
+		elif h > 8.0 and h < 30.0 and info[3] < 0.42 and slope < 26.0 \
+				and rng.randf() < 0.08:
+			kind = "hoodoo"
+			scale_v = rng.randf_range(0.6, 1.3)
+		elif h < 24.0 and slope < 15.0 and rng.randf() < 0.035:
+			kind = "erratic"
+			scale_v = rng.randf_range(1.2, 2.4)
+		elif info[12] > 0.5 and slope < 22.0 and rng.randf() < 0.16:
+			kind = "deadwood"
+			scale_v = rng.randf_range(0.8, 1.6)
+		elif info[3] > 0.62 and h < 22.0 and slope < 18.0 and rng.randf() < 0.14:
+			kind = "mushroom"
+			scale_v = rng.randf_range(0.5, 1.1)
+		elif slope > 10.0 and slope < 32.0 and h < 18.0 and rng.randf() < 0.07:
+			kind = "burrow"
+		elif info[3] < 0.45 and slope < 16.0 and h < 20.0 and rng.randf() < 0.07:
+			kind = "mound"
+			scale_v = rng.randf_range(0.5, 1.0)
+		if kind != "":
+			out.append({"kind": kind, "pos": Vector3(px, h, pz),
+				"scale": scale_v, "rot_y": rng.randf() * TAU})
+	# Authored formations inside this chunk join the same stream.
+	for form in ROCK_FORMATIONS:
+		var pos2: Vector2 = form[1]
+		if absf(pos2.x - centre.x) < 20.0 and absf(pos2.y - centre.y) < 20.0:
+			out.append({"kind": form[0],
+				"pos": Vector3(pos2.x, height(pos2.x, pos2.y), pos2.y),
+				"scale": form[2], "rot_y": form[3]})
+	return out
+
+
+# ---------------------------------------------------------- E1 builders --
+
+static func _e1_rock_mat() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = _mip_texture("rock")
+	m.albedo_color = Color(0.82, 0.78, 0.72)
+	m.roughness = 0.96
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	return m
+
+
+## Build cave mouth dressing (stalactites/mites, rubble, drip pools).
+## Returns counts. One call from main; ~90 small meshes, no shadows.
+static func build_cave_dressing(parent: Node) -> Dictionary:
+	var root := Node3D.new()
+	root.name = "CaveDressing"
+	parent.add_child(root)
+	var rock_mat := _e1_rock_mat()
+	var wet_mat := StandardMaterial3D.new()
+	wet_mat.albedo_color = Color(0.16, 0.30, 0.34, 0.88)
+	wet_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	wet_mat.roughness = 0.12
+	wet_mat.metallic_specular = 0.7
+	var counts := {"stalactites": 0, "stalagmites": 0, "rubble": 0, "pools": 0}
+	for cave in cave_dressing_data():
+		for st in cave.stalactites:
+			var mi := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			cm.top_radius = st.radius
+			cm.bottom_radius = 0.02
+			cm.height = st.len
+			cm.radial_segments = 7
+			cm.material = rock_mat
+			mi.mesh = cm
+			mi.position = st.pos - Vector3(0, st.len * 0.5, 0)
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(mi)
+			counts.stalactites += 1
+		for st in cave.stalagmites:
+			var mi := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			cm.top_radius = 0.03
+			cm.bottom_radius = st.radius
+			cm.height = st.len
+			cm.radial_segments = 7
+			cm.material = rock_mat
+			mi.mesh = cm
+			mi.position = st.pos + Vector3(0, st.len * 0.5, 0)
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(mi)
+			counts.stalagmites += 1
+		for rb in cave.rubble:
+			var mi := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = rb.scale
+			sm.height = rb.scale * 1.25
+			sm.radial_segments = 7
+			sm.rings = 4
+			sm.material = rock_mat
+			mi.mesh = sm
+			mi.position = rb.pos + Vector3(0, rb.scale * 0.3, 0)
+			mi.rotation.y = rb.rot_y
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(mi)
+			counts.rubble += 1
+		var pool := MeshInstance3D.new()
+		var pm := CylinderMesh.new()
+		pm.top_radius = 1.5
+		pm.bottom_radius = 1.5
+		pm.height = 0.06
+		pm.radial_segments = 14
+		pm.material = wet_mat
+		pool.mesh = pm
+		pool.position = cave.drip_pool
+		pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(pool)
+		counts.pools += 1
+	return counts
+
+
+## Translucent mist pocket billboards (flattened spheres, alpha by
+## density). Rebuild/refresh around the player at dawn; cheap.
+static func build_mist_pockets(parent: Node, centre: Vector2,
+		radius: float = 260.0) -> Dictionary:
+	var root := Node3D.new()
+	root.name = "MistPockets"
+	parent.add_child(root)
+	var points := mist_pocket_points(centre, radius)
+	for pt in points:
+		var mi := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = pt.radius
+		sm.height = pt.radius * 0.34
+		sm.radial_segments = 14
+		sm.rings = 6
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.88, 0.92, 0.97, 0.05 + pt.density * 0.13)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.no_depth_test = false
+		sm.material = m
+		mi.mesh = sm
+		mi.position = pt.pos
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mi)
+	return {"pockets": points.size(), "root": root}
+
+
+## Rock arches (half-buried torus) + hoodoos (stacked tapered pillars
+## with cap rocks) at authored sites. Returns counts.
+static func build_rock_formations(parent: Node) -> Dictionary:
+	var root := Node3D.new()
+	root.name = "RockFormations"
+	parent.add_child(root)
+	var rock_mat := _e1_rock_mat()
+	var warm_mat := StandardMaterial3D.new()
+	warm_mat.albedo_texture = _mip_texture("rock")
+	warm_mat.albedo_color = Color(0.96, 0.80, 0.64)
+	warm_mat.roughness = 0.97
+	var counts := {"arches": 0, "hoodoos": 0}
+	for form in ROCK_FORMATIONS:
+		var pos2: Vector2 = form[1]
+		var base_y := height(pos2.x, pos2.y)
+		var sc: float = form[2]
+		if form[0] == "arch":
+			var mi := MeshInstance3D.new()
+			var tm := TorusMesh.new()
+			tm.inner_radius = 2.6 * sc
+			tm.outer_radius = 4.1 * sc
+			tm.rings = 18
+			tm.ring_segments = 9
+			tm.material = rock_mat
+			mi.mesh = tm
+			# Torus ring lies in XZ by default; stand it up (ring in
+			# XY, lower half buried) then yaw to the authored heading.
+			mi.basis = Basis(Vector3.UP, form[3]) \
+				* Basis(Vector3.RIGHT, PI / 2.0)
+			mi.position = Vector3(pos2.x, base_y + 0.4 * sc, pos2.y)
+			root.add_child(mi)
+			counts.arches += 1
+		else:
+			var rng := RandomNumberGenerator.new()
+			rng.seed = hash(pos2) & 0x7fffffff
+			var y := base_y
+			var r := 1.15 * sc
+			for seg in 4:
+				var seg_h := rng.randf_range(1.1, 1.9) * sc
+				var mi := MeshInstance3D.new()
+				var cm := CylinderMesh.new()
+				cm.top_radius = r * rng.randf_range(0.72, 0.95)
+				cm.bottom_radius = r
+				cm.height = seg_h
+				cm.radial_segments = 9
+				cm.material = warm_mat if seg % 2 == 0 else rock_mat
+				mi.mesh = cm
+				mi.position = Vector3(pos2.x + rng.randf_range(-0.14, 0.14),
+					y + seg_h * 0.5, pos2.y + rng.randf_range(-0.14, 0.14))
+				root.add_child(mi)
+				y += seg_h
+				r *= rng.randf_range(0.78, 0.92)
+			var cap := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = r * 1.7
+			sm.height = r * 1.5
+			sm.radial_segments = 8
+			sm.rings = 5
+			sm.material = rock_mat
+			cap.mesh = sm
+			cap.position = Vector3(pos2.x, y + r * 0.5, pos2.y)
+			root.add_child(cap)
+			counts.hoodoos += 1
+	return counts
+
+
+## Stepping stones across each ford (flat-topped boulders in the flow).
+static func build_stepping_stones(parent: Node) -> Dictionary:
+	var root := Node3D.new()
+	root.name = "SteppingStones"
+	parent.add_child(root)
+	var rock_mat := _e1_rock_mat()
+	var total := 0
+	for ford in FORDS:
+		var centre: Vector2 = ford[0]
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash(centre) & 0x7fffffff
+		# River runs roughly east-west at both fords: stones step north.
+		for i in 7:
+			var t := float(i) / 6.0 - 0.5
+			var pos2 := centre + Vector2(rng.randf_range(-0.7, 0.7), t * 11.0)
+			var mi := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			var r := rng.randf_range(0.55, 0.85)
+			cm.top_radius = r
+			cm.bottom_radius = r * 1.25
+			cm.height = 0.9
+			cm.radial_segments = 8
+			cm.material = rock_mat
+			mi.mesh = cm
+			mi.position = Vector3(pos2.x, ford[1] + 0.18, pos2.y)
+			mi.rotation.y = rng.randf() * TAU
+			root.add_child(mi)
+			total += 1
+	return {"stones": total}
+
+
+## Summit cairns on every massif peak (stacked stones, map landmark).
+static func build_summit_cairns(parent: Node) -> Dictionary:
+	var root := Node3D.new()
+	root.name = "SummitCairns"
+	parent.add_child(root)
+	var rock_mat := _e1_rock_mat()
+	var total := 0
+	for m in MASSIFS:
+		var pos2: Vector2 = m[0]
+		var base_y := height(pos2.x, pos2.y)
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash(pos2) & 0x7fffffff
+		var y := base_y
+		for layer in 5:
+			var r := lerpf(0.85, 0.28, float(layer) / 4.0)
+			var mi := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = r
+			sm.height = r * 1.1
+			sm.radial_segments = 7
+			sm.rings = 4
+			sm.material = rock_mat
+			mi.mesh = sm
+			mi.position = Vector3(pos2.x + rng.randf_range(-0.08, 0.08),
+				y + r * 0.55, pos2.y + rng.randf_range(-0.08, 0.08))
+			mi.rotation.y = rng.randf() * TAU
+			root.add_child(mi)
+			y += r * 0.95
+		total += 1
+	return {"cairns": total}
+

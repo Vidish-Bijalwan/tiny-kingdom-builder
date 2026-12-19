@@ -27,21 +27,30 @@ extends RefCounted
 ##  * Opaque by default ("no see-through"): alpha is used only where it
 ##    belongs (water, smoke, fireflies, leaf cards with alpha-scissor).
 
+const UT = preload("res://scripts/unique_trees.gd")
+
 # ---------------------------------------------------------------- caches ---
 static var _tex_cache: Dictionary = {}
 static var _mat_cache: Dictionary = {}
 static var _mesh_cache: Dictionary = {}
 static var _shader_cache: Dictionary = {}
 
+## Texture tiers (LOW-RES lane): hero surfaces the player stands next to
+## (ground/path/cobble/wood/stone/roof) paint/ship at 1024, the rest at
+## 512. Normals ship at half the albedo size. See docs/LOW-RES.md.
 const TEX_SIZE := 512
+const HERO_TEX_SIZE := 1024
 
 # ------------------------------------------------------------ noise utils --
 ## Seamless grayscale noise bytes (0..255), size*size, row-major.
-static func _noise_bytes(seed_v: int, freq: float, size: int, octaves: int = 4) -> PackedByteArray:
+static func _noise_bytes(seed_v: int, freq: float, size: int, octaves: int = 6) -> PackedByteArray:
 	var n := FastNoiseLite.new()
 	n.seed = seed_v
 	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	n.frequency = freq
+	# Freq is per-pixel: scale by 512/size so a 1024 tile keeps the authored
+	# world-space feature size; the 2 extra fbm octaves then add genuinely
+	# finer detail instead of just shrinking every feature (blurry->busy).
+	n.frequency = freq * 512.0 / float(size)
 	n.fractal_type = FastNoiseLite.FRACTAL_FBM
 	n.fractal_octaves = octaves
 	var img := n.get_seamless_image(size, size)
@@ -96,6 +105,33 @@ static func _img_from(data: PackedByteArray, size: int) -> Image:
 	return Image.create_from_data(size, size, false, Image.FORMAT_RGB8, data)
 
 
+## Sobel normal image from albedo luminance. Strength scales with size:
+## a 1px kernel on a 1024 tile sees half the gradient of the 512 original.
+static func _make_normal_image(albedo: Image, strength: float) -> Image:
+	var size := albedo.get_width()
+	strength *= clampf(float(size) / 512.0, 1.0, 2.0)
+	var src := albedo.duplicate() as Image
+	src.convert(Image.FORMAT_L8)
+	var h := src.get_data()
+	var out := PackedByteArray()
+	out.resize(size * size * 3)
+	for y in size:
+		var yu := ((y - 1 + size) % size) * size
+		var yd := ((y + 1) % size) * size
+		var yc := y * size
+		for x in size:
+			var xl := (x - 1 + size) % size
+			var xr := (x + 1) % size
+			var dx := (float(h[yc + xr]) - float(h[yc + xl])) / 255.0 * strength
+			var dy := (float(h[yd + x]) - float(h[yu + x])) / 255.0 * strength
+			var inv := 1.0 / sqrt(dx * dx + dy * dy + 1.0)
+			var i := (yc + x) * 3
+			out[i] = int((-dx * inv * 0.5 + 0.5) * 255.0)
+			out[i + 1] = int((dy * inv * 0.5 + 0.5) * 255.0)
+			out[i + 2] = int((inv * 0.5 + 0.5) * 255.0)
+	return _img_from(out, size)
+
+
 ## Sobel normal map from albedo luminance (dark mortar/grooves read as low).
 static func _normal_texture(key: String, albedo: Image, strength: float) -> Texture2D:
 	var ck := key + "_n"
@@ -116,27 +152,7 @@ static func _normal_texture(key: String, albedo: Image, strength: float) -> Text
 				return ntex
 			_tex_cache[ck] = loaded
 			return loaded
-	var size := albedo.get_width()
-	var src := albedo.duplicate() as Image
-	src.convert(Image.FORMAT_L8)
-	var h := src.get_data()
-	var out := PackedByteArray()
-	out.resize(size * size * 3)
-	for y in size:
-		var yu := ((y - 1 + size) % size) * size
-		var yd := ((y + 1) % size) * size
-		var yc := y * size
-		for x in size:
-			var xl := (x - 1 + size) % size
-			var xr := (x + 1) % size
-			var dx := (float(h[yc + xr]) - float(h[yc + xl])) / 255.0 * strength
-			var dy := (float(h[yd + x]) - float(h[yu + x])) / 255.0 * strength
-			var inv := 1.0 / sqrt(dx * dx + dy * dy + 1.0)
-			var i := (yc + x) * 3
-			out[i] = int((-dx * inv * 0.5 + 0.5) * 255.0)
-			out[i + 1] = int((dy * inv * 0.5 + 0.5) * 255.0)
-			out[i + 2] = int((inv * 0.5 + 0.5) * 255.0)
-	var tex := _finish_image(_img_from(out, size))
+	var tex := _finish_image(_make_normal_image(albedo, strength))
 	_tex_cache[ck] = tex
 	return tex
 
@@ -146,7 +162,7 @@ static func _normal_texture(key: String, albedo: Image, strength: float) -> Text
 static func _paint_grass(size: int) -> Image:
 	var large := _noise_bytes(101, 0.012, size)      # meadow patchiness
 	var fine := _noise_bytes(202, 0.09, size)        # per-blade clumps
-	var dirt_n := _noise_bytes(303, 0.02, size, 3)   # worn earth patches
+	var dirt_n := _noise_bytes(303, 0.02, size, 5)   # worn earth patches
 	var data := PackedByteArray()
 	data.resize(size * size * 3)
 	var deep := Color(0.075, 0.19, 0.055)
@@ -180,7 +196,7 @@ static func _paint_grass(size: int) -> Image:
 	# Blade speckle: thousands of short vertical strokes, light + dark.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4242
-	for k in size * 10:
+	for k in size * size * 10 / 512:
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var h := rng.randi_range(2, 5)
@@ -191,7 +207,7 @@ static func _paint_grass(size: int) -> Image:
 		for j in h:
 			_blend_px(data, size, x + int(j / 3.0), y - j, col, 0.75)
 	# Clover / tiny leaf dots.
-	for k in size * 2:
+	for k in size * size * 2 / 512:
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.20, 0.44, 0.16), 0.8)
 	return _img_from(data, size)
@@ -214,7 +230,7 @@ static func _paint_dirt(size: int) -> Image:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 777
 	# Embedded pebbles with a lit top edge.
-	for k in size * 3:
+	for k in size * size * 3 / 512:
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var r := rng.randi_range(1, 3)
@@ -225,9 +241,14 @@ static func _paint_dirt(size: int) -> Image:
 					_blend_px(data, size, x + dx, y + dy, Color(g, g * 0.97, g * 0.9), 0.9)
 		_blend_px(data, size, x, y - r, Color(0.75, 0.72, 0.66), 0.8)
 	# Sparse grass flecks creeping in from the edges of the worn track.
-	for k in size * 3:
+	for k in size * size * 3 / 512:
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.16, 0.34, 0.11), 0.65)
+	# Micro grit / dry crumbs at close range.
+	for k in size * size * 5 / 512:
+		var gv := rng.randf_range(0.3, 0.85)
+		_blend_px(data, size, rng.randi_range(0, size - 1),
+			rng.randi_range(0, size - 1), Color(gv, gv * 0.88, gv * 0.7), 0.5)
 	return _img_from(data, size)
 
 
@@ -270,6 +291,11 @@ static func _paint_cobble(size: int) -> Image:
 				for k in 14:
 					_blend_px(data, size, x0 + rng.randi_range(0, cw),
 						y0 + rh - rng.randi_range(0, 5), Color(0.14, 0.30, 0.10), 0.7)
+	# Micro grit so stone faces keep detail at 1024 close range.
+	for k in size * size * 6 / 512:
+		var gv := rng.randf_range(0.25, 0.8)
+		_blend_px(data, size, rng.randi_range(0, size - 1),
+			rng.randi_range(0, size - 1), Color(gv, gv * 0.97, gv * 0.92), 0.45)
 	return _img_from(data, size)
 
 
@@ -304,7 +330,7 @@ static func _paint_plaster(size: int) -> Image:
 			x += rng.randi_range(-1, 1)
 			y += 1
 			_blend_px(data, size, x, y, Color(0.40, 0.35, 0.28), 0.55)
-	for k in size * 4:
+	for k in size * size * 4 / 512:
 		var g := rng.randf_range(0.5, 0.85)
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(g, g * 0.94, g * 0.82), 0.5)
@@ -458,7 +484,7 @@ static func _paint_rock(size: int) -> Image:
 			x += rng.randi_range(-1, 1)
 			y += rng.randi_range(0, 1)
 			_blend_px(data, size, x, y, Color(0.13, 0.12, 0.11), 0.6)
-	for k in size * 2:  # lichen flecks
+	for k in size * size * 2 / 512:  # lichen flecks
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.42, 0.50, 0.30), 0.5)
 	return _img_from(data, size)
@@ -482,7 +508,7 @@ static func _paint_sand(size: int) -> Image:
 			data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 666
-	for k in size * 5:
+	for k in size * size * 5 / 512:
 		var g := rng.randf_range(0.45, 0.95)
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(g, g * 0.95, g * 0.85), 0.7)
@@ -505,7 +531,7 @@ static func _paint_gravel(size: int) -> Image:
 		data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 3131
-	for k in size * 7:  # angular stones: dark rim, lit top facet
+	for k in size * size * 7 / 256:  # angular stones: dark rim, lit top facet
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var r := rng.randi_range(2, 5)
@@ -517,7 +543,7 @@ static func _paint_gravel(size: int) -> Image:
 					var shade := g * (1.12 if dy < 0 else 0.78)
 					_blend_px(data, size, x + dx, y + dy,
 						Color(shade + warm, shade, shade * 0.94), 0.92)
-	for k in size * 4:  # grit sparkle
+	for k in size * size * 4 / 256:  # grit sparkle
 		var g2 := rng.randf_range(0.5, 0.9)
 		_blend_px(data, size, rng.randi_range(0, size - 1),
 			rng.randi_range(0, size - 1), Color(g2, g2 * 0.97, g2 * 0.9), 0.7)
@@ -548,7 +574,7 @@ static func _paint_mud(size: int) -> Image:
 			data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4141
-	for k in size * 2:  # pits + embedded grit
+	for k in size * size * 2 / 256:  # pits + embedded grit
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var r := rng.randi_range(1, 3)
@@ -578,7 +604,7 @@ static func _paint_bark(size: int) -> Image:
 			data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 888
-	for k in size * 3:  # moss in the fissures
+	for k in size * size * 3 / 512:  # moss in the fissures
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.16, 0.32, 0.12), 0.45)
 	return _img_from(data, size)
@@ -590,7 +616,7 @@ static func _paint_leaves(size: int, alpha_cards: bool) -> Image:
 	if alpha_cards:
 		var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
 		img.fill(Color(0, 0, 0, 0))
-		for k in size * 5:
+		for k in size * size * 5 / 256:
 			var cx := rng.randi_range(0, size - 1)
 			var cy := rng.randi_range(0, size - 1)
 			var rx := rng.randi_range(4, 9)
@@ -615,7 +641,7 @@ static func _paint_leaves(size: int, alpha_cards: bool) -> Image:
 		data[i * 3] = int(bg.r * 255.0)
 		data[i * 3 + 1] = int(bg.g * 255.0)
 		data[i * 3 + 2] = int(bg.b * 255.0)
-	for k in size * 6:
+	for k in size * size * 6 / 512:
 		var cx := rng.randi_range(0, size - 1)
 		var cy := rng.randi_range(0, size - 1)
 		var rx := rng.randi_range(4, 10)
@@ -652,7 +678,7 @@ static func _paint_thatch(size: int) -> Image:
 			data[i * 3] = int(col.r * 255.0)
 			data[i * 3 + 1] = int(col.g * 255.0)
 			data[i * 3 + 2] = int(col.b * 255.0)
-	for k in size * 16:  # individual straw strokes
+	for k in size * size * 16 / 512:  # individual straw strokes
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var col := Color(0.78, 0.66, 0.40) if rng.randf() > 0.5 else Color(0.28, 0.21, 0.10)
@@ -671,6 +697,29 @@ static func _paint_soft_dot(size: int) -> Image:
 			var a := clampf(1.0 - d, 0.0, 1.0)
 			img.set_pixel(x, y, Color(1, 1, 1, a * a * (3.0 - 2.0 * a)))
 	return img
+
+
+## Paint one kind at its tier size (hero 1024 / standard 512).
+static func _paint_kind(kind: String) -> Image:
+	match kind:
+		"grass": return _paint_grass(HERO_TEX_SIZE)
+		"dirt": return _paint_dirt(HERO_TEX_SIZE)
+		"cobble": return _paint_cobble(HERO_TEX_SIZE)
+		"stone": return _paint_stone_blocks(HERO_TEX_SIZE)
+		"wood": return _paint_wood(HERO_TEX_SIZE)
+		"shingle": return _paint_shingles(HERO_TEX_SIZE)
+		"plaster": return _paint_plaster(TEX_SIZE)
+		"rock": return _paint_rock(TEX_SIZE)
+		"sand": return _paint_sand(TEX_SIZE)
+		"gravel": return _paint_gravel(TEX_SIZE)
+		"mud": return _paint_mud(TEX_SIZE)
+		"bark": return _paint_bark(TEX_SIZE)
+		"leaves": return _paint_leaves(TEX_SIZE, false)
+		"leaf_cards": return _paint_leaves(TEX_SIZE, true)
+		"thatch": return _paint_thatch(TEX_SIZE)
+		"soft_dot": return _paint_soft_dot(64)
+	push_warning("WorldVisuals: unknown texture kind " + kind)
+	return _paint_grass(64)
 
 
 static func texture(kind: String) -> Texture2D:
@@ -703,27 +752,7 @@ static func texture(kind: String) -> Texture2D:
 			_tex_cache[kind] = loaded
 			_tex_cache[kind + "_img"] = loaded.get_image()
 			return loaded
-	var img: Image
-	match kind:
-		"grass": img = _paint_grass(TEX_SIZE)
-		"dirt": img = _paint_dirt(TEX_SIZE)
-		"cobble": img = _paint_cobble(TEX_SIZE)
-		"plaster": img = _paint_plaster(TEX_SIZE)
-		"stone": img = _paint_stone_blocks(TEX_SIZE)
-		"wood": img = _paint_wood(TEX_SIZE)
-		"shingle": img = _paint_shingles(TEX_SIZE)
-		"rock": img = _paint_rock(TEX_SIZE)
-		"sand": img = _paint_sand(TEX_SIZE)
-		"gravel": img = _paint_gravel(256)  # grit reads fine at 256, paints 4x faster
-		"mud": img = _paint_mud(256)
-		"bark": img = _paint_bark(TEX_SIZE)
-		"leaves": img = _paint_leaves(TEX_SIZE, false)
-		"leaf_cards": img = _paint_leaves(256, true)
-		"thatch": img = _paint_thatch(TEX_SIZE)
-		"soft_dot": img = _paint_soft_dot(64)
-		_:
-			push_warning("WorldVisuals: unknown texture kind " + kind)
-			img = _paint_grass(64)
+	var img := _paint_kind(kind)
 	var tex := _finish_image(img)
 	_tex_cache[kind] = tex
 	_tex_cache[kind + "_img"] = img
@@ -738,17 +767,17 @@ static func export_textures(dir_path: String = "res://assets/textures") -> int:
 		"leaf_cards", "thatch"]
 	var written := 0
 	for kind in kinds:
-		texture(kind)
-		var img: Image = _tex_cache[kind + "_img"]
+		# Paint fresh: texture() would just re-save the shipped files.
+		var img := _paint_kind(kind)
 		if kind == "leaf_cards":
 			if img.save_png(dir_path + "/" + kind + ".png") == OK:
 				written += 1
-		elif img.save_jpg(dir_path + "/" + kind + ".jpg", 0.88) == OK:
+		elif img.save_jpg(dir_path + "/" + kind + ".jpg", 0.92) == OK:
 			written += 1
 		if kind != "leaf_cards":
-			_normal_texture(kind, img, 1.0)
-			var nimg: Image = (_tex_cache[kind + "_n"] as Texture2D).get_image()
-			nimg.resize(256, 256, Image.INTERPOLATE_BILINEAR)
+			var nimg := _make_normal_image(img, 1.0)
+			var nsize := maxi(256, img.get_width() / 2)
+			nimg.resize(nsize, nsize, Image.INTERPOLATE_BILINEAR)
 			if nimg.save_png(dir_path + "/" + kind + "_n.png") == OK:
 				written += 1
 	return written
@@ -967,7 +996,7 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 		sun.shadow_enabled = true
 		sun.shadow_bias = 0.04
 		sun.shadow_normal_bias = 0.85
-		sun.shadow_blur = 1.35
+		sun.shadow_blur = 1.0
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 		sun.directional_shadow_max_distance = 100.0
 		sun.directional_shadow_split_1 = 0.22
@@ -1134,13 +1163,30 @@ static func _tree_tint(rng: RandomNumberGenerator) -> Color:
 ## {"pos": Vector3, "radius": float}. Returns collider dicts
 ## {"pos": Vector3, "radius": float} in world space (parent assumed at
 ## origin or centre given in parent space — colliders use centre space).
+## unique_mix: fraction of trees from the procedural unique-tree system
+## (scripts/unique_trees.gd — every tree seeded by position, <=12 draws);
+## the rest are the CC0 species below as hero accents. Default 0.75 keeps
+## the forest mostly unique without losing the modelled trees; 1.0 is a
+## full replacement (forest tree draws <=12), 0.0 is the legacy forest.
+## season_name: "" leaves the current unique-tree season untouched.
 static func scatter_forest(parent: Node, centre: Vector3, radius: float,
-		seed_v: int, density: float = 1.0, avoid_rects: Array = []) -> Array:
+		seed_v: int, density: float = 1.0, avoid_rects: Array = [],
+		unique_mix: float = 0.75, season_name: String = "",
+		height_fn := Callable()) -> Array:
 	_ensure_batcher(parent)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
 	var colliders: Array = []
 	var target := clampi(int(PI * radius * radius / 55.0 * density), 0, 260)
+	var placed: Array = []
+	var mix := clampf(unique_mix, 0.0, 1.0)
+	if mix > 0.0 and target > 0:
+		colliders.append_array(UT.scatter_unique_forest(parent, centre,
+			radius, seed_v + 101, density, avoid_rects, height_fn,
+			season_name, int(round(float(target) * mix))))
+		for c in colliders:
+			placed.append(c["pos"])
+	target = int(round(float(target) * (1.0 - mix)))
 	# Cluster centres: real forests clump, with clearings between.
 	var clusters: Array = []
 	var cluster_count := maxi(3, int(target / 9.0))
@@ -1149,7 +1195,6 @@ static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 		var r := sqrt(rng.randf()) * radius * 0.92
 		clusters.append(centre + Vector3(cos(a) * r, 0, sin(a) * r))
 	var per_species: Dictionary = {}
-	var placed: Array = []
 	var attempts := 0
 	while placed.size() < target and attempts < target * 14:
 		attempts += 1
@@ -1190,6 +1235,32 @@ static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 			radius + 240.0)
 	_scatter_undergrowth(parent, centre, radius, rng, density, avoid_rects, placed, colliders)
 	return colliders
+
+
+## Full unique-tree forest + undergrowth (no CC0 species layer).
+## Same contract as scatter_forest; forest tree draws <=12 detailed
+## (+ <=6 far LOD, range-swapped). See scripts/unique_trees.gd.
+static func scatter_forest_unique(parent: Node, centre: Vector3,
+		radius: float, seed_v: int, density: float = 1.0,
+		avoid_rects: Array = [], height_fn := Callable(),
+		season_name: String = "") -> Array:
+	_ensure_batcher(parent)
+	var colliders: Array = UT.scatter_unique_forest(parent, centre, radius,
+		seed_v, density, avoid_rects, height_fn, season_name)
+	var placed: Array = []
+	for c in colliders:
+		placed.append(c["pos"])
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v + 777
+	_scatter_undergrowth(parent, centre, radius, rng, density, avoid_rects,
+		placed, colliders)
+	return colliders
+
+
+## Live seasonal tint for every unique tree (spring/summer/autumn/winter):
+## autumn patchwork, winter snow + bare deciduous canopy, pine stays green.
+static func set_forest_season(season_name: String) -> void:
+	UT.set_season(season_name)
 
 
 ## Bushes, ferns, fallen logs, mushrooms, rocks, flower drifts — the layer
@@ -1362,7 +1433,8 @@ static func scatter_rocks(parent: Node, centre: Vector3, radius: float,
 
 ## Meadow flowers: thin stems + coloured heads, 2 draw calls.
 static func scatter_meadow_flowers(parent: Node, centre: Vector3, radius: float,
-		count: int, seed_v: int, avoid_rects: Array = []) -> void:
+		count: int, seed_v: int, avoid_rects: Array = [],
+		season: String = "summer") -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
 	count = clampi(count, 0, 900)
@@ -1388,8 +1460,10 @@ static func scatter_meadow_flowers(parent: Node, centre: Vector3, radius: float,
 	head_mat.emission = Color(0.25, 0.22, 0.2)
 	head_mat.emission_energy_multiplier = 0.14
 	head_mesh.material = head_mat
-	var palette := [Color(0.96, 0.94, 0.88), Color(0.98, 0.80, 0.28),
-		Color(0.72, 0.52, 0.92), Color(0.95, 0.58, 0.70), Color(0.55, 0.68, 0.98)]
+	# E4: heads follow the seasonal flower set (spring violets, summer
+	# poppies, autumn asters, sparse winter aconite).
+	var palette: Array = (SEASON_FLOWERS.get(season,
+		SEASON_FLOWERS["summer"]) as Dictionary)["colors"]
 	var sx: Array = []
 	var hx: Array = []
 	var hc: Array = []
@@ -1567,15 +1641,35 @@ static func grass_field(parent: Node, centre: Vector3, radius: float,
 
 
 # ------------------------------------------------------------------ water --
+## Lane E2 water: ONE shader, per-body presets. uv_mode: 0 = radial disc
+## (UV 0..1, foam at rim), 1 = river channel (UV.x 0..1 across,
+## UV.y metres downstream, foam at both banks, pattern scrolls
+## downstream along flow_dir), 2 = world-XZ plane (puddles/pools).
+## Fake reflection = fresnel mix toward sky_color (set per time of day
+## via apply_water_sky); caustics = moving interference sparkle in the
+## shallows; ice = edge-first freeze mask with crack lines; rain_ripple
+## = procedural expanding rings in shader cells (pooled ring meshes for
+## hero ripples live in scripts/water_fx.gd).
 const WATER_SHADER := """
 shader_type spatial;
 render_mode blend_mix, depth_prepass_alpha, cull_disabled,
 	diffuse_burley, specular_schlick_ggx;
 uniform vec4 shallow_color : source_color = vec4(0.16, 0.42, 0.48, 0.78);
 uniform vec4 deep_color : source_color = vec4(0.03, 0.16, 0.28, 0.94);
-uniform float flow_speed = 0.045;
+uniform vec4 sky_color : source_color = vec4(0.55, 0.72, 0.88, 1.0);
+uniform vec2 flow_dir = vec2(0.83, 0.55);
+uniform float flow_speed = 0.22;
+uniform float wave_scale = 14.0;
+uniform float wave_height = 0.0;
 uniform float foam_amount = 0.55;
+uniform float reflection_strength = 0.55;
+uniform float caustic_strength = 0.35;
+uniform float ice_amount = 0.0;
+uniform float rain_ripple = 0.0;
+uniform float glint_strength = 0.5;
+uniform int uv_mode = 0;
 varying vec2 wuv;
+varying vec3 wp;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vnoise(vec2 p) {
 	vec2 i = floor(p);
@@ -1586,39 +1680,288 @@ float vnoise(vec2 p) {
 }
 void vertex() {
 	wuv = UV;
-	VERTEX.y += sin(TIME * 1.3 + (MODEL_MATRIX * vec4(0,0,0,1)).x) * 0.0;
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	VERTEX.y += sin(TIME * 1.4 + wp.x * 0.35 + wp.z * 0.27) * wave_height;
 }
 void fragment() {
-	vec2 p = wuv * 14.0;
-	float n1 = vnoise(p + vec2(TIME * flow_speed * 6.0, TIME * flow_speed * 4.0));
-	float n2 = vnoise(p * 2.3 - vec2(TIME * flow_speed * 5.0, TIME * flow_speed * 7.0));
+	vec2 p;
+	float edge;
+	float centre;
+	if (uv_mode == 1) {
+		p = vec2(wuv.x * 3.0, wuv.y * 0.14);
+		edge = smoothstep(0.32, 0.5, abs(wuv.x - 0.5));
+		centre = 1.0 - abs(wuv.x - 0.5) * 2.0;
+	} else if (uv_mode == 2) {
+		p = wp.xz * wave_scale * 0.08;
+		edge = 0.0;
+		centre = 0.45;
+	} else {
+		p = wuv * wave_scale;
+		float r = length(wuv - 0.5) * 2.0;
+		edge = smoothstep(0.80, 0.995, r);
+		centre = clamp(1.0 - r, 0.0, 1.0);
+	}
+	vec2 fd = normalize(flow_dir + vec2(0.0001));
+	float n1 = vnoise(p - fd * TIME * flow_speed);
+	float n2 = vnoise(p * 2.3 + vec2(fd.y, -fd.x) * TIME * flow_speed * 0.7 + 4.7);
 	float n = n1 * 0.62 + n2 * 0.38;
 	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.2);
-	vec4 col = mix(deep_color, shallow_color, clamp(n * 0.85 + fres * 0.55, 0.0, 1.0));
-	// Foam ring near the disc edge (UV is radial 0..1 on our discs).
-	float edge = smoothstep(0.86, 0.995, length(wuv - 0.5) * 2.0);
-	float foam = edge * smoothstep(0.45, 0.8, n + 0.18 * sin(TIME * 1.6)) * foam_amount;
-	col.rgb = mix(col.rgb, vec3(0.94, 0.97, 0.97), foam);
+	vec4 col = mix(deep_color, shallow_color,
+		clamp(n * 0.72 + edge * 0.38 - centre * 0.22, 0.0, 1.0));
+	// Fake sky reflection: grazing angles mirror the sky colour.
+	col.rgb = mix(col.rgb, sky_color.rgb, fres * reflection_strength);
+	// Caustic sparkle, strongest in the shallows near the edge.
+	float ca = vnoise(p * 3.1 + vec2(TIME * 0.35, -TIME * 0.27))
+		* vnoise(p * 3.9 - vec2(TIME * 0.29, TIME * 0.22) + 9.1);
+	col.rgb += vec3(0.75, 0.92, 0.95) * pow(ca, 2.0)
+		* caustic_strength * (0.25 + edge * 0.75);
+	// Sun glint flecks on wave crests.
+	col.rgb += vec3(1.0, 0.97, 0.88) * pow(n, 9.0) * glint_strength * 0.35;
+	// Foam: pulsing bank/shore band + sparse whitecaps mid-current.
+	float pulse = 0.16 * sin(TIME * 1.6 + p.y * 1.7 + p.x * 0.8);
+	float foam = edge * smoothstep(0.42, 0.8, n + pulse) * foam_amount;
+	foam += smoothstep(0.80, 0.94, n) * foam_amount * 0.30 * centre;
+	// Rain rings: one expanding ring per hashed cell.
+	if (rain_ripple > 0.001) {
+		vec2 gp = p * 2.6;
+		vec2 cell = floor(gp);
+		float h = hash(cell);
+		vec2 cpos = vec2(hash(cell + 17.0), hash(cell + 43.0)) * 0.6 + 0.2;
+		float phase = fract(TIME * 0.65 + h);
+		float ring = smoothstep(0.07, 0.0,
+			abs(length(fract(gp) - cpos) - phase * 0.42)) * (1.0 - phase);
+		col.rgb = mix(col.rgb, vec3(0.92, 0.97, 1.0), ring * rain_ripple * 0.5);
+		foam += ring * rain_ripple * 0.25;
+	}
+	// Ice: freezes from the edge inward, crack lines in the sheet.
+	float ice_n = vnoise(p * 1.35 + 7.3) + edge * 0.30;
+	float ice_mask = smoothstep(1.02 - ice_amount, 1.20 - ice_amount, ice_n)
+		* step(0.001, ice_amount);
+	float crack = smoothstep(0.030, 0.0, abs(vnoise(p * 2.4 + 3.1) - 0.5))
+		* ice_mask;
+	vec3 ice_col = mix(vec3(0.62, 0.78, 0.88), vec3(0.90, 0.95, 0.99),
+		vnoise(p * 4.0));
+	col.rgb = mix(col.rgb, vec3(0.42, 0.60, 0.70),
+		ice_amount * 0.5 * (1.0 - ice_mask));
+	col.rgb = mix(col.rgb, ice_col, ice_mask * 0.92);
+	col.rgb = mix(col.rgb, vec3(0.98), crack * 0.35);
+	foam *= 1.0 - ice_mask;
+	col.rgb = mix(col.rgb, vec3(0.94, 0.97, 0.97), clamp(foam, 0.0, 1.0));
 	ALBEDO = col.rgb;
-	ALPHA = clamp(col.a + foam * 0.5, 0.0, 1.0);
-	ROUGHNESS = mix(0.08, 0.32, n);
-	SPECULAR = 0.65;
-	NORMAL_MAP = vec3(n1 - 0.5, n2 - 0.5, 1.0) * 0.35 + vec3(0.0, 0.0, 0.65);
+	float alpha = clamp(mix(col.a, 0.97, ice_mask) + foam * 0.5
+		- edge * 0.10, 0.0, 1.0);
+	if (uv_mode == 0) {
+		float r2 = length(wuv - 0.5) * 2.0;
+		alpha *= 1.0 - smoothstep(0.76, 1.0, r2) * 0.97;
+	}
+	ALPHA = alpha;
+	ROUGHNESS = mix(mix(0.06, 0.30, n), 0.5, ice_mask);
+	SPECULAR = mix(0.7, 0.35, ice_mask);
+	NORMAL_MAP = vec3(n1 - 0.5, n2 - 0.5, 1.0) * (0.35 * (1.0 - ice_mask))
+		+ vec3(0.0, 0.0, 0.65);
 }
 """
 
+## Per-body presets: lake = calm/slow/high reflection, river = fast
+## downstream scroll + bank foam + whitecaps, pool = churn under a
+## fall, puddle = near-mirror, hotspring = milky + steamy caustics,
+## ice = mostly frozen sheet, pond = still.
+const WATER_PRESETS := {
+	"lake": {"uv_mode": 0, "flow_dir": Vector2(0.83, 0.55),
+		"flow_speed": 0.20, "wave_scale": 14.0, "foam_amount": 0.55,
+		"reflection_strength": 0.70, "caustic_strength": 0.35,
+		"glint_strength": 0.55,
+		"shallow_color": Color(0.22, 0.52, 0.56, 0.78),
+		"deep_color": Color(0.07, 0.30, 0.42, 0.94)},
+	"river": {"uv_mode": 1, "flow_dir": Vector2(0.0, 1.0),
+		"flow_speed": 0.62, "wave_scale": 14.0, "foam_amount": 0.85,
+		"reflection_strength": 0.55, "caustic_strength": 0.22,
+		"glint_strength": 0.65,
+		"shallow_color": Color(0.24, 0.56, 0.58, 0.80),
+		"deep_color": Color(0.08, 0.32, 0.44, 0.94)},
+	"pond": {"uv_mode": 0, "flow_speed": 0.09, "wave_scale": 9.0,
+		"foam_amount": 0.35, "reflection_strength": 0.7,
+		"caustic_strength": 0.3, "glint_strength": 0.4},
+	"pool": {"uv_mode": 0, "flow_speed": 0.85, "wave_scale": 18.0,
+		"foam_amount": 1.0, "reflection_strength": 0.3,
+		"caustic_strength": 0.15, "glint_strength": 0.5,
+		"shallow_color": Color(0.45, 0.72, 0.74, 0.88),
+		"deep_color": Color(0.10, 0.34, 0.42, 0.95)},
+	"puddle": {"uv_mode": 2, "flow_speed": 0.03, "wave_scale": 6.0,
+		"foam_amount": 0.0, "reflection_strength": 0.92,
+		"caustic_strength": 0.05, "glint_strength": 0.7,
+		"shallow_color": Color(0.30, 0.42, 0.50, 0.72),
+		"deep_color": Color(0.16, 0.26, 0.34, 0.82)},
+	"hotspring": {"uv_mode": 0, "flow_speed": 0.16, "wave_scale": 10.0,
+		"foam_amount": 0.25, "reflection_strength": 0.45,
+		"caustic_strength": 0.55, "glint_strength": 0.35,
+		"shallow_color": Color(0.55, 0.85, 0.80, 0.82),
+		"deep_color": Color(0.12, 0.48, 0.50, 0.94)},
+	"ice": {"uv_mode": 0, "flow_speed": 0.02, "wave_scale": 11.0,
+		"foam_amount": 0.0, "reflection_strength": 0.35,
+		"caustic_strength": 0.0, "glint_strength": 0.3,
+		"ice_amount": 0.92},
+}
 
-static func water_material() -> ShaderMaterial:
-	if _mat_cache.has("water"):
-		return _mat_cache["water"]
+
+static func water_material(kind: String = "lake") -> ShaderMaterial:
+	var key := "water_" + kind
+	if _mat_cache.has(key):
+		return _mat_cache[key]
 	if not _shader_cache.has("water"):
 		var sh := Shader.new()
 		sh.code = WATER_SHADER
 		_shader_cache["water"] = sh
 	var m := ShaderMaterial.new()
 	m.shader = _shader_cache["water"]
-	_mat_cache["water"] = m
+	var preset: Dictionary = WATER_PRESETS.get(kind, WATER_PRESETS["lake"])
+	for param in preset:
+		m.set_shader_parameter(param, preset[param])
+	_mat_cache[key] = m
+	if kind == "lake":
+		_mat_cache["water"] = m  # legacy cache key
 	return m
+
+
+## Push one uniform to one preset material (season/rain hooks).
+static func set_water_param(kind: String, param: String, value: Variant) -> void:
+	water_material(kind).set_shader_parameter(param, value)
+
+
+## Time-of-day hook: every water preset mirrors the same sky colour.
+static func apply_water_sky(sky: Color) -> void:
+	for kind in WATER_PRESETS:
+		water_material(kind).set_shader_parameter("sky_color", sky)
+
+
+## Winter hook: edge-first freeze on still water, thin on the river.
+static func set_water_ice(amount01: float) -> void:
+	var a := clampf(amount01, 0.0, 1.0)
+	set_water_param("lake", "ice_amount", a * 0.55)
+	set_water_param("pond", "ice_amount", a * 0.8)
+	set_water_param("puddle", "ice_amount", a * 0.7)
+	set_water_param("river", "ice_amount", a * 0.16)
+	set_water_param("pool", "ice_amount", a * 0.05)
+	set_water_param("hotspring", "ice_amount", 0.0)
+
+
+## Rain hook: procedural ripple rings on every open surface.
+static func set_water_rain(amount01: float) -> void:
+	var a := clampf(amount01, 0.0, 1.0)
+	for kind in ["lake", "river", "pond", "puddle"]:
+		set_water_param(kind, "rain_ripple", a)
+
+
+## Shore wet band: dark, glossy, semi-transparent sand/mud that reads
+## as soaked ground at the waterline (roughness low = sky sheen).
+static func wet_band_material() -> StandardMaterial3D:
+	if _mat_cache.has("wet_band"):
+		return _mat_cache["wet_band"]
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = texture("mud")
+	m.albedo_color = Color(0.42, 0.38, 0.33, 0.88)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.roughness = 0.22
+	m.metallic_specular = 0.85
+	m.uv1_scale = Vector3(6.0, 6.0, 1.0)
+	_mat_cache["wet_band"] = m
+	return m
+
+
+## Wet shore ring around a round body (lake/pond/hot spring).
+static func wet_shore_ring(parent: Node, centre: Vector3, radius: float,
+		width: float = 2.2) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = "WetShoreBand"
+	mi.mesh = _ring_mesh(radius - width * 0.35, radius + width * 0.65, 56)
+	mi.mesh.surface_set_material(0, wet_band_material())
+	mi.position = centre
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+
+const FOAM_SHADER := """
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_disabled, unshaded;
+uniform float strength = 0.62;
+varying vec2 wuv;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+		mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+void vertex() { wuv = UV; }
+void fragment() {
+	float r = length(wuv - 0.5) * 2.0;
+	float n = vnoise(wuv * 16.0 + vec2(0.0, -TIME * 0.9));
+	float ring = smoothstep(0.25, 0.72, r) * smoothstep(1.0, 0.82, r);
+	float a = ring * smoothstep(0.35, 0.75, n + 0.14 * sin(TIME * 2.1))
+		* strength;
+	ALBEDO = vec3(0.95, 0.98, 0.98);
+	ALPHA = a;
+}
+"""
+
+
+static func foam_material() -> ShaderMaterial:
+	if _mat_cache.has("foam_collar"):
+		return _mat_cache["foam_collar"]
+	if not _shader_cache.has("foam_collar"):
+		var sh := Shader.new()
+		sh.code = FOAM_SHADER
+		_shader_cache["foam_collar"] = sh
+	var m := ShaderMaterial.new()
+	m.shader = _shader_cache["foam_collar"]
+	m.render_priority = 3
+	_mat_cache["foam_collar"] = m
+	return m
+
+
+## Foam collar around a rock/post at the waterline; stretch > 1 makes
+## a downstream foam streak (rotate so +Z points downstream).
+static func foam_collar(parent: Node, pos: Vector3, radius: float,
+		stretch: float = 1.0, rot_y: float = 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = "FoamCollar"
+	mi.mesh = _disc_mesh(radius, 28)
+	mi.mesh.surface_set_material(0, foam_material())
+	mi.position = pos
+	mi.rotation.y = rot_y
+	mi.scale = Vector3(1.0, 1.0, stretch)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+
+## Mirrored-tint fake reflection: elongated dark glossy blob smeared
+## from the shore toward open water (tree/cliff silhouette in water).
+static func reflection_blob(parent: Node, pos: Vector3, radius: float,
+		tint: Color, stretch: float = 2.4,
+		rot_y: float = 0.0) -> MeshInstance3D:
+	var key := "refl_" + str(tint.to_html())
+	if not _mat_cache.has(key):
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		m.albedo_texture = texture("soft_dot")
+		m.albedo_color = tint
+		m.render_priority = 1
+		_mat_cache[key] = m
+	var mi := MeshInstance3D.new()
+	mi.name = "ReflectionBlob"
+	mi.mesh = _disc_mesh(radius, 24)
+	mi.mesh.surface_set_material(0, _mat_cache[key])
+	mi.position = pos
+	mi.rotation.y = rot_y
+	mi.scale = Vector3(1.0, 1.0, stretch)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
 
 
 ## Flat annulus mesh (sand ring / plaza trim), UV radial.
@@ -1681,13 +2024,15 @@ static func lake_shore(parent: Node, centre: Vector3, radius: float,
 	root.add_child(sand)
 	var wet := MeshInstance3D.new()
 	wet.mesh = _ring_mesh(radius * 0.90, radius * 0.99)
-	wet.mesh.surface_set_material(0, sand_material(Color(0.62, 0.56, 0.48), 10.0))
+	wet.name = "WetShoreBand"
+	wet.mesh.surface_set_material(0, wet_band_material())
 	wet.position.y = 0.07
 	wet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(wet)
 	var water := MeshInstance3D.new()
 	water.mesh = _disc_mesh(radius)
-	water.mesh.surface_set_material(0, water_material())
+	water.name = "LakeWater"
+	water.mesh.surface_set_material(0, water_material("lake"))
 	water.position.y = 0.12
 	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(water)
@@ -2115,6 +2460,917 @@ static func falling_leaves(parent: Node, centre: Vector3, radius: float = 9.0,
 	parent.add_child(p)
 	return p
 
+# ------------------------------------------------- E4 vegetation/ecology --
+## ENVIRONMENT-500 lane E4 (vegetation sections only; water untouched).
+## Biome plant palettes, seasonal flower patches, harvestable berry/herb
+## nodes, fallen logs/stumps, ruin vines, north-side moss + lichen, and
+## shore vegetation (reeds/cattails/lily/kelp). Everything is MultiMesh:
+## one draw call per plant part per scatter, capped counts, no per-frame
+## code. Orchestration (critters, harvest state, ambient sound zones)
+## lives in scripts/ecosystem.gd, which calls biome_undergrowth() +
+## flower_patches() / shore_vegetation() and registers the returned
+## harvest nodes and critter anchors.
+##
+## opts Dictionary understood by every scatter below:
+##   "avoid": Array of Rect2 / {"pos","radius"} (same as scatter_forest)
+##   "height_fn": Callable(x, z) -> float ground height (terrain hook)
+##   "density": float multiplier on counts (default 1.0)
+
+const BIOME_PALETTES := {
+	"forest": {
+		"leaf": Color(0.16, 0.34, 0.14), "leaf_dark": Color(0.09, 0.22, 0.10),
+		"accent": Color(0.45, 0.62, 0.24), "stem": Color(0.13, 0.28, 0.10),
+		"flower": [Color(0.92, 0.90, 0.80), Color(0.72, 0.52, 0.92),
+			Color(0.95, 0.58, 0.70), Color(0.98, 0.80, 0.28)],
+		"berry": Color(0.55, 0.10, 0.28), "berry_item": "wild_berries",
+		"herb_item": "healing_herb", "ground_tint": Color(0.72, 0.80, 0.60)},
+	"meadow": {
+		"leaf": Color(0.28, 0.52, 0.18), "leaf_dark": Color(0.17, 0.38, 0.13),
+		"accent": Color(0.62, 0.78, 0.30), "stem": Color(0.20, 0.42, 0.14),
+		"flower": [Color(0.98, 0.80, 0.28), Color(0.96, 0.94, 0.88),
+			Color(0.95, 0.58, 0.70), Color(0.55, 0.68, 0.98),
+			Color(0.98, 0.45, 0.30)],
+		"berry": Color(0.85, 0.22, 0.16), "berry_item": "sunberries",
+		"herb_item": "stamina_sage", "ground_tint": Color(0.95, 0.98, 0.82)},
+	"shore": {
+		"leaf": Color(0.22, 0.50, 0.28), "leaf_dark": Color(0.12, 0.34, 0.22),
+		"accent": Color(0.55, 0.78, 0.42), "stem": Color(0.24, 0.46, 0.22),
+		"flower": [Color(0.98, 0.72, 0.82), Color(0.96, 0.94, 0.88),
+			Color(0.98, 0.85, 0.35)],
+		"berry": Color(0.20, 0.25, 0.65), "berry_item": "shoreberries",
+		"herb_item": "mana_mint", "ground_tint": Color(0.88, 0.92, 0.74)},
+	"mountain": {
+		"leaf": Color(0.30, 0.44, 0.30), "leaf_dark": Color(0.18, 0.30, 0.22),
+		"accent": Color(0.58, 0.66, 0.42), "stem": Color(0.28, 0.36, 0.24),
+		"flower": [Color(0.85, 0.70, 0.98), Color(0.96, 0.94, 0.88),
+			Color(0.98, 0.80, 0.28)],
+		"berry": Color(0.35, 0.45, 0.85), "berry_item": "frostberries",
+		"herb_item": "frost_mint", "ground_tint": Color(0.82, 0.86, 0.76)},
+	"cave": {
+		"leaf": Color(0.14, 0.36, 0.30), "leaf_dark": Color(0.08, 0.24, 0.22),
+		"accent": Color(0.35, 0.85, 0.78), "stem": Color(0.16, 0.30, 0.26),
+		"flower": [Color(0.45, 0.95, 0.90), Color(0.70, 0.60, 0.98)],
+		"berry": Color(0.45, 0.95, 0.90), "berry_item": "glowberries",
+		"herb_item": "cave_moss_herb", "ground_tint": Color(0.55, 0.62, 0.58)},
+}
+
+## Seasonal flower sets: name + head colours + relative bloom density.
+const SEASON_FLOWERS := {
+	"spring": {"names": ["snowdrop", "violet", "primrose", "bluebell"],
+		"colors": [Color(0.96, 0.96, 0.92), Color(0.62, 0.45, 0.95),
+			Color(0.98, 0.85, 0.40), Color(0.45, 0.55, 0.98)],
+		"bloom": 1.30, "berry_ripe": 0.25},
+	"summer": {"names": ["poppy", "daisy", "cornflower", "buttercup"],
+		"colors": [Color(0.95, 0.30, 0.22), Color(0.97, 0.95, 0.88),
+			Color(0.35, 0.50, 0.98), Color(0.98, 0.80, 0.25)],
+		"bloom": 1.00, "berry_ripe": 0.80},
+	"autumn": {"names": ["aster", "marigold", "heather", "seedhead"],
+		"colors": [Color(0.72, 0.52, 0.92), Color(0.98, 0.62, 0.20),
+			Color(0.85, 0.45, 0.65), Color(0.78, 0.64, 0.42)],
+		"bloom": 0.55, "berry_ripe": 1.00},
+	"winter": {"names": ["winter_aconite", "frost_seedhead"],
+		"colors": [Color(0.98, 0.85, 0.35), Color(0.85, 0.82, 0.74)],
+		"bloom": 0.14, "berry_ripe": 0.45},
+}
+
+
+## Biome palette with the season folded in (leaf warmth/value, bloom and
+## berry-ripeness factors). Unknown biome/season fall back to meadow/summer
+## so a bad string from a caller never crashes world building.
+static func biome_palette(biome: String, season: String = "summer") -> Dictionary:
+	var base: Dictionary = BIOME_PALETTES.get(biome, BIOME_PALETTES["meadow"])
+	var out := base.duplicate(true)
+	var sf: Dictionary = SEASON_FLOWERS.get(season, SEASON_FLOWERS["summer"])
+	out["biome"] = biome if BIOME_PALETTES.has(biome) else "meadow"
+	out["season"] = season if SEASON_FLOWERS.has(season) else "summer"
+	out["bloom"] = float(sf["bloom"])
+	out["berry_ripe"] = float(sf["berry_ripe"])
+	out["flower_names"] = (sf["names"] as Array).duplicate()
+	# Seasonal leaf shift: spring fresh-light, autumn copper, winter pale.
+	var leaf: Color = out["leaf"]
+	match out["season"]:
+		"spring":
+			leaf = leaf.lerp(Color(0.45, 0.72, 0.28), 0.35)
+		"autumn":
+			leaf = leaf.lerp(Color(0.72, 0.42, 0.16), 0.45)
+		"winter":
+			leaf = leaf.lerp(Color(0.62, 0.68, 0.60), 0.40)
+	out["leaf"] = leaf
+	out["leaf_dark"] = (out["leaf_dark"] as Color).lerp(leaf, 0.25)
+	# Ripe berries take the biome colour; unripe stay green-pale.
+	out["berry_color"] = Color(0.55, 0.70, 0.35).lerp(
+		out["berry"] as Color, clampf(float(sf["berry_ripe"]), 0.0, 1.0))
+	return out
+
+
+static func _veg_opts(opts: Dictionary) -> Dictionary:
+	return {"avoid": opts.get("avoid", []),
+		"height_fn": opts.get("height_fn", null),
+		"density": clampf(float(opts.get("density", 1.0)), 0.0, 3.0)}
+
+
+static func _veg_ground_y(opts: Dictionary, pos: Vector3) -> float:
+	var fn: Variant = opts.get("height_fn", null)
+	if fn is Callable and (fn as Callable).is_valid():
+		return float((fn as Callable).call(pos.x, pos.z))
+	return pos.y
+
+
+static func _veg_mat(color: Color, vertex_color: bool = false,
+		emission: float = 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = 0.95
+	m.vertex_color_use_as_albedo = vertex_color
+	if emission > 0.0:
+		m.emission_enabled = true
+		m.emission = color
+		m.emission_energy_multiplier = emission
+	return m
+
+
+static func _veg_sphere(radius: float, mat: Material,
+		segments: int = 10) -> SphereMesh:
+	var mesh := SphereMesh.new()
+	mesh.radius = radius
+	mesh.height = radius * 2.0
+	mesh.radial_segments = segments
+	mesh.rings = maxi(4, segments / 2)
+	mesh.material = mat
+	return mesh
+
+
+static func _veg_cyl(r_top: float, r_bottom: float, height: float,
+		mat: Material, segments: int = 7) -> CylinderMesh:
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = r_top
+	mesh.bottom_radius = r_bottom
+	mesh.height = height
+	mesh.radial_segments = segments
+	mesh.material = mat
+	return mesh
+
+
+## Named MultiMesh add (names make draw-call audits + tests readable).
+static func _veg_mm(parent: Node, mesh: Mesh, transforms: Array,
+		colors: Array, node_name: String,
+		vis_end: float = 130.0) -> MultiMeshInstance3D:
+	var mmi := _add_multimesh(parent, mesh, transforms, colors, false, vis_end)
+	if mmi:
+		mmi.name = node_name
+	return mmi
+
+
+## Seasonal flower patches: tinted petal-carpet disc + stems + heads with
+## contrasting centres, grown in drifts. Returns counts, patch centres
+## (butterfly/bee anchors) and the root node so ecosystem.gd can rebuild
+## the patches when the season changes. 4 draw calls total.
+static func flower_patches(parent: Node, centre: Vector3, radius: float,
+		patch_count: int, season: String, seed_v: int,
+		opts: Dictionary = {}) -> Dictionary:
+	var o := _veg_opts(opts)
+	var pal := biome_palette(str(opts.get("biome", "meadow")), season)
+	var sf: Dictionary = SEASON_FLOWERS.get(season, SEASON_FLOWERS["summer"])
+	var colors: Array = sf["colors"]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var root := Node3D.new()
+	root.name = "FlowerPatches_" + season
+	parent.add_child(root)
+	patch_count = clampi(int(float(patch_count) * float(o["density"])), 0, 40)
+	var carpet_x: Array = []
+	var carpet_c: Array = []
+	var stem_x: Array = []
+	var head_x: Array = []
+	var head_c: Array = []
+	var centre_x: Array = []
+	var centres: Array = []
+	var flowers := 0
+	for p in patch_count:
+		var pc := _disc_point(rng, centre, radius * 0.92, [])
+		pc.y = _veg_ground_y(o, pc)
+		if _avoided(pc, o["avoid"]):
+			continue
+		centres.append(pc)
+		var patch_r := rng.randf_range(1.6, 3.4)
+		var tint: Color = colors[rng.randi_range(0, colors.size() - 1)]
+		carpet_x.append(_xf(pc + Vector3(0, 0.045, 0), rng.randf() * TAU,
+			Vector3(patch_r, 1.0, patch_r * rng.randf_range(0.7, 1.0))))
+		var carpet_col := tint.lerp(pal["leaf_dark"] as Color, 0.78)
+		carpet_col.a = 0.62
+		carpet_c.append(carpet_col)
+		var n := int(rng.randf_range(20.0, 44.0) * float(pal["bloom"]))
+		for i in n:
+			var a := rng.randf() * TAU
+			var r := sqrt(rng.randf()) * patch_r
+			var pos := pc + Vector3(cos(a) * r, 0, sin(a) * r)
+			pos.y = _veg_ground_y(o, pos)
+			if _avoided(pos, o["avoid"]):
+				continue
+			var s := rng.randf_range(0.8, 1.5)
+			stem_x.append(_xf(pos + Vector3(0, 0.21 * s, 0), 0.0,
+				Vector3(s, s, s)))
+			head_x.append(_xf(pos + Vector3(0, 0.45 * s, 0), rng.randf() * TAU,
+				Vector3(s, s * 0.72, s)))
+			head_c.append(colors[rng.randi_range(0, colors.size() - 1)])
+			centre_x.append(_xf(pos + Vector3(0, 0.50 * s, 0), 0.0,
+				Vector3(s, s, s)))
+			flowers += 1
+	var carpet_mesh := _disc_mesh(1.0, 24)
+	# Soft radial alpha so patch edges melt into the grass, no hard disc.
+	var carpet_mat := _veg_mat(Color.WHITE, true)
+	carpet_mat.albedo_texture = texture("soft_dot")
+	carpet_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	carpet_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	carpet_mesh.surface_set_material(0, carpet_mat)
+	_veg_mm(root, carpet_mesh, carpet_x, carpet_c, "PetalCarpets", radius + 90.0)
+	_veg_mm(root, _veg_cyl(0.014, 0.022, 0.42, _veg_mat(pal["stem"]), 5),
+		stem_x, [], "FlowerStems", radius + 80.0)
+	_veg_mm(root, _veg_sphere(0.09, _veg_mat(Color.WHITE, true, 0.10), 8),
+		head_x, head_c, "FlowerHeads", radius + 80.0)
+	_veg_mm(root, _veg_sphere(0.032, _veg_mat(Color(0.98, 0.78, 0.25)), 6),
+		centre_x, [], "FlowerCentres", radius + 70.0)
+	return {"flowers": flowers, "patches": centres.size(),
+		"centres": centres, "root": root, "season": season,
+		"species": (sf["names"] as Array).duplicate()}
+
+
+## Harvestable berry bushes: leafy triple-lobe bush + ripe berry dots.
+## Each returned node carries everything ecosystem.gd needs to hide the
+## berries on harvest and restore them on respawn.
+static func berry_bushes(parent: Node, centre: Vector3, radius: float,
+		count: int, seed_v: int, opts: Dictionary = {}) -> Dictionary:
+	var o := _veg_opts(opts)
+	var pal := biome_palette(str(opts.get("biome", "forest")),
+		str(opts.get("season", "summer")))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	count = clampi(int(float(count) * float(o["density"])), 0, 60)
+	var bush_x: Array = []
+	var bush_c: Array = []
+	var berry_x: Array = []
+	var nodes: Array = []
+	var colliders: Array = []
+	for i in count:
+		var pos := _disc_point(rng, centre, radius, [])
+		pos.y = _veg_ground_y(o, pos)
+		if _avoided(pos, o["avoid"]):
+			continue
+		var s := rng.randf_range(0.75, 1.25)
+		for lobe in 3:
+			var a := TAU * float(lobe) / 3.0 + rng.randf()
+			var off := Vector3(cos(a) * 0.38, 0.52, sin(a) * 0.38) * s
+			bush_x.append(_xf(pos + off, rng.randf() * TAU,
+				Vector3(s, s * 0.78, s)))
+			bush_c.append((pal["leaf"] as Color).lerp(pal["accent"] as Color,
+				rng.randf() * 0.5))
+		var start := berry_x.size()
+		var berry_n := rng.randi_range(10, 16)
+		for b in berry_n:
+			var a2 := rng.randf() * TAU
+			var y := rng.randf_range(0.35, 0.95) * s
+			var rr := rng.randf_range(0.45, 0.72) * s
+			berry_x.append(_xf(pos + Vector3(cos(a2) * rr, y, sin(a2) * rr),
+				0.0, Vector3.ONE * rng.randf_range(0.8, 1.25)))
+		nodes.append({"kind": "berry", "pos": pos + Vector3(0, 0.6 * s, 0),
+			"item": pal["berry_item"], "yield": rng.randi_range(2, 4),
+			"respawn_s": 180.0, "berry_start": start,
+			"berry_count": berry_n, "ready": true, "timer": 0.0,
+			# Transforms returned, not read back: MultiMesh readback is
+			# unreliable headless, and harvest/respawn needs exact values.
+			"berry_xf": berry_x.slice(start, start + berry_n)})
+		colliders.append({"pos": pos, "radius": 0.55 * s})
+	var bush_mesh := _veg_sphere(0.62, _vertex_color_mat(leaf_material()), 10)
+	_veg_mm(parent, bush_mesh, bush_x, bush_c, "BerryBushes", radius + 110.0)
+	var berry_mmi := _veg_mm(parent,
+		_veg_sphere(0.055, _veg_mat(pal["berry_color"], false, 0.18), 7),
+		berry_x, [], "Berries", radius + 80.0)
+	for node in nodes:
+		node["berry_mmi"] = berry_mmi
+	return {"count": nodes.size(), "nodes": nodes, "colliders": colliders,
+		"berries": berry_x.size()}
+
+
+## Harvestable herb nodes: fern clump + softly glowing buds + a faint
+## ground ring so players can spot them. Item rotates by biome palette
+## plus two alternates, so one scatter stocks three herb types.
+static func herb_nodes(parent: Node, centre: Vector3, radius: float,
+		count: int, seed_v: int, opts: Dictionary = {}) -> Dictionary:
+	var o := _veg_opts(opts)
+	var pal := biome_palette(str(opts.get("biome", "meadow")),
+		str(opts.get("season", "summer")))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	count = clampi(int(float(count) * float(o["density"])), 0, 60)
+	var items := [str(pal["herb_item"]), "healing_herb", "mana_mint"]
+	var fern_x: Array = []
+	var fern_c: Array = []
+	var bud_x: Array = []
+	var bud_c: Array = []
+	var ring_x: Array = []
+	var nodes: Array = []
+	var bud_colors := [Color(0.55, 0.95, 0.45), Color(0.45, 0.80, 0.98),
+		Color(0.85, 0.70, 0.98)]
+	for i in count:
+		var pos := _disc_point(rng, centre, radius, [])
+		pos.y = _veg_ground_y(o, pos)
+		if _avoided(pos, o["avoid"]):
+			continue
+		var s := rng.randf_range(0.8, 1.3)
+		fern_x.append(_xf(pos, rng.randf() * TAU, Vector3(s, s * 0.8, s)))
+		fern_c.append((pal["accent"] as Color).lerp(Color.WHITE, 0.15))
+		var start := bud_x.size()
+		for b in 5:
+			var a := rng.randf() * TAU
+			bud_x.append(_xf(pos + Vector3(cos(a) * 0.22 * s,
+				rng.randf_range(0.35, 0.62) * s, sin(a) * 0.22 * s),
+				0.0, Vector3.ONE))
+			bud_c.append(bud_colors[i % bud_colors.size()])
+		ring_x.append(_xf(pos + Vector3(0, 0.04, 0), 0.0,
+			Vector3(0.55 * s, 1.0, 0.55 * s)))
+		nodes.append({"kind": "herb", "pos": pos + Vector3(0, 0.45, 0),
+			"item": items[i % items.size()], "yield": rng.randi_range(1, 3),
+			"respawn_s": 150.0, "berry_start": start, "berry_count": 5,
+			"ready": true, "timer": 0.0,
+			"berry_xf": bud_x.slice(start, start + 5)})
+	_veg_mm(parent, _fern_mesh(), fern_x, fern_c, "HerbFerns", radius + 90.0)
+	var bud_mmi := _veg_mm(parent,
+		_veg_sphere(0.06, _veg_mat(Color.WHITE, true, 0.55), 7),
+		bud_x, bud_c, "HerbBuds", radius + 80.0)
+	var ring_mesh := _ring_mesh(0.78, 1.0, 24)
+	ring_mesh.surface_set_material(0,
+		_veg_mat(Color(0.65, 0.95, 0.55), false, 0.25))
+	_veg_mm(parent, ring_mesh, ring_x, [], "HerbRings", radius + 70.0)
+	for node in nodes:
+		node["berry_mmi"] = bud_mmi
+	return {"count": nodes.size(), "nodes": nodes, "buds": bud_x.size()}
+
+
+## Fallen logs (bark body, pale end caps, moss strip on top, shelf
+## mushrooms) and stumps (bark drum, ringed top, root flares).
+static func fallen_logs_stumps(parent: Node, centre: Vector3, radius: float,
+		count: int, seed_v: int, opts: Dictionary = {}) -> Dictionary:
+	var o := _veg_opts(opts)
+	var pal := biome_palette(str(opts.get("biome", "forest")),
+		str(opts.get("season", "summer")))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	count = clampi(int(float(count) * float(o["density"])), 0, 48)
+	var log_x: Array = []
+	var cap_x: Array = []
+	var moss_x: Array = []
+	var mush_x: Array = []
+	var stump_x: Array = []
+	var top_x: Array = []
+	var root_x: Array = []
+	var colliders: Array = []
+	var logs := 0
+	var stumps := 0
+	for i in count:
+		var pos := _disc_point(rng, centre, radius, [])
+		pos.y = _veg_ground_y(o, pos)
+		if _avoided(pos, o["avoid"]):
+			continue
+		var yaw := rng.randf() * TAU
+		if i % 2 == 0:  # fallen log
+			logs += 1
+			var s := rng.randf_range(0.8, 1.4)
+			var basis := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, PI / 2.0)
+			var mid := pos + Vector3(0, 0.30 * s, 0)
+			log_x.append(Transform3D(basis.scaled(Vector3(s, s, s)), mid))
+			var axis := Basis(Vector3.UP, yaw) * Vector3(0, 0, 1)
+			for end_sign in [-1.0, 1.0]:
+				var cap_basis := Basis(Vector3.UP, yaw) \
+					* Basis(Vector3.RIGHT, PI / 2.0)
+				cap_x.append(Transform3D(cap_basis.scaled(
+					Vector3(s, 0.06, s)),
+					mid + axis * (1.72 * s * end_sign)))
+			moss_x.append(_xf(mid + Vector3(0, 0.26 * s, 0), yaw,
+				Vector3(0.38 * s, 0.14 * s, 1.7 * s)))
+			for m in rng.randi_range(2, 4):
+				var t := rng.randf_range(-1.3, 1.3) * s
+				mush_x.append(_xf(mid + axis * t
+					+ Vector3(0.30 * s, 0.10 * s, 0), rng.randf() * TAU,
+					Vector3.ONE * rng.randf_range(0.7, 1.2)))
+			colliders.append({"pos": pos, "radius": 1.1 * s})
+		else:  # stump
+			stumps += 1
+			var s2 := rng.randf_range(0.8, 1.3)
+			stump_x.append(_xf(pos + Vector3(0, 0.32 * s2, 0), yaw,
+				Vector3(s2, s2, s2)))
+			top_x.append(_xf(pos + Vector3(0, 0.65 * s2, 0), yaw,
+				Vector3(s2, 1.0, s2)))
+			for r in 4:
+				var a := yaw + TAU * float(r) / 4.0
+				root_x.append(_xf(pos + Vector3(cos(a) * 0.48 * s2, 0.08,
+					sin(a) * 0.48 * s2), a,
+					Vector3(0.55 * s2, 0.16, 0.28 * s2)))
+			moss_x.append(_xf(pos + Vector3(0, 0.58 * s2, -0.30 * s2), yaw,
+				Vector3(0.45 * s2, 0.14 * s2, 0.45 * s2)))
+			colliders.append({"pos": pos, "radius": 0.55 * s2})
+	_veg_mm(parent, _veg_cyl(0.28, 0.34, 3.4, bark_material(), 9),
+		log_x, [], "FallenLogs", radius + 130.0)
+	_veg_mm(parent, _veg_cyl(0.30, 0.30, 1.0,
+		_veg_mat(Color(0.82, 0.68, 0.48)), 9), cap_x, [], "LogEndCaps",
+		radius + 110.0)
+	_veg_mm(parent, _veg_sphere(0.5, _veg_mat(pal["leaf"]), 8),
+		moss_x, [], "LogMoss", radius + 100.0)
+	_veg_mm(parent, _veg_sphere(0.09, _veg_mat(Color(0.85, 0.55, 0.30)), 7),
+		mush_x, [], "LogMushrooms", radius + 80.0)
+	_veg_mm(parent, _veg_cyl(0.42, 0.52, 0.64, bark_material(), 10),
+		stump_x, [], "Stumps", radius + 120.0)
+	var top_mesh := _disc_mesh(0.42, 16)
+	top_mesh.surface_set_material(0, _veg_mat(Color(0.85, 0.72, 0.52)))
+	_veg_mm(parent, top_mesh, top_x, [], "StumpTops", radius + 100.0)
+	_veg_mm(parent, _veg_sphere(0.5, bark_material(), 7),
+		root_x, [], "StumpRoots", radius + 90.0)
+	return {"logs": logs, "stumps": stumps, "colliders": colliders}
+
+
+## Segment transform for a unit cylinder (r=1, h=1) stretched a->b.
+static func _veg_segment_xf(a: Vector3, b: Vector3, r: float) -> Transform3D:
+	var dir := b - a
+	var len := maxf(dir.length(), 0.001)
+	var basis := Basis(Quaternion(Vector3.UP, dir / len))
+	return Transform3D(basis.scaled(Vector3(r, len, r)), (a + b) * 0.5)
+
+
+## Vines climbing a ruin wall: zig-zag stems from the base, leaf cards
+## denser toward the top, hanging tendrils off the top edge, sparse
+## vine flowers. base_pos = wall base centre, yaw = wall facing.
+static func vine_wall(parent: Node, base_pos: Vector3, width: float,
+		height: float, yaw: float, seed_v: int,
+		opts: Dictionary = {}) -> Dictionary:
+	var pal := biome_palette("forest", str(opts.get("season", "summer")))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var root := Node3D.new()
+	root.name = "VineWall"
+	root.position = base_pos
+	root.rotation.y = yaw
+	parent.add_child(root)
+	var stem_x: Array = []
+	var leaf_x: Array = []
+	var leaf_c: Array = []
+	var flower_x: Array = []
+	var vines := clampi(int(width * 1.6 * float(opts.get("density", 1.0))),
+		2, 40)
+	for v in vines:
+		var x := rng.randf_range(-width * 0.48, width * 0.48)
+		var top := height * rng.randf_range(0.55, 1.02)
+		var prev := Vector3(x, 0.0, 0.10)
+		var steps := maxi(3, int(top / 0.55))
+		for s in steps:
+			var t := float(s + 1) / float(steps)
+			var next := Vector3(x + sin(t * 5.0 + float(v)) * 0.22,
+				top * t, 0.10 + rng.randf_range(0.0, 0.08))
+			stem_x.append(_veg_segment_xf(prev, next, 0.028))
+			var leaf_n := 1 + (1 if rng.randf() < t else 0)
+			for l in leaf_n:
+				leaf_x.append(_xf(next + Vector3(
+					rng.randf_range(-0.24, 0.24), rng.randf_range(-0.1, 0.15),
+					0.10), rng.randf() * TAU,
+					Vector3.ONE * rng.randf_range(0.45, 0.85)))
+				leaf_c.append((pal["leaf"] as Color).lerp(
+					pal["accent"] as Color, rng.randf()))
+			if rng.randf() < 0.16:
+				flower_x.append(_xf(next + Vector3(0, 0.05, 0.16), 0.0,
+					Vector3.ONE))
+			prev = next
+	# Hanging tendrils from the top edge.
+	var tendrils := clampi(int(width * 0.9), 2, 24)
+	for t in tendrils:
+		var x2 := rng.randf_range(-width * 0.48, width * 0.48)
+		var drop := rng.randf_range(0.6, height * 0.45)
+		var prev2 := Vector3(x2, height, 0.14)
+		for s in 3:
+			var next2 := Vector3(x2 + sin(float(s) * 1.7 + float(t)) * 0.12,
+				height - drop * float(s + 1) / 3.0, 0.16)
+			stem_x.append(_veg_segment_xf(prev2, next2, 0.020))
+			leaf_x.append(_xf(next2, rng.randf() * TAU,
+				Vector3.ONE * rng.randf_range(0.4, 0.7)))
+			leaf_c.append(pal["accent"])
+			prev2 = next2
+	_veg_mm(root, _veg_cyl(1.0, 1.0, 1.0, _veg_mat(pal["stem"]), 5),
+		stem_x, [], "VineStems", 150.0)
+	_veg_mm(root, _fern_mesh(), leaf_x, leaf_c, "VineLeaves", 130.0)
+	_veg_mm(root, _veg_sphere(0.06, _veg_mat(Color(0.95, 0.62, 0.78),
+		false, 0.15), 7), flower_x, [], "VineFlowers", 110.0)
+	return {"vines": vines, "tendrils": tendrils, "leaves": leaf_x.size(),
+		"flowers": flower_x.size(), "root": root}
+
+
+## Vine spiralling a ruin pillar/column.
+static func vine_pillar(parent: Node, pos: Vector3, pillar_radius: float,
+		height: float, seed_v: int, opts: Dictionary = {}) -> Dictionary:
+	var pal := biome_palette("forest", str(opts.get("season", "summer")))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var stem_x: Array = []
+	var leaf_x: Array = []
+	var leaf_c: Array = []
+	var turns := rng.randf_range(2.2, 3.4)
+	var steps := maxi(10, int(height * 3.0))
+	var prev := pos + Vector3(pillar_radius + 0.06, 0.0, 0.0)
+	for s in steps:
+		var t := float(s + 1) / float(steps)
+		var a := t * turns * TAU
+		var next := pos + Vector3(cos(a) * (pillar_radius + 0.06),
+			height * t, sin(a) * (pillar_radius + 0.06))
+		stem_x.append(_veg_segment_xf(prev, next, 0.030))
+		if s % 2 == 0:
+			leaf_x.append(_xf(next, rng.randf() * TAU,
+				Vector3.ONE * rng.randf_range(0.45, 0.8)))
+			leaf_c.append((pal["leaf"] as Color).lerp(
+				pal["accent"] as Color, rng.randf()))
+		prev = next
+	_veg_mm(parent, _veg_cyl(1.0, 1.0, 1.0, _veg_mat(pal["stem"]), 5),
+		stem_x, [], "VinePillarStems", 150.0)
+	_veg_mm(parent, _fern_mesh(), leaf_x, leaf_c, "VinePillarLeaves", 130.0)
+	return {"leaves": leaf_x.size(), "segments": stem_x.size()}
+
+
+## Rocks with moss on their shaded NORTH side (-Z) and pale lichen
+## crusts. moss_offsets are returned so tests can prove the north bias.
+static func moss_lichen_rocks(parent: Node, centre: Vector3, radius: float,
+		count: int, seed_v: int, opts: Dictionary = {}) -> Dictionary:
+	var o := _veg_opts(opts)
+	var pal := biome_palette(str(opts.get("biome", "forest")),
+		str(opts.get("season", "summer")))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	count = clampi(int(float(count) * float(o["density"])), 0, 80)
+	var rock_x: Array = []
+	var rock_c: Array = []
+	var moss_x: Array = []
+	var moss_offsets: Array = []
+	var lichen_x: Array = []
+	var lichen_c: Array = []
+	var colliders: Array = []
+	var lichen_colors := [Color(0.72, 0.85, 0.62), Color(0.88, 0.62, 0.35),
+		Color(0.78, 0.80, 0.74)]
+	var rocks := 0
+	for i in count:
+		var pos := _disc_point(rng, centre, radius, [])
+		pos.y = _veg_ground_y(o, pos)
+		if _avoided(pos, o["avoid"]):
+			continue
+		rocks += 1
+		var s := rng.randf_range(0.55, 1.5)
+		rock_x.append(_xf(pos + Vector3(0, 0.34 * s, 0), rng.randf() * TAU,
+			Vector3(s, s * rng.randf_range(0.65, 0.95), s)))
+		var g := rng.randf_range(0.62, 0.92)
+		rock_c.append(Color(g, g * 0.99, g * 0.94))
+		# Moss cap: top of the rock, pushed to the north (-Z) face.
+		for m in rng.randi_range(2, 3):
+			var off := Vector3(rng.randf_range(-0.30, 0.30) * s,
+				rng.randf_range(0.55, 0.82) * s,
+				-rng.randf_range(0.25, 0.55) * s)
+			moss_offsets.append(off)
+			moss_x.append(_xf(pos + off, rng.randf() * TAU,
+				Vector3(0.55 * s, 0.20 * s, 0.55 * s)))
+		for l in rng.randi_range(2, 4):
+			var a := rng.randf() * TAU
+			lichen_x.append(_xf(pos + Vector3(cos(a) * 0.62 * s,
+				rng.randf_range(0.25, 0.70) * s, sin(a) * 0.62 * s),
+				rng.randf() * TAU, Vector3.ONE * rng.randf_range(0.7, 1.4)))
+			lichen_c.append(lichen_colors[rng.randi_range(0, 2)])
+		if s > 1.0:
+			colliders.append({"pos": pos, "radius": 0.55 * s})
+	_veg_mm(parent, _veg_sphere(0.72, _vertex_color_mat(rock_material()), 9),
+		rock_x, rock_c, "MossyRocks", radius + 140.0)
+	_veg_mm(parent, _veg_sphere(0.5, _veg_mat(pal["leaf_dark"].lerp(
+		pal["accent"], 0.35)), 8), moss_x, [], "NorthMoss", radius + 110.0)
+	var lichen_mesh := _disc_mesh(0.16, 10)
+	lichen_mesh.surface_set_material(0, _veg_mat(Color.WHITE, true))
+	_veg_mm(parent, lichen_mesh, lichen_x, lichen_c, "Lichen",
+		radius + 90.0)
+	return {"rocks": rocks, "moss_patches": moss_x.size(),
+		"lichen_patches": lichen_x.size(), "moss_offsets": moss_offsets,
+		"colliders": colliders}
+
+
+## Shore vegetation around a water disc. centre.y = water level.
+## Reeds + cattails at the waterline, lily pads + blooms on the surface,
+## kelp ribbons below it, grass tufts on the bank. (Water surface itself
+## is lane E2 / lake_shore — this only adds the plants.)
+static func shore_vegetation(parent: Node, centre: Vector3, radius: float,
+		seed_v: int, opts: Dictionary = {}) -> Dictionary:
+	var pal := biome_palette("shore", str(opts.get("season", "summer")))
+	var density := clampf(float(opts.get("density", 1.0)), 0.0, 3.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var root := Node3D.new()
+	root.name = "ShoreVegetation"
+	root.position = centre
+	parent.add_child(root)
+	var reed_x: Array = []
+	var reed_c: Array = []
+	var cattail_stem_x: Array = []
+	var cattail_head_x: Array = []
+	var pad_x: Array = []
+	var bloom_x: Array = []
+	var bloom_c: Array = []
+	var kelp_x: Array = []
+	var kelp_c: Array = []
+	var tuft_x: Array = []
+	var tuft_c: Array = []
+	var frog_anchors: Array = []
+	var fish_anchors: Array = []
+	var reed_n := clampi(int(radius * 5.0 * density), 0, 200)
+	for i in reed_n:
+		var a := rng.randf() * TAU
+		var r := radius * rng.randf_range(0.95, 1.07)
+		var s := rng.randf_range(1.0, 1.9)
+		reed_x.append(_xf(Vector3(cos(a) * r, -0.15, sin(a) * r),
+			rng.randf() * TAU, Vector3(s * 0.20, s * 0.88, s * 0.20)))
+		reed_c.append((pal["leaf"] as Color).lerp(pal["accent"] as Color,
+			rng.randf()))
+		if i % 4 == 0:  # cattail among the reeds
+			var pos := Vector3(cos(a) * r, 0.0, sin(a) * r)
+			var h := rng.randf_range(1.15, 1.55)
+			cattail_stem_x.append(_xf(pos + Vector3(0, h * 0.5 - 0.1, 0),
+				0.0, Vector3(1, h, 1)))
+			cattail_head_x.append(_xf(pos + Vector3(0, h - 0.05, 0), 0.0,
+				Vector3(1, 1, 1)))
+	var pad_n := clampi(int(radius * 1.8 * density), 0, 64)
+	for i in pad_n:
+		var a2 := rng.randf() * TAU
+		var r2 := sqrt(rng.randf()) * radius * 0.85
+		var s2 := rng.randf_range(0.55, 1.35)
+		var pos2 := Vector3(cos(a2) * r2, 0.035, sin(a2) * r2)
+		pad_x.append(_xf(pos2, rng.randf() * TAU, Vector3(s2, 1.0, s2)))
+		if rng.randf() < 0.30:
+			bloom_x.append(_xf(pos2 + Vector3(0.18, 0.10, 0.10), 0.0,
+				Vector3.ONE * rng.randf_range(0.8, 1.2)))
+			bloom_c.append((pal["flower"] as Array)[
+				rng.randi_range(0, 2)])
+	var kelp_n := clampi(int(radius * 2.6 * density), 0, 110)
+	var kelp_top_y := -99.0
+	for i in kelp_n:
+		var a3 := rng.randf() * TAU
+		var r3 := sqrt(rng.randf()) * radius * 0.88
+		var s3 := rng.randf_range(1.4, 2.4)
+		# Rooted on the bed, tips just under the surface (y < 0 local).
+		kelp_x.append(_xf(Vector3(cos(a3) * r3, -2.05, sin(a3) * r3),
+			rng.randf() * TAU, Vector3(s3 * 0.5, s3, s3 * 0.5)))
+		kelp_c.append(Color(0.10, 0.42, 0.30).lerp(Color(0.25, 0.62, 0.38),
+			rng.randf()))
+		# Fern card is 0.85 tall: tip height relative to water level.
+		kelp_top_y = maxf(kelp_top_y, -2.05 + 0.85 * s3)
+	for i in clampi(int(radius * 4.0 * density), 0, 160):
+		var a4 := rng.randf() * TAU
+		var r4 := radius * rng.randf_range(1.05, 1.22)
+		var s4 := rng.randf_range(0.8, 1.5)
+		tuft_x.append(_xf(Vector3(cos(a4) * r4, 0.02, sin(a4) * r4),
+			rng.randf() * TAU, Vector3(s4, s4, s4)))
+		tuft_c.append((pal["leaf"] as Color).lerp(pal["accent"] as Color,
+			rng.randf()))
+	for i in 8:
+		var a5 := TAU * float(i) / 8.0 + rng.randf_range(-0.2, 0.2)
+		frog_anchors.append(centre + Vector3(cos(a5) * radius * 1.02, 0.05,
+			sin(a5) * radius * 1.02))
+		fish_anchors.append(centre + Vector3(
+			cos(a5 + 0.4) * radius * rng.randf_range(0.35, 0.7), 0.0,
+			sin(a5 + 0.4) * radius * rng.randf_range(0.35, 0.7)))
+	_veg_mm(root, _fern_mesh(), reed_x, reed_c, "Reeds", radius + 90.0)
+	_veg_mm(root, _veg_cyl(0.018, 0.026, 1.0, _veg_mat(pal["stem"]), 5),
+		cattail_stem_x, [], "CattailStems", radius + 90.0)
+	_veg_mm(root, _veg_cyl(0.055, 0.055, 0.34,
+		_veg_mat(Color(0.36, 0.22, 0.12)), 7), cattail_head_x, [],
+		"CattailHeads", radius + 90.0)
+	var pad_mesh := _disc_mesh(0.42, 14)
+	pad_mesh.surface_set_material(0, _veg_mat(Color(0.20, 0.48, 0.24)))
+	_veg_mm(root, pad_mesh, pad_x, [], "LilyPads", radius + 100.0)
+	_veg_mm(root, _veg_sphere(0.11, _veg_mat(Color.WHITE, true, 0.12), 8),
+		bloom_x, bloom_c, "LilyBlooms", radius + 90.0)
+	_veg_mm(root, _fern_mesh(), kelp_x, kelp_c, "Kelp", radius + 80.0)
+	_veg_mm(root, _tuft_mesh(), tuft_x, tuft_c, "ShoreTufts", radius + 80.0)
+	return {"reeds": reed_x.size(), "cattails": cattail_head_x.size(),
+		"lily_pads": pad_x.size(), "lily_blooms": bloom_x.size(),
+		"kelp": kelp_x.size(), "shore_tufts": tuft_x.size(),
+		"frog_anchors": frog_anchors, "fish_anchors": fish_anchors,
+		"kelp_root_y": -2.05, "kelp_top_y": kelp_top_y,
+		"root": root}
+
+
+## Biome undergrowth dispatch: the right plant mix per biome, with
+## harvest nodes, critter anchors and colliders aggregated for
+## ecosystem.gd. Flower patches are added separately (season rebuilds).
+static func biome_undergrowth(parent: Node, centre: Vector3, radius: float,
+		biome: String, season: String, seed_v: int,
+		opts: Dictionary = {}) -> Dictionary:
+	var pal := biome_palette(biome, season)
+	var o := opts.duplicate()
+	o["biome"] = pal["biome"]
+	o["season"] = season
+	var counts := {}
+	var harvest: Array = []
+	var colliders: Array = []
+	var anchors := {"butterfly": [], "bee": [], "frog": [], "fish": [],
+		"bird": [centre + Vector3(0, 16.0, 0)], "firefly": [centre]}
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v + 777
+	match str(pal["biome"]):
+		"forest":
+			var berry := berry_bushes(parent, centre, radius,
+				clampi(int(radius * 0.22), 4, 22), seed_v + 1, o)
+			var herb := herb_nodes(parent, centre, radius,
+				clampi(int(radius * 0.20), 4, 20), seed_v + 2, o)
+			var logs := fallen_logs_stumps(parent, centre, radius,
+				clampi(int(radius * 0.20), 4, 20), seed_v + 3, o)
+			var rocks := moss_lichen_rocks(parent, centre, radius,
+				clampi(int(radius * 0.30), 5, 26), seed_v + 4, o)
+			harvest.append_array(berry["nodes"])
+			harvest.append_array(herb["nodes"])
+			colliders.append_array(berry["colliders"])
+			colliders.append_array(logs["colliders"])
+			colliders.append_array(rocks["colliders"])
+			counts["berry_bushes"] = berry["count"]
+			counts["herb_nodes"] = herb["count"]
+			counts["fallen_logs"] = logs["logs"]
+			counts["stumps"] = logs["stumps"]
+			counts["mossy_rocks"] = rocks["rocks"]
+			counts["moss_patches"] = rocks["moss_patches"]
+			counts["lichen_patches"] = rocks["lichen_patches"]
+		"meadow":
+			var berry2 := berry_bushes(parent, centre, radius,
+				clampi(int(radius * 0.14), 3, 14), seed_v + 1, o)
+			var herb2 := herb_nodes(parent, centre, radius,
+				clampi(int(radius * 0.24), 4, 22), seed_v + 2, o)
+			harvest.append_array(berry2["nodes"])
+			harvest.append_array(herb2["nodes"])
+			colliders.append_array(berry2["colliders"])
+			counts["berry_bushes"] = berry2["count"]
+			counts["herb_nodes"] = herb2["count"]
+			# Clover carpets + dandelion clocks.
+			var clover_x: Array = []
+			var clover_c: Array = []
+			for i in clampi(int(radius * 1.2), 8, 90):
+				var pos := _disc_point(rng, centre, radius, [])
+				pos.y = _veg_ground_y(o, pos)
+				if _avoided(pos, o.get("avoid", [])):
+					continue
+				var s := rng.randf_range(0.8, 1.9)
+				clover_x.append(_xf(pos + Vector3(0, 0.04, 0),
+					rng.randf() * TAU, Vector3(s, 1.0, s)))
+				var clover_col := (pal["leaf_dark"] as Color).lerp(
+					pal["leaf"] as Color, rng.randf())
+				clover_col.a = 0.55
+				clover_c.append(clover_col)
+			var clover_mesh := _disc_mesh(0.7, 14)
+			var clover_mat := _veg_mat(Color.WHITE, true)
+			clover_mat.albedo_texture = texture("soft_dot")
+			clover_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			clover_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+			clover_mesh.surface_set_material(0, clover_mat)
+			_veg_mm(parent, clover_mesh, clover_x, clover_c, "CloverCarpets",
+				radius + 80.0)
+			counts["clover_carpets"] = clover_x.size()
+			var clock_x: Array = []
+			var clock_stem_x: Array = []
+			for i in clampi(int(radius * 0.9), 6, 70):
+				var pos2 := _disc_point(rng, centre, radius, [])
+				pos2.y = _veg_ground_y(o, pos2)
+				if _avoided(pos2, o.get("avoid", [])):
+					continue
+				var s2 := rng.randf_range(0.8, 1.3)
+				clock_stem_x.append(_xf(pos2 + Vector3(0, 0.24 * s2, 0),
+					0.0, Vector3(s2, s2, s2)))
+				clock_x.append(_xf(pos2 + Vector3(0, 0.52 * s2, 0), 0.0,
+					Vector3.ONE * s2))
+			_veg_mm(parent, _veg_cyl(0.012, 0.018, 0.48,
+				_veg_mat(pal["stem"]), 5), clock_stem_x, [],
+				"DandelionStems", radius + 70.0)
+			_veg_mm(parent, _veg_sphere(0.075,
+				_veg_mat(Color(0.96, 0.95, 0.90), false, 0.10), 8),
+				clock_x, [], "DandelionClocks", radius + 70.0)
+			counts["dandelion_clocks"] = clock_x.size()
+		"shore":
+			var shore := shore_vegetation(parent, centre, radius,
+				seed_v + 5, o)
+			for key in ["reeds", "cattails", "lily_pads", "lily_blooms",
+					"kelp", "shore_tufts"]:
+				counts[key] = shore[key]
+			anchors["frog"] = shore["frog_anchors"]
+			anchors["fish"] = shore["fish_anchors"]
+			var herb3 := herb_nodes(parent,
+				centre + Vector3(radius * 1.15, 0, 0), radius * 0.4,
+				6, seed_v + 2, o)
+			harvest.append_array(herb3["nodes"])
+			counts["herb_nodes"] = herb3["count"]
+		"mountain":
+			var rocks2 := moss_lichen_rocks(parent, centre, radius,
+				clampi(int(radius * 0.45), 6, 34), seed_v + 4, o)
+			var berry3 := berry_bushes(parent, centre, radius,
+				clampi(int(radius * 0.12), 3, 12), seed_v + 1, o)
+			harvest.append_array(berry3["nodes"])
+			colliders.append_array(rocks2["colliders"])
+			colliders.append_array(berry3["colliders"])
+			counts["mossy_rocks"] = rocks2["rocks"]
+			counts["moss_patches"] = rocks2["moss_patches"]
+			counts["lichen_patches"] = rocks2["lichen_patches"]
+			counts["berry_bushes"] = berry3["count"]
+			# Alpine cushion plants + pine saplings.
+			var cushion_x: Array = []
+			var cushion_c: Array = []
+			for i in clampi(int(radius * 1.4), 10, 110):
+				var pos3 := _disc_point(rng, centre, radius, [])
+				pos3.y = _veg_ground_y(o, pos3)
+				if _avoided(pos3, o.get("avoid", [])):
+					continue
+				var s3 := rng.randf_range(0.5, 1.1)
+				cushion_x.append(_xf(pos3 + Vector3(0, 0.10 * s3, 0),
+					rng.randf() * TAU, Vector3(s3, s3 * 0.35, s3)))
+				cushion_c.append((pal["leaf"] as Color).lerp(
+					pal["accent"] as Color, rng.randf()))
+			_veg_mm(parent, _veg_sphere(0.55, _veg_mat(Color.WHITE, true), 9),
+				cushion_x, cushion_c, "AlpineCushions", radius + 90.0)
+			counts["alpine_cushions"] = cushion_x.size()
+			var trunk_x: Array = []
+			var cone_x: Array = []
+			var cone_c: Array = []
+			for i in clampi(int(radius * 0.35), 4, 30):
+				var pos4 := _disc_point(rng, centre, radius, [])
+				pos4.y = _veg_ground_y(o, pos4)
+				if _avoided(pos4, o.get("avoid", [])):
+					continue
+				var s4 := rng.randf_range(0.7, 1.4)
+				trunk_x.append(_xf(pos4 + Vector3(0, 0.35 * s4, 0), 0.0,
+					Vector3(s4, s4, s4)))
+				cone_x.append(_xf(pos4 + Vector3(0, 1.15 * s4, 0),
+					rng.randf() * TAU, Vector3(s4, s4, s4)))
+				cone_c.append((pal["leaf_dark"] as Color).lerp(
+					pal["leaf"] as Color, rng.randf()))
+			_veg_mm(parent, _veg_cyl(0.05, 0.08, 0.7, bark_material(), 6),
+				trunk_x, [], "SaplingTrunks", radius + 100.0)
+			_veg_mm(parent, _veg_cyl(0.02, 0.55, 1.7,
+				_veg_mat(Color.WHITE, true), 8), cone_x, cone_c,
+				"PineSaplings", radius + 110.0)
+			counts["pine_saplings"] = cone_x.size()
+		"cave":
+			# Glowcap mushroom clusters, moss floor discs, lichen rocks,
+			# hanging moss strands (ceiling_y opt, default +4 m).
+			var cap_x: Array = []
+			var cap_c: Array = []
+			var stalk_x: Array = []
+			var glow_colors := [Color(0.40, 0.95, 0.88),
+				Color(0.65, 0.55, 0.98), Color(0.45, 0.85, 0.55)]
+			for i in clampi(int(radius * 1.6), 10, 120):
+				var pos5 := _disc_point(rng, centre, radius, [])
+				pos5.y = _veg_ground_y(o, pos5)
+				if _avoided(pos5, o.get("avoid", [])):
+					continue
+				var s5 := rng.randf_range(0.7, 1.6)
+				stalk_x.append(_xf(pos5 + Vector3(0, 0.16 * s5, 0), 0.0,
+					Vector3(s5, s5, s5)))
+				cap_x.append(_xf(pos5 + Vector3(0, 0.36 * s5, 0),
+					rng.randf() * TAU, Vector3(s5, s5 * 0.55, s5)))
+				cap_c.append(glow_colors[rng.randi_range(0, 2)])
+			_veg_mm(parent, _veg_cyl(0.035, 0.05, 0.32,
+				_veg_mat(Color(0.82, 0.84, 0.78)), 6), stalk_x, [],
+				"GlowcapStalks", radius + 80.0)
+			_veg_mm(parent, _veg_sphere(0.16, _veg_mat(Color.WHITE, true,
+				0.85), 9), cap_x, cap_c, "Glowcaps", radius + 90.0)
+			counts["glowcaps"] = cap_x.size()
+			var moss_floor_x: Array = []
+			for i in clampi(int(radius * 1.1), 8, 80):
+				var pos6 := _disc_point(rng, centre, radius, [])
+				pos6.y = _veg_ground_y(o, pos6)
+				var s6 := rng.randf_range(0.7, 1.8)
+				moss_floor_x.append(_xf(pos6 + Vector3(0, 0.035, 0),
+					rng.randf() * TAU, Vector3(s6, 1.0, s6)))
+			var moss_mesh := _disc_mesh(0.8, 14)
+			moss_mesh.surface_set_material(0, _veg_mat(pal["leaf_dark"]))
+			_veg_mm(parent, moss_mesh, moss_floor_x, [], "CaveMossFloor",
+				radius + 80.0)
+			counts["cave_moss_discs"] = moss_floor_x.size()
+			var ceiling_y := float(opts.get("ceiling_y", centre.y + 4.0))
+			var strand_x: Array = []
+			for i in clampi(int(radius * 0.8), 6, 60):
+				var pos7 := _disc_point(rng, centre, radius * 0.9, [])
+				var drop := rng.randf_range(0.7, 1.8)
+				strand_x.append(_veg_segment_xf(
+					Vector3(pos7.x, ceiling_y, pos7.z),
+					Vector3(pos7.x + rng.randf_range(-0.15, 0.15),
+						ceiling_y - drop, pos7.z), 0.035))
+			_veg_mm(parent, _veg_cyl(1.0, 1.0, 1.0, _veg_mat(pal["leaf"]), 5),
+				strand_x, [], "HangingMoss", radius + 80.0)
+			counts["hanging_moss"] = strand_x.size()
+			var rocks3 := moss_lichen_rocks(parent, centre, radius,
+				clampi(int(radius * 0.3), 5, 24), seed_v + 4, o)
+			counts["mossy_rocks"] = rocks3["rocks"]
+			counts["lichen_patches"] = rocks3["lichen_patches"]
+			colliders.append_array(rocks3["colliders"])
+			var herb4 := herb_nodes(parent, centre, radius, 6,
+				seed_v + 2, o)
+			harvest.append_array(herb4["nodes"])
+			counts["herb_nodes"] = herb4["count"]
+	return {"biome": pal["biome"], "season": season, "counts": counts,
+		"harvest_nodes": harvest, "colliders": colliders,
+		"anchors": anchors, "palette": pal}
+
+
 # ------------------------------------------------------- static batching --
 ## Lane 2 (world performance): runtime static-geometry batcher.
 ##
@@ -2219,7 +3475,7 @@ class Batcher:
 			sun.directional_shadow_fade_start = 0.82
 			sun.shadow_bias = 0.04
 			sun.shadow_normal_bias = 0.85
-			sun.shadow_blur = 1.35
+			sun.shadow_blur = 1.0
 		if cam:
 			cam.near = 0.12
 			cam.far = 460.0
@@ -2240,7 +3496,7 @@ class Batcher:
 		add.call(host.get("lock_marker"))
 		add.call(host.get("portal_node"))
 		add.call(host.get("cape_node"))
-		var horse: Dictionary = host.get("horse")
+		var horse: Variant = host.get("horse")  # nil on non-main hosts
 		if horse is Dictionary and not horse.is_empty():
 			add.call(horse.get("node"))
 		for key in ["enemies", "animals", "villagers", "adventurers",
@@ -2333,6 +3589,10 @@ class Batcher:
 				continue
 			if excluded.has(node.get_instance_id()):
 				continue
+			# E4: living/animated subtrees (ecosystem critters — frogs sit
+			# still, so the stability check alone would merge + free them).
+			if node.has_meta("wv_no_batch"):
+				continue
 			if node is CanvasLayer or node is Control:
 				continue
 			for child in node.get_children():
@@ -2398,9 +3658,9 @@ class Batcher:
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if mmi.visibility_range_end <= 0.0 and spread < 62.0:
 			if inst_h < 1.0:
-				mmi.visibility_range_end = 70.0
+				mmi.visibility_range_end = 90.0
 			elif inst_h < 2.6:
-				mmi.visibility_range_end = 110.0
+				mmi.visibility_range_end = 130.0
 			else:
 				mmi.visibility_range_end = 165.0
 
@@ -2422,7 +3682,7 @@ class Batcher:
 						var mi := n as MeshInstance3D
 						parts.append(mi)
 						if mi.visibility_range_end <= 0.0:
-							mi.visibility_range_end = 150.0
+							mi.visibility_range_end = 170.0
 					elif n is Label3D:
 						_tune_label(n as Label3D, 60.0)
 				# Shadow-pass trim: a KayKit actor is 10-20 meshes, each
@@ -2692,9 +3952,9 @@ class Batcher:
 		if group.big:
 			mi.visibility_range_end = 0.0
 		elif group.interior:
-			mi.visibility_range_end = 95.0
+			mi.visibility_range_end = 110.0
 		elif not group.cast and float(group.max_dim) < 2.0:
-			mi.visibility_range_end = 150.0
+			mi.visibility_range_end = 170.0
 		else:
-			mi.visibility_range_end = 205.0
+			mi.visibility_range_end = 230.0
 		mi.visibility_range_end_margin = 12.0

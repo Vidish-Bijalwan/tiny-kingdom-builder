@@ -31,23 +31,23 @@ const PARAMS: Dictionary = {
 	"clear": {"fog_density": 0.0015, "sun_mult": 1.0, "ambient_mult": 1.0,
 		"rain_amount": 0.0, "particle_count": 0, "wind_speed": 1.5,
 		"visibility_m": 420.0, "rain_db": -60.0, "wind_db": -34.0,
-		"fog_color": Color(0.62, 0.72, 0.85)},
+		"cloud_cover": 0.22, "fog_color": Color(0.62, 0.72, 0.85)},
 	"cloudy": {"fog_density": 0.004, "sun_mult": 0.72, "ambient_mult": 0.92,
 		"rain_amount": 0.0, "particle_count": 0, "wind_speed": 3.5,
 		"visibility_m": 320.0, "rain_db": -60.0, "wind_db": -28.0,
-		"fog_color": Color(0.58, 0.63, 0.70)},
+		"cloud_cover": 0.62, "fog_color": Color(0.58, 0.63, 0.70)},
 	"rain": {"fog_density": 0.009, "sun_mult": 0.48, "ambient_mult": 0.82,
 		"rain_amount": 0.55, "particle_count": 600, "wind_speed": 5.5,
 		"visibility_m": 190.0, "rain_db": -16.0, "wind_db": -24.0,
-		"fog_color": Color(0.50, 0.56, 0.64)},
+		"cloud_cover": 0.85, "fog_color": Color(0.50, 0.56, 0.64)},
 	"fog": {"fog_density": 0.022, "sun_mult": 0.55, "ambient_mult": 0.95,
 		"rain_amount": 0.0, "particle_count": 0, "wind_speed": 0.8,
 		"visibility_m": 70.0, "rain_db": -60.0, "wind_db": -38.0,
-		"fog_color": Color(0.72, 0.76, 0.80)},
+		"cloud_cover": 0.45, "fog_color": Color(0.72, 0.76, 0.80)},
 	"storm": {"fog_density": 0.013, "sun_mult": 0.34, "ambient_mult": 0.74,
 		"rain_amount": 1.0, "particle_count": 1000, "wind_speed": 11.0,
 		"visibility_m": 130.0, "rain_db": -9.0, "wind_db": -16.0,
-		"fog_color": Color(0.38, 0.42, 0.52)},
+		"cloud_cover": 1.0, "fog_color": Color(0.38, 0.42, 0.52)},
 }
 
 ## Weighted next-state table (rows sum to 1). Storms build through rain and
@@ -81,6 +81,9 @@ var _lightning_timer: float = 6.0
 var _flash: float = 0.0
 var _thunder_in: float = -1.0  # seconds until thunder sound; -1 = none
 var _thunder_now: bool = false
+var last_lightning_distance_m: float = 0.0
+var last_thunder_delay_s: float = 0.0
+var last_transition: Array = ["clear", "clear"]  # [from, to]; rainbow hook
 var day: int = 1
 
 
@@ -100,6 +103,7 @@ func force(state: String) -> void:
 func _set_state(state: String) -> void:
 	var from := current
 	_blend_from = from
+	last_transition = [from, state]
 	current = state
 	_blend = 0.0
 	_timer = _roll_duration(state)
@@ -166,6 +170,8 @@ func _update_lightning(delta: float) -> void:
 		var distance_m := _rng.randf_range(120.0, 900.0)
 		# Sound of thunder lags the flash: ~343 m/s, compressed for game feel.
 		_thunder_in = clampf(distance_m / 343.0, 0.35, 2.6)
+		last_lightning_distance_m = distance_m
+		last_thunder_delay_s = _thunder_in
 		lightning_struck.emit(distance_m)
 
 
@@ -203,6 +209,16 @@ func params(biome: String = "grass", floor_num: int = 1,
 		"audio": {"rain_db": lerpf(float(a.rain_db), float(b.rain_db), t),
 			"wind_db": lerpf(float(a.wind_db), float(b.wind_db), t)},
 		"seasonal_tint": tint,
+		# Lane E3 hooks consumed by main.gd / elements_fx.gd:
+		"fog_density_add": maxf(0.0, lerpf(float(a.fog_density),
+			float(b.fog_density), t) - 0.0015),
+		"rain01": lerpf(float(a.rain_amount), float(b.rain_amount), t),
+		"cloud_cover": lerpf(float(a.cloud_cover), float(b.cloud_cover), t),
+		"storm01": 1.0 if current == "storm" else 0.0,
+		"is_storm": current == "storm",
+		"last_transition": last_transition.duplicate(),
+		"lightning_distance_m": last_lightning_distance_m,
+		"thunder_delay_s": last_thunder_delay_s,
 	}
 
 

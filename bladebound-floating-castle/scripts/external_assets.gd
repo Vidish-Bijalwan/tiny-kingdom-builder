@@ -15,6 +15,8 @@ extends RefCounted
 ## match world_visuals SPECIES shape so the coordinator can merge the
 ## two palettes if desired (adjusting scale semantics per entry).
 
+const UT = preload("res://scripts/unique_trees.gd")
+
 const NATURE_DIR := "res://assets/external/quaternius-nature/"
 const MUSHROOM_DIR := "res://assets/external/kyle-mushrooms/"
 
@@ -190,12 +192,21 @@ static func _ground_y(height_fn: Callable, pos: Vector3, fallback: float) -> flo
 ## zone, or at low density mixed, not both at full density (UHD prims).
 ## height_fn: optional Callable(x, z) -> ground y. Returns collider
 ## dicts {"pos": Vector3, "radius": float} like scatter_forest.
+## unique_mix: fraction of trees replaced by the procedural unique-tree
+## system (scripts/unique_trees.gd, <=12 draws for that layer). Default
+## 0.0 = legacy Quaternius-only, so existing callers' draw counts are
+## unchanged until the coordinator opts in (e.g. 0.5 mix, or 1.0 to make
+## this layer fully unique and drop the modelled repeats).
 static func scatter_nature(parent: Node, centre: Vector3, radius: float,
 		seed_v: int, density: float = 1.0, avoid_rects: Array = [],
-		height_fn := Callable()) -> Array:
+		height_fn := Callable(), unique_mix: float = 0.0,
+		season_name: String = "") -> Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
 	var count := clampi(int(PI * radius * radius / 55.0 * density), 0, 240)
+	var mix := clampf(unique_mix, 0.0, 1.0)
+	var unique_count := int(round(float(count) * mix))
+	count -= unique_count
 	var per_species := {}
 	var placed: Array = []
 	var colliders: Array = []
@@ -228,7 +239,29 @@ static func scatter_nature(parent: Node, centre: Vector3, radius: float,
 	for path in per_species:
 		_add_multimesh(parent, model_mesh(path), per_species[path]["xf"],
 			per_species[path]["col"], true, radius + 90.0)
+	if unique_count > 0:
+		var avoid2: Array = avoid_rects.duplicate()
+		for q in placed:
+			avoid2.append({"pos": q, "radius": 3.2})
+		colliders.append_array(UT.scatter_unique_forest(parent, centre,
+			radius, seed_v + 202, density, avoid2, height_fn, season_name,
+			unique_count))
 	return colliders
+
+
+## Fully unique-tree version of scatter_nature (no modelled repeats):
+## <=12 detailed draws + <=6 far LOD. Same collider contract.
+static func scatter_nature_unique(parent: Node, centre: Vector3,
+		radius: float, seed_v: int, density: float = 1.0,
+		avoid_rects: Array = [], height_fn := Callable(),
+		season_name: String = "") -> Array:
+	return UT.scatter_unique_forest(parent, centre, radius, seed_v, density,
+		avoid_rects, height_fn, season_name)
+
+
+## Live seasonal tint for unique trees (see world_visuals.set_forest_season).
+static func set_nature_season(season_name: String) -> void:
+	UT.set_season(season_name)
 
 
 ## Quaternius undergrowth layer (bushes/ferns/flowers/rocks/pebbles):
