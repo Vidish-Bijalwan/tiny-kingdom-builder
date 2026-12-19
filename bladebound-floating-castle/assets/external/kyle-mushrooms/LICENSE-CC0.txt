@@ -1,0 +1,9 @@
+Kyle's Mushroom Pack (FREE) by Kyle Fuji
+Source: https://store.godotengine.org/asset/kyle-fuji/kyle-s-mushroom-pack-free/
+Also: https://kyle-fuji.itch.io/kyles-mushroom-pack
+Licence: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+Store listing states "CC0 1.0 Universal"; itch.io page: "completely
+free and CC0". The pack's own README.txt is kept beside this file.
+Subset integrated 2026-12-19: 15 of 127 models, 7 species materials,
+textures downscaled to 256 px, material paths rewritten to this project.

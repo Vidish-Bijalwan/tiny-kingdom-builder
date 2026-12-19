@@ -149,9 +149,9 @@ static func _paint_grass(size: int) -> Image:
 	var dirt_n := _noise_bytes(303, 0.02, size, 3)   # worn earth patches
 	var data := PackedByteArray()
 	data.resize(size * size * 3)
-	var deep := Color(0.055, 0.16, 0.045)
-	var mid := Color(0.13, 0.32, 0.09)
-	var lit := Color(0.32, 0.48, 0.16)
+	var deep := Color(0.075, 0.19, 0.055)
+	var mid := Color(0.17, 0.36, 0.115)
+	var lit := Color(0.40, 0.54, 0.21)
 	var dry := Color(0.45, 0.46, 0.20)
 	var earth := Color(0.30, 0.22, 0.13)
 	var lut := _lut(deep, mid, lit)
@@ -185,7 +185,7 @@ static func _paint_grass(size: int) -> Image:
 		var y := rng.randi_range(0, size - 1)
 		var h := rng.randi_range(2, 5)
 		var shade := rng.randf()
-		var col := Color(0.36, 0.55, 0.18) if shade > 0.55 else Color(0.05, 0.13, 0.04)
+		var col := Color(0.42, 0.58, 0.21) if shade > 0.55 else Color(0.10, 0.24, 0.075)
 		if shade > 0.93:
 			col = Color(0.55, 0.58, 0.26)  # dry seed-head fleck
 		for j in h:
@@ -202,9 +202,9 @@ static func _paint_dirt(size: int) -> Image:
 	var fine := _noise_bytes(505, 0.11, size)
 	var data := PackedByteArray()
 	data.resize(size * size * 3)
-	var dark := Color(0.23, 0.17, 0.11)
-	var mid := Color(0.42, 0.32, 0.20)
-	var worn := Color(0.58, 0.47, 0.32)
+	var dark := Color(0.27, 0.19, 0.115)
+	var mid := Color(0.48, 0.36, 0.22)
+	var worn := Color(0.66, 0.53, 0.36)
 	var lut := _lut(dark, mid, worn)
 	for i in size * size:
 		var li := int(clampf(float(large[i]) * 0.7 + float(fine[i]) * 0.45 - 20.0, 0.0, 255.0)) * 3
@@ -489,6 +489,77 @@ static func _paint_sand(size: int) -> Image:
 	return _img_from(data, size)
 
 
+## Gravel: packed angular stones in sandy grit (road edges, scree, banks).
+static func _paint_gravel(size: int) -> Image:
+	var large := _noise_bytes(2121, 0.02, size)
+	var fine := _noise_bytes(2222, 0.16, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	for i in size * size:
+		var t := clampf(float(large[i]) / 255.0 * 0.45
+			+ float(fine[i]) / 255.0 * 0.5, 0.0, 1.0)
+		var col := _lerp3(Color(0.30, 0.27, 0.23), Color(0.48, 0.44, 0.39),
+			Color(0.66, 0.62, 0.55), t)
+		data[i * 3] = int(col.r * 255.0)
+		data[i * 3 + 1] = int(col.g * 255.0)
+		data[i * 3 + 2] = int(col.b * 255.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3131
+	for k in size * 7:  # angular stones: dark rim, lit top facet
+		var x := rng.randi_range(0, size - 1)
+		var y := rng.randi_range(0, size - 1)
+		var r := rng.randi_range(2, 5)
+		var g := rng.randf_range(0.34, 0.72)
+		var warm := rng.randf_range(-0.04, 0.07)
+		for dy in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if absi(dx) + absi(dy) <= r:
+					var shade := g * (1.12 if dy < 0 else 0.78)
+					_blend_px(data, size, x + dx, y + dy,
+						Color(shade + warm, shade, shade * 0.94), 0.92)
+	for k in size * 4:  # grit sparkle
+		var g2 := rng.randf_range(0.5, 0.9)
+		_blend_px(data, size, rng.randi_range(0, size - 1),
+			rng.randi_range(0, size - 1), Color(g2, g2 * 0.97, g2 * 0.9), 0.7)
+	return _img_from(data, size)
+
+
+## Mud: dark wet silt, puddle-sheen patches, bubble pits, drag streaks.
+static func _paint_mud(size: int) -> Image:
+	var large := _noise_bytes(2323, 0.014, size)
+	var fine := _noise_bytes(2424, 0.07, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	for y in size:
+		for x in size:
+			var i := y * size + x
+			var streak := sin((float(x) * 0.22
+				+ float(large[i]) * 0.16)) * 0.5 + 0.5
+			var t := clampf(float(large[i]) / 255.0 * 0.5
+				+ float(fine[i]) / 255.0 * 0.35 + streak * 0.18 - 0.08,
+				0.0, 1.0)
+			var col := _lerp3(Color(0.13, 0.10, 0.07),
+				Color(0.26, 0.20, 0.14), Color(0.42, 0.34, 0.24), t)
+			if large[i] > 205:  # standing-water sheen patch (lighter, cooler)
+				col = col.lerp(Color(0.36, 0.38, 0.36),
+					clampf((float(large[i]) - 205.0) / 50.0, 0.0, 0.55))
+			data[i * 3] = int(col.r * 255.0)
+			data[i * 3 + 1] = int(col.g * 255.0)
+			data[i * 3 + 2] = int(col.b * 255.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4141
+	for k in size * 2:  # pits + embedded grit
+		var x := rng.randi_range(0, size - 1)
+		var y := rng.randi_range(0, size - 1)
+		var r := rng.randi_range(1, 3)
+		for dy in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if dx * dx + dy * dy <= r * r:
+					_blend_px(data, size, x + dx, y + dy,
+						Color(0.09, 0.07, 0.05), 0.8)
+	return _img_from(data, size)
+
+
 static func _paint_bark(size: int) -> Image:
 	var warp := _noise_bytes(2020, 0.03, size)
 	var fine := _noise_bytes(2121, 0.14, size)
@@ -643,6 +714,8 @@ static func texture(kind: String) -> Texture2D:
 		"shingle": img = _paint_shingles(TEX_SIZE)
 		"rock": img = _paint_rock(TEX_SIZE)
 		"sand": img = _paint_sand(TEX_SIZE)
+		"gravel": img = _paint_gravel(256)  # grit reads fine at 256, paints 4x faster
+		"mud": img = _paint_mud(256)
 		"bark": img = _paint_bark(TEX_SIZE)
 		"leaves": img = _paint_leaves(TEX_SIZE, false)
 		"leaf_cards": img = _paint_leaves(256, true)
@@ -661,7 +734,8 @@ static func texture(kind: String) -> Texture2D:
 ## the game does not need the files — textures regenerate in code).
 static func export_textures(dir_path: String = "res://assets/textures") -> int:
 	var kinds := ["grass", "dirt", "cobble", "plaster", "stone", "wood",
-		"shingle", "rock", "sand", "bark", "leaves", "leaf_cards", "thatch"]
+		"shingle", "rock", "sand", "gravel", "mud", "bark", "leaves",
+		"leaf_cards", "thatch"]
 	var written := 0
 	for kind in kinds:
 		texture(kind)
@@ -707,15 +781,15 @@ static func _make_mat(key: String, kind: String, tint: Color, uv_scale: float,
 ## uv_scale = texture tiles across the mesh UV 0..1. For a ground disc/box
 ## whose UV spans the whole island, 28-40 gives ~3 m per tile (detailed,
 ## no visible repeat at play distance). For chunk boxes (40 m) use ~13.
-static func ground_material(tint: Color = Color(0.86, 0.90, 0.84), uv_scale: float = 30.0) -> StandardMaterial3D:
-	return _make_mat("ground_%s_%f" % [tint.to_html(), uv_scale], "grass", tint, uv_scale, 0.96, 0.35)
+static func ground_material(tint: Color = Color(0.94, 0.97, 0.84), uv_scale: float = 30.0) -> StandardMaterial3D:
+	return _make_mat("ground_%s_%f" % [tint.to_html(), uv_scale], "grass", tint, uv_scale, 0.96, 0.55)
 
 
-static func path_material(tint: Color = Color(0.72, 0.66, 0.58), uv_scale: float = 6.0) -> StandardMaterial3D:
-	return _make_mat("path_%s_%f" % [tint.to_html(), uv_scale], "dirt", tint, uv_scale, 0.98, 0.4)
+static func path_material(tint: Color = Color(0.84, 0.74, 0.60), uv_scale: float = 6.0) -> StandardMaterial3D:
+	return _make_mat("path_%s_%f" % [tint.to_html(), uv_scale], "dirt", tint, uv_scale, 0.98, 0.65)
 
 
-static func cobble_material(tint: Color = Color(0.82, 0.80, 0.78), uv_scale: float = 5.0) -> StandardMaterial3D:
+static func cobble_material(tint: Color = Color(0.90, 0.86, 0.78), uv_scale: float = 5.0) -> StandardMaterial3D:
 	return _make_mat("cobble_%s_%f" % [tint.to_html(), uv_scale], "cobble", tint, uv_scale, 0.9, 1.4)
 
 
@@ -740,7 +814,18 @@ static func rock_material(tint: Color = Color.WHITE, uv_scale: float = 1.6) -> S
 
 
 static func sand_material(tint: Color = Color.WHITE, uv_scale: float = 8.0) -> StandardMaterial3D:
-	return _make_mat("sand_%s_%f" % [tint.to_html(), uv_scale], "sand", tint, uv_scale, 0.99, 0.3)
+	return _make_mat("sand_%s_%f" % [tint.to_html(), uv_scale], "sand", tint, uv_scale, 0.99, 0.6)
+
+
+static func gravel_material(tint: Color = Color.WHITE, uv_scale: float = 7.0) -> StandardMaterial3D:
+	return _make_mat("gravel_%s_%f" % [tint.to_html(), uv_scale], "gravel", tint, uv_scale, 0.97, 0.8)
+
+
+## Wet mud: low roughness so banks catch a specular sheen.
+static func mud_material(tint: Color = Color.WHITE, uv_scale: float = 6.0) -> StandardMaterial3D:
+	var m := _make_mat("mud_%s_%f" % [tint.to_html(), uv_scale], "mud", tint, uv_scale, 0.42, 0.45)
+	m.metallic_specular = 0.55
+	return m
 
 
 static func bark_material(tint: Color = Color.WHITE, uv_scale: float = 1.2) -> StandardMaterial3D:
@@ -799,16 +884,16 @@ static func window_material(night: bool) -> StandardMaterial3D:
 static func building_materials() -> Dictionary:
 	return {
 		"plaster": plaster_material(),
-		"plaster_warm": plaster_material(Color(1.02, 0.94, 0.80)),
+		"plaster_warm": plaster_material(Color(1.04, 0.95, 0.80)),
 		"plaster_rose": plaster_material(Color(1.04, 0.86, 0.78)),
 		"stone": stone_material(),
-		"stone_dark": stone_material(Color(0.62, 0.64, 0.68)),
+		"stone_dark": stone_material(Color(0.66, 0.63, 0.58)),
 		"timber": wood_material(Color(0.52, 0.38, 0.28)),
 		"wood": wood_material(),
 		"door": wood_material(Color(0.66, 0.46, 0.32), 0.9),
 		"roof_red": shingle_material(Color(0.78, 0.40, 0.30)),
 		"roof_brown": shingle_material(Color(0.62, 0.46, 0.36)),
-		"roof_slate": shingle_material(Color(0.42, 0.48, 0.58)),
+		"roof_slate": shingle_material(Color(0.46, 0.50, 0.56)),
 		"roof_green": shingle_material(Color(0.40, 0.58, 0.44)),
 		"thatch": thatch_material(),
 		"cobble": cobble_material(),
@@ -844,23 +929,23 @@ static func cloud_material() -> StandardMaterial3D:
 ## code can keep driving sun energy/colour afterwards.
 static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.72, 0.80, 0.92)
-	env.ambient_light_energy = 0.30
+	env.ambient_light_color = Color(0.78, 0.83, 0.90)
+	env.ambient_light_energy = 0.34
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.62, 0.72, 0.86)
+	env.fog_light_color = Color(0.66, 0.74, 0.86)
 	env.fog_light_energy = 0.9
 	env.fog_sun_scatter = 0.2
 	env.fog_density = 0.0021
 	env.fog_height = 26.0
 	env.fog_height_density = 0.0012  # was milking the ground white
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 0.86  # 1.02 washed noon white
+	env.tonemap_exposure = 0.92  # 1.02 washed noon white
 	env.tonemap_white = 1.0
 	env.adjustment_enabled = true
-	env.adjustment_brightness = 0.98
-	env.adjustment_contrast = 1.10
-	env.adjustment_saturation = 1.12
+	env.adjustment_brightness = 1.0
+	env.adjustment_contrast = 1.08
+	env.adjustment_saturation = 1.07
 	env.glow_enabled = true
 	env.glow_intensity = 0.22
 	env.glow_strength = 0.75
@@ -876,17 +961,17 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 		psm.sun_angle_max = 14.0
 		psm.sun_curve = 0.06
 	if sun:
-		sun.light_color = Color(1.0, 0.93, 0.82)
-		sun.light_energy = 0.92
-		sun.light_angular_distance = 0.6
+		sun.light_color = Color(1.0, 0.90, 0.75)
+		sun.light_energy = 1.08
+		sun.light_angular_distance = 0.85
 		sun.shadow_enabled = true
-		sun.shadow_bias = 0.06
-		sun.shadow_normal_bias = 1.1
-		sun.shadow_blur = 1.1
+		sun.shadow_bias = 0.04
+		sun.shadow_normal_bias = 0.85
+		sun.shadow_blur = 1.35
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 		sun.directional_shadow_max_distance = 100.0
-		sun.directional_shadow_split_1 = 0.18
-		sun.directional_shadow_fade_start = 0.85
+		sun.directional_shadow_split_1 = 0.22
+		sun.directional_shadow_fade_start = 0.90
 
 
 # ------------------------------------------------------------- mesh utils --
@@ -1031,10 +1116,15 @@ static func _pick_species(rng: RandomNumberGenerator) -> Dictionary:
 
 ## Tree tint: deep forest greens with warm/cool drift, never neon.
 static func _tree_tint(rng: RandomNumberGenerator) -> Color:
-	var v := rng.randf_range(0.28, 0.46)
-	var warm := rng.randf_range(-0.04, 0.10)
+	# Wide per-instance range (lane K): neighbouring pines must not read
+	# as one stamped cone army — value, warmth and a rare sun-gold tree.
+	var v := rng.randf_range(0.30, 0.60)
+	var warm := rng.randf_range(-0.09, 0.17)
+	if rng.randf() < 0.06:
+		warm += 0.22
+		v *= 1.08
 	# Atlas greens are mint; push red up / blue down to land in deep forest.
-	return Color(v * (1.22 + warm), v, v * (0.48 - warm * 0.3))
+	return Color(v * (1.20 + warm), v, v * (0.52 - warm * 0.35))
 
 
 ## Dense clumped forest + undergrowth. One draw call per species present
@@ -1081,9 +1171,13 @@ static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 		placed.append(pos)
 		var sp := _pick_species(rng)
 		var s := rng.randf_range(float(sp["smin"]), float(sp["smax"]))
-		var squash := rng.randf_range(0.88, 1.12)
-		var xz := float(sp.get("xz", 1.0))
-		var xf := _xf(pos, rng.randf() * TAU, Vector3(s * xz, s * squash, s * xz))
+		var squash := rng.randf_range(0.80, 1.24)
+		var xz := float(sp.get("xz", 1.0)) * rng.randf_range(0.88, 1.14)
+		# Slight lean breaks the stamped-cone read (rotation variation).
+		var lean := Basis(Vector3.RIGHT, rng.randf_range(-0.035, 0.035)) \
+			* Basis(Vector3.BACK, rng.randf_range(-0.035, 0.035))
+		var xf := Transform3D(lean * Basis(Vector3.UP, rng.randf() * TAU)
+			.scaled(Vector3(s * xz, s * squash, s * xz)), pos)
 		var path: String = sp["path"]
 		if not per_species.has(path):
 			per_species[path] = {"xf": [], "col": []}
@@ -1366,8 +1460,8 @@ static func hero_tree(parent: Node, pos: Vector3, scale_v: float = 1.0,
 const GRASS_SHADER := """
 shader_type spatial;
 render_mode cull_disabled, diffuse_lambert, specular_disabled;
-uniform vec4 root_color : source_color = vec4(0.035, 0.10, 0.028, 1.0);
-uniform vec4 tip_color : source_color = vec4(0.155, 0.30, 0.085, 1.0);
+uniform vec4 root_color : source_color = vec4(0.085, 0.21, 0.065, 1.0);
+uniform vec4 tip_color : source_color = vec4(0.32, 0.50, 0.17, 1.0);
 uniform float wind_strength = 0.14;
 uniform float wind_speed = 1.7;
 varying vec2 blade_uv;
@@ -1389,7 +1483,7 @@ void vertex() {
 void fragment() {
 	// Tapered blade stripes across the quad; scissor keeps it opaque.
 	float stripe = fract(blade_uv.x * 7.0);
-	float half_w = mix(0.42, 0.03, blade_uv.y);
+	float half_w = mix(0.47, 0.10, blade_uv.y);
 	if (abs(stripe - 0.5) > half_w) {
 		discard;
 	}
@@ -1422,8 +1516,8 @@ static func _tuft_mesh() -> Mesh:
 	for k in 3:
 		var ang := float(k) * PI / 3.0
 		var dir := Vector3(cos(ang), 0, sin(ang))
-		var w := 0.44
-		var h := 0.52
+		var w := 0.52
+		var h := 0.42
 		var corners := [dir * -w, dir * w,
 			dir * w * 0.55 + Vector3(0, h, 0), dir * -w * 0.55 + Vector3(0, h, 0)]
 		var uvs := [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]
@@ -1462,12 +1556,12 @@ static func grass_field(parent: Node, centre: Vector3, radius: float,
 			nearest = minf(nearest, pos.distance_squared_to(p))
 		if rng.randf() > clampf(1.15 - sqrt(nearest) / (radius * 0.42), 0.12, 1.0):
 			continue
-		var s := rng.randf_range(0.6, 1.3)
+		var s := rng.randf_range(0.55, 1.45)
 		xf.append(_xf(pos, rng.randf() * TAU,
-			Vector3(s, s * rng.randf_range(0.8, 1.35), s)))
-		var v := rng.randf_range(0.58, 0.98)
-		var warm := rng.randf_range(-0.04, 0.10)
-		cols.append(Color(v * (0.92 + warm), v, v * (0.88 - warm * 0.4)))
+			Vector3(s, s * rng.randf_range(0.65, 1.25), s)))
+		var v := rng.randf_range(0.72, 1.14)
+		var warm := rng.randf_range(-0.08, 0.16)
+		cols.append(Color(v * (0.94 + warm), v, v * (0.84 - warm * 0.4)))
 	return _add_multimesh(parent, _tuft_mesh(), xf, cols, false,
 		radius + 60.0)
 
@@ -1632,6 +1726,100 @@ static func lake_shore(parent: Node, centre: Vector3, radius: float,
 		clampi(int(radius * 0.8), 4, 30), rng, [])
 
 
+# ------------------------------------------------- contact / AO shadows --
+## Lane K grounding: soft radial blob discs so actors/props stop
+## floating under flat Compatibility lighting. Static sets and the
+## pooled actor set are each ONE MultiMesh draw call (instance colour
+## carries per-disc alpha); cast_shadow off, depth-write off so discs
+## layer over path/plaza/ground without z-fighting.
+static func _blob_material() -> StandardMaterial3D:
+	if _mat_cache.has("blob_shadow"):
+		return _mat_cache["blob_shadow"]
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	m.albedo_texture = texture("soft_dot")
+	m.albedo_color = Color(0.05, 0.07, 0.04, 1.0)
+	m.vertex_color_use_as_albedo = true
+	m.render_priority = 2
+	_mat_cache["blob_shadow"] = m
+	return m
+
+
+static func _blob_mesh() -> Mesh:
+	if _mesh_cache.has("blob_disc"):
+		return _mesh_cache["blob_disc"]
+	var mesh := _disc_mesh(1.0, 28)
+	mesh.surface_set_material(0, _blob_material())
+	_mesh_cache["blob_disc"] = mesh
+	return mesh
+
+
+## entries: [{pos: Vector3, radius: float, alpha: float=0.42,
+## squash: float=0.82}] — static fake-AO/contact discs (building
+## bases, fountain, fences, props). One draw call for the whole set.
+static func contact_shadow_field(parent: Node, entries: Array) -> MultiMeshInstance3D:
+	var xf: Array = []
+	var cols: Array = []
+	for e in entries:
+		var pos: Vector3 = e.get("pos", Vector3.ZERO)
+		var r := float(e.get("radius", 1.0))
+		var sq := float(e.get("squash", 0.82))
+		xf.append(_xf(pos + Vector3(0, 0.16, 0), 0.0, Vector3(r, 1.0, r * sq)))
+		cols.append(Color(1, 1, 1, float(e.get("alpha", 0.42))))
+	var mmi := _add_multimesh(parent, _blob_mesh(), xf, cols, false, 0.0)
+	if mmi:
+		mmi.name = "ContactShadows"
+		mmi.visibility_range_end = 190.0
+	return mmi
+
+
+## Pooled actor blob shadows: create once, then update_blob_shadows()
+## each frame with [{pos, radius, alpha}] for player/NPCs/enemies.
+## Unused instances collapse to zero scale. One draw call total.
+static func make_blob_shadow_pool(parent: Node, capacity := 96) -> MultiMeshInstance3D:
+	var xf: Array = []
+	var cols: Array = []
+	for i in capacity:
+		xf.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO),
+			Vector3(0, -50, 0)))
+		cols.append(Color(1, 1, 1, 0.0))
+	var mmi := _add_multimesh(parent, _blob_mesh(), xf, cols, false, 0.0)
+	if mmi:
+		mmi.name = "ActorBlobShadows"
+		mmi.set_meta("blob_capacity", capacity)
+		# Instances move with actors: never let range culling (measured
+		# from the pool origin) hide a live disc.
+		mmi.custom_aabb = AABB(Vector3(-600, -10, -600),
+			Vector3(1200, 20, 1200))
+	return mmi
+
+
+static func update_blob_shadows(pool: MultiMeshInstance3D,
+		entries: Array) -> void:
+	if pool == null or pool.multimesh == null:
+		return
+	var mm := pool.multimesh
+	var cap := int(pool.get_meta("blob_capacity", mm.instance_count))
+	var n := mini(entries.size(), cap)
+	for i in cap:
+		if i < n:
+			var e: Dictionary = entries[i]
+			var pos: Vector3 = e.get("pos", Vector3.ZERO)
+			var r := float(e.get("radius", 0.85))
+			mm.set_instance_transform(i, _xf(
+				Vector3(pos.x, 0.16, pos.z), 0.0,
+				Vector3(r, 1.0, r * 0.82)))
+			mm.set_instance_color(i,
+				Color(1, 1, 1, float(e.get("alpha", 0.45))))
+		else:
+			mm.set_instance_transform(i,
+				Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO),
+					Vector3(0, -50, 0)))
+			mm.set_instance_color(i, Color(1, 1, 1, 0.0))
+
+
 # ------------------------------------------------- paths / plaza helpers ---
 ## Textured path strip between two points (dirt by default). Slight y lift
 ## avoids z-fighting; edges get a darker worn border strip underneath.
@@ -1655,7 +1843,7 @@ static func path_strip(parent: Node, from: Vector3, to: Vector3, width: float,
 	var mi := MeshInstance3D.new()
 	var mesh := PlaneMesh.new()
 	mesh.size = Vector2(width, length)
-	var pmat := (mat if mat else path_material(Color(0.78, 0.72, 0.64))).duplicate() as StandardMaterial3D
+	var pmat := (mat if mat else path_material(Color(0.86, 0.76, 0.62))).duplicate() as StandardMaterial3D
 	pmat.uv1_scale = Vector3(width / 3.2, length / 3.2, 1.0)  # square ~3.2 m tiles
 	mesh.material = pmat
 	mi.mesh = mesh
@@ -1676,13 +1864,13 @@ static func plaza_disc(parent: Node, centre: Vector3, radius: float) -> Node3D:
 	parent.add_child(root)
 	var disc := MeshInstance3D.new()
 	disc.mesh = _disc_mesh(radius, 48)
-	disc.mesh.surface_set_material(0, cobble_material(Color(0.80, 0.79, 0.77), radius / 1.6))
+	disc.mesh.surface_set_material(0, cobble_material(Color(0.90, 0.86, 0.78), radius / 1.6))
 	disc.position.y = 0.10
 	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(disc)
 	var trim := MeshInstance3D.new()
 	trim.mesh = _ring_mesh(radius * 0.99, radius * 1.07, 48)
-	trim.mesh.surface_set_material(0, stone_material(Color(0.66, 0.66, 0.68), 6.0))
+	trim.mesh.surface_set_material(0, stone_material(Color(0.72, 0.68, 0.60), 6.0))
 	trim.position.y = 0.145
 	trim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(trim)
@@ -2029,9 +2217,9 @@ class Batcher:
 			sun.directional_shadow_max_distance = 100.0
 			sun.directional_shadow_split_1 = 0.16
 			sun.directional_shadow_fade_start = 0.82
-			sun.shadow_bias = 0.06
-			sun.shadow_normal_bias = 1.1
-			sun.shadow_blur = 1.1
+			sun.shadow_bias = 0.04
+			sun.shadow_normal_bias = 0.85
+			sun.shadow_blur = 1.35
 		if cam:
 			cam.near = 0.12
 			cam.far = 460.0

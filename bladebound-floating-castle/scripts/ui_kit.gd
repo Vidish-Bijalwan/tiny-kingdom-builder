@@ -15,7 +15,7 @@ extends RefCounted
 ##  batch10    party portrait frames + segmented bars, XP strip top,
 ##             quest panel top-right, minimap
 ##  batch13    treasure-map parchment, banner cartouche, compass rose
-##  batch5     SAO clean readable HUD text over the world
+##  batch5     clean readable HUD text over the world
 ##
 ## Materials, not flat boxes: every panel/button/slot is a procedural
 ## texture (aged parchment / carved dark wood / tooled leather / bronze)
@@ -59,6 +59,11 @@ extends RefCounted
 ##  make_party_frames(members, width) -> PanelContainer
 ##  make_chat_panel(width, height) -> PanelContainer
 ##      add_chat_line(panel, text, color) ; tabs in meta("tabs")
+##      meta("label") RichTextLabel, meta("input") LineEdit
+##      set_chat_active(panel, bool) idle fade + input toggle
+##  HUD round 4 (batch14): spiked medallion + angled plate player/
+##      party frames, book-page quest log + tracker, stone tray
+##      hotbar, dark-bronze boss/minimap. Textures cached.
 ##  make_currency_pill(glyph, amount) -> CurrencyPill .set_amount(n)
 ##  make_boss_bar(name, phases, width) + set_boss_bar(panel, f, phase,
 ##      enraged)                                            [compat]
@@ -91,8 +96,8 @@ const DANGER := Color(0.85, 0.30, 0.24)
 const GOOD := Color(0.45, 0.85, 0.45)
 
 const BAR_COLORS := {
-	"hp": Color(0.30, 0.78, 0.32), "mp": Color(0.22, 0.50, 0.95),
-	"stamina": Color(0.62, 0.85, 0.30), "xp": Color(0.72, 0.52, 0.98),
+	"hp": Color(0.82, 0.18, 0.14), "mp": Color(0.22, 0.50, 0.95),
+	"stamina": Color(0.72, 0.78, 0.28), "xp": Color(0.72, 0.52, 0.98),
 	"boss": Color(0.82, 0.18, 0.14), "gold": Color(0.95, 0.72, 0.25),
 	"enemy": Color(0.85, 0.30, 0.22),
 }
@@ -192,10 +197,10 @@ static func _panel_texture(kind: String) -> Texture2D:
 	var blotch := _noise(7101, 0.012)
 	var grain := _noise(7102, 0.09)
 	var fine := _noise(7103, 0.35)
-	var rivets := [Vector2(17, 17), Vector2(S - 17, 17),
-		Vector2(17, S - 17), Vector2(S - 17, S - 17),
-		Vector2(S * 0.5, 15), Vector2(S * 0.5, S - 15),
-		Vector2(15, S * 0.5), Vector2(S - 15, S * 0.5)]
+	var rivets := [Vector2(8, 8), Vector2(S - 8, 8),
+		Vector2(8, S - 8), Vector2(S - 8, S - 8),
+		Vector2(S * 0.5, 7), Vector2(S * 0.5, S - 7),
+		Vector2(7, S * 0.5), Vector2(S - 7, S * 0.5)]
 	for y in S:
 		for x in S:
 			var d := float(mini(mini(x, y), mini(S - 1 - x, S - 1 - y)))
@@ -205,27 +210,27 @@ static func _panel_texture(kind: String) -> Texture2D:
 			var col: Color
 			if d < 3.0:
 				col = Color(0.08, 0.05, 0.03)  # outer shadow edge
-			elif d < 24.0:
-				# Carved wood frame: plank grain + bevel light top/left.
+			elif d < 6.0:
+				# Thin carved wood frame (lane K single border): grain + bevel.
 				var plank := 0.85 + 0.3 * sin(float(x + y) * 0.55
 					+ g * 9.0)
 				col = WOOD_DARK.lerp(WOOD, clampf(g * plank, 0.0, 1.0))
 				col = col.lerp(Color(0.48, 0.32, 0.17), b * 0.35)
-				if x < 24 or y < 24:
+				if x < 6 or y < 6:
 					col = col.lightened(0.16)
-				if x > S - 25 or y > S - 25:
+				if x > S - 7 or y > S - 7:
 					col = col.darkened(0.22)
 				# Corner plates (bronze L) inside 52px of a corner.
 				var cx := mini(x, S - 1 - x)
 				var cy := mini(y, S - 1 - y)
-				if cx < 54 and cy < 54 and d > 5.0:
+				if cx < 30 and cy < 30 and d > 4.0:
 					var diag := absf(float(cx - cy))
-					if diag < 7.0 or (cx < 34 and cy < 34 and d > 13.0):
+					if diag < 4.0 or (cx < 18 and cy < 18 and d > 7.0):
 						col = BRONZE_DARK.lerp(BRONZE, b)
-			elif d < 28.0:
+			elif d < 14.0:
 				col = BRONZE_DARK.lerp(BRONZE_LIGHT,
-					clampf((d - 24.0) / 4.0, 0.0, 1.0) * (0.6 + 0.4 * f))
-			elif d < 32.0:
+					clampf((d - 11.0) / 3.0, 0.0, 1.0) * (0.6 + 0.4 * f))
+			elif d < 16.0:
 				col = Color(0.10, 0.07, 0.04)  # groove
 			else:
 				if kind == "parchment" or kind == "scroll":
@@ -235,7 +240,7 @@ static func _panel_texture(kind: String) -> Texture2D:
 						pow(1.0 - b, 3.0) * 0.55)  # age stains
 					if f > 0.86:
 						col = col.darkened(0.10)  # fibres / flecks
-					var burn := clampf(1.0 - (d - 32.0) / 26.0,
+					var burn := clampf(1.0 - (d - 16.0) / 22.0,
 						0.0, 1.0)
 					col = col.lerp(Color(0.55, 0.38, 0.20),
 						burn * burn * 0.45)  # burnt/inked edge
@@ -249,15 +254,15 @@ static func _panel_texture(kind: String) -> Texture2D:
 						Color(0.23, 0.17, 0.11), b)
 					if f > 0.88:
 						col = col.darkened(0.18)  # tooling pores
-					var vig := clampf(1.0 - (d - 32.0) / 60.0,
+					var vig := clampf(1.0 - (d - 16.0) / 60.0,
 						0.0, 1.0)
 					col = col.darkened(vig * 0.25)
 					# Stitched seam just inside the groove.
-					if d >= 38.0 and d < 40.0 \
+					if d >= 22.0 and d < 24.0 \
 							and int(x + y) % 14 < 7:
 						col = Color(0.62, 0.50, 0.30)
-			for rv in (rivets if d < 26.0 else []):
-				var sh := _rivet_shade(x, y, rv.x, rv.y, 5.5)
+			for rv in (rivets if d < 14.0 else []):
+				var sh := _rivet_shade(x, y, rv.x, rv.y, 3.2)
 				if sh >= 0.0:
 					col = BRONZE_DARK.lerp(BRONZE_LIGHT,
 						clampf(sh, 0.0, 1.0))
@@ -299,14 +304,14 @@ static func _plaque_texture(state: String, accent: bool) -> Texture2D:
 				col = col.lerp(Color(0.22, 0.21, 0.20), 0.75)
 			if d < 3.0:
 				col = Color(0.07, 0.045, 0.03)
-			elif d < 7.0:
+			elif d < 5.0:
 				col = BRONZE_DARK.lerp(BRONZE_LIGHT,
 					0.35 + 0.65 * float(y < int(H / 2.0)))
 				if state == "hover" or state == "focus":
 					col = col.lerp(GOLD_BRIGHT, 0.65)
 				elif state == "disabled":
 					col = col.lerp(Color(0.3, 0.3, 0.3), 0.7)
-			elif d < 9.0:
+			elif d < 6.5:
 				col = Color(0.09, 0.06, 0.035)
 			for rv in ([Vector2(14, H * 0.5), Vector2(W - 14, H * 0.5)]
 					if x < 26 or x > W - 26 else []):
@@ -336,7 +341,7 @@ static func _slot_texture() -> Texture2D:
 			if d < 3.0:
 				col = Color(0.06, 0.045, 0.03)
 			elif d < 11.0:
-				# Carved stone/bronze frame, lit top-left.
+				# Thin carved stone/bronze frame, lit top-left.
 				col = Color(0.30, 0.27, 0.24).lerp(
 					Color(0.48, 0.42, 0.34), b)
 				col = col.lerp(BRONZE, 0.35)
@@ -344,21 +349,21 @@ static func _slot_texture() -> Texture2D:
 					col = col.lightened(0.18)
 				if x > S - 12 or y > S - 12:
 					col = col.darkened(0.25)
-			elif d < 14.0:
+			elif d < 8.0:
 				col = BRONZE_DARK.lerp(BRONZE_LIGHT, f)
 			else:
 				# Recessed dark socket with inner shadow at top.
 				col = Color(0.075, 0.06, 0.05).lerp(
 					Color(0.16, 0.125, 0.09), b)
-				var sh := clampf(1.0 - (d - 14.0) / 18.0, 0.0, 1.0)
+				var sh := clampf(1.0 - (d - 8.0) / 16.0, 0.0, 1.0)
 				if y < int(S / 2.0):
 					col = col.darkened(sh * 0.5)
 				else:
 					col = col.lightened(sh * 0.12)
-			for rv in ([Vector2(11, 11), Vector2(S - 11, 11),
-					Vector2(11, S - 11), Vector2(S - 11, S - 11)]
-					if d < 22.0 else []):
-				var sh2 := _rivet_shade(x, y, rv.x, rv.y, 4.0)
+			for rv in ([Vector2(7, 7), Vector2(S - 7, 7),
+					Vector2(7, S - 7), Vector2(S - 7, S - 7)]
+					if d < 14.0 else []):
+				var sh2 := _rivet_shade(x, y, rv.x, rv.y, 2.6)
 				if sh2 >= 0.0:
 					col = BRONZE_DARK.lerp(BRONZE_LIGHT,
 						clampf(sh2, 0.0, 1.0))
@@ -367,6 +372,383 @@ static func _slot_texture() -> Texture2D:
 	_tex_cache["slot"] = tex
 	return tex
 
+
+# ---- HUD round 4 material textures (batch14: medallion + plate + book) ----
+## All generated once and cached in _tex_cache; components only blit them.
+
+static func _in_poly(x: float, y: float, pts: Array) -> bool:
+	var inside := false
+	var j := pts.size() - 1
+	for i in pts.size():
+		var pi: Vector2 = pts[i]
+		var pj: Vector2 = pts[j]
+		if (pi.y > y) != (pj.y > y):
+			var xint := pi.x + (y - pi.y) / (pj.y - pi.y) * (pj.x - pi.x)
+			if x < xint:
+				inside = not inside
+		j = i
+	return inside
+
+
+## Spiked dark-bronze portrait medallion (batch14 player/party panel):
+## eight triangular spikes, studded ring, amber gems, dark portrait disc.
+static func _medallion_texture() -> Texture2D:
+	if _tex_cache.has("medallion"):
+		return _tex_cache["medallion"]
+	var S := 288
+	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
+	var blotch := _noise(7401, 0.02)
+	var fine := _noise(7402, 0.3)
+	var c := Vector2(S * 0.5, S * 0.5)
+	var gems: Array = []
+	for i in 4:
+		var ga := PI * 0.25 + TAU * float(i) / 4.0
+		gems.append(c + Vector2(cos(ga), sin(ga)) * 107.0)
+	for y in S:
+		for x in S:
+			var p := Vector2(x, y) - c
+			var d := p.length()
+			var a := atan2(p.y, p.x)
+			var t := fmod(a + TAU, TAU / 8.0) / (TAU / 8.0)
+			var tri := 1.0 - absf(2.0 * t - 1.0)
+			var limit := 114.0 + 27.0 * pow(tri, 5.0) \
+				+ 5.0 * pow(1.0 - tri, 6.0)
+			if d > limit:
+				continue
+			var b := blotch.get_noise_2d(x, y) * 0.5 + 0.5
+			var f := fine.get_noise_2d(x, y) * 0.5 + 0.5
+			var light := 0.5 + 0.5 * cos(a + 2.35)
+			var col: Color
+			if d > 97.0:
+				# Bronze ring + spikes, lit from top-left.
+				col = BRONZE_DARK.lerp(BRONZE_LIGHT,
+					clampf(0.18 + 0.62 * light + 0.25 * b, 0.0, 1.0))
+				if d > 110.0 and d < 114.0:
+					col = col.lightened(0.22)
+				if d > 97.0 and d < 101.0:
+					col = col.darkened(0.35)
+				if d > limit - 3.0:
+					col = col.darkened(0.45)
+				# Radial groove ticks on the ring.
+				if absf(sin(a * 24.0)) > 0.93 and d > 102.0 \
+						and d < 110.0:
+					col = col.darkened(0.30)
+			else:
+				# Dark portrait disc, warm centre glow, vignette.
+				var glow := clampf(1.0 - Vector2(x - c.x + 22.0,
+					y - c.y + 26.0).length() / 105.0, 0.0, 1.0)
+				col = Color(0.055, 0.042, 0.035).lerp(
+					Color(0.30, 0.20, 0.12), glow * glow * 0.85)
+				col = col.lerp(Color(0.16, 0.11, 0.07), b * 0.35)
+				if f > 0.90:
+					col = col.darkened(0.15)
+				if d > 92.0:
+					col = GOLD_DIM.lerp(GOLD_BRIGHT, light)
+				elif d > 89.0:
+					col = col.darkened(0.4)
+			for gv in gems:
+				var gd := Vector2(x, y).distance_to(gv)
+				if gd < 8.5:
+					col = BRONZE_DARK
+				if gd < 6.0:
+					col = Color(0.85, 0.45, 0.10).lerp(
+						Color(1.0, 0.80, 0.35),
+						clampf(1.0 - gd / 6.0, 0.0, 1.0))
+			img.set_pixel(x, y, col)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache["medallion"] = tex
+	return tex
+
+
+## Angled dark name plate (batch14): chamfered right end, bronze border
+## band, brushed near-black field. Stretched (not 9-sliced) by frames.
+static func _plate_texture() -> Texture2D:
+	if _tex_cache.has("plate"):
+		return _tex_cache["plate"]
+	var W := 512
+	var H := 192
+	var img := Image.create(W, H, false, Image.FORMAT_RGBA8)
+	var blotch := _noise(7501, 0.015)
+	var brush := _noise(7502, 0.06)
+	var outer := [Vector2(4, 8), Vector2(468, 8), Vector2(508, 48),
+		Vector2(508, 138), Vector2(462, 184), Vector2(4, 184)]
+	var inner := [Vector2(8, 12), Vector2(466, 12), Vector2(503, 50),
+		Vector2(503, 136), Vector2(460, 180), Vector2(8, 180)]
+	var rivets := [Vector2(24, 28), Vector2(24, 164),
+		Vector2(486, 96)]
+	for y in H:
+		for x in W:
+			if not _in_poly(x, y, outer):
+				continue
+			var b := blotch.get_noise_2d(x, y) * 0.5 + 0.5
+			var g := brush.get_noise_2d(x * 0.25, y * 3.0) * 0.5 + 0.5
+			var col: Color
+			if not _in_poly(x, y, inner):
+				var lt := clampf(1.0 - float(y) / H, 0.0, 1.0)
+				col = BRONZE_DARK.lerp(BRONZE_LIGHT,
+					0.25 + 0.55 * lt + 0.2 * b)
+			else:
+				col = Color(0.075, 0.062, 0.052).lerp(
+					Color(0.16, 0.125, 0.095), b * 0.7 + g * 0.3)
+				col = col.lightened(clampf(
+					0.10 - float(y) / H * 0.16, -0.08, 0.10))
+				if y < 16:
+					col = col.lightened(0.18)
+				if y > H - 18:
+					col = col.darkened(0.25)
+			for rv in rivets:
+				var sh := _rivet_shade(x, y, rv.x, rv.y, 5.0)
+				if sh >= 0.0:
+					col = BRONZE_DARK.lerp(BRONZE_LIGHT,
+						clampf(sh, 0.0, 1.0))
+			img.set_pixel(x, y, col)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache["plate"] = tex
+	return tex
+
+
+## Open quest book (batch14 quest-log-book): dark wood cover, aged
+## parchment page, layered page edges, wide right cover strip for the
+## iron straps (drawn vector by the screen). Fixed-aspect stretch.
+static func _book_texture() -> Texture2D:
+	if _tex_cache.has("book"):
+		return _tex_cache["book"]
+	var W := 600
+	var H := 672
+	var img := Image.create(W, H, false, Image.FORMAT_RGBA8)
+	var blotch := _noise(7601, 0.008)
+	var grain := _noise(7602, 0.05)
+	var fine := _noise(7603, 0.3)
+	var page := Rect2(36, 32, 440, 608)
+	for y in H:
+		for x in W:
+			var b := blotch.get_noise_2d(x, y) * 0.5 + 0.5
+			var g := grain.get_noise_2d(x * 2.6, y * 0.35) * 0.5 + 0.5
+			var f := fine.get_noise_2d(x, y) * 0.5 + 0.5
+			var col: Color
+			var d_edge := float(mini(mini(x, y),
+				mini(W - 1 - x, H - 1 - y)))
+			if page.has_point(Vector2(x, y)):
+				col = PARCHMENT_DARK.lerp(Color(0.94, 0.86, 0.67), b)
+				col = col.lerp(Color(0.72, 0.55, 0.34),
+					pow(1.0 - b, 3.0) * 0.5)
+				if f > 0.87:
+					col = col.darkened(0.09)
+				var pd := minf(minf(x - page.position.x,
+					page.end.x - x), minf(y - page.position.y,
+					page.end.y - y))
+				var burn := clampf(1.0 - pd / 30.0, 0.0, 1.0)
+				col = col.lerp(Color(0.56, 0.39, 0.20),
+					burn * burn * 0.42)
+				# Spine shadow down the left of the page.
+				var spine := clampf(1.0 - (x - page.position.x) / 46.0,
+					0.0, 1.0)
+				col = col.darkened(spine * spine * 0.28)
+			elif x > page.end.x and x < page.end.x + 16 \
+					and y > page.position.y + 4 \
+					and y < page.end.y - 4:
+				# Layered page edges.
+				col = Color(0.80, 0.70, 0.50).darkened(
+					0.25 if int(y) % 5 < 2 else 0.0)
+			else:
+				# Dark wood cover, vertical planks.
+				col = WOOD_DARK.lerp(WOOD, clampf(g * 0.8 + b * 0.35,
+					0.0, 1.0))
+				col = col.lerp(Color(0.42, 0.27, 0.14), b * 0.3)
+				if int(x) % 92 < 3:
+					col = col.darkened(0.5)
+				if d_edge < 4.0:
+					col = col.darkened(0.55)
+				elif d_edge < 9.0:
+					col = col.lightened(0.14)
+				# Shadow the page casts on the cover.
+				if x >= page.position.x - 8 and x < page.position.x \
+						and y > page.position.y and y < page.end.y:
+					col = col.darkened(0.4)
+			img.set_pixel(x, y, col)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache["book"] = tex
+	return tex
+
+
+## Carved stone/bronze hotbar tray with ornate end caps (9-slice,
+## caps live inside the 72px side margins).
+static func _tray_texture() -> Texture2D:
+	if _tex_cache.has("tray"):
+		return _tex_cache["tray"]
+	var W := 512
+	var H := 112
+	var img := Image.create(W, H, false, Image.FORMAT_RGBA8)
+	var blotch := _noise(7701, 0.02)
+	var fine := _noise(7702, 0.3)
+	var caps := [Vector2(38, 56), Vector2(W - 38, 56)]
+	for y in H:
+		for x in W:
+			var d := float(mini(mini(x, y), mini(W - 1 - x, H - 1 - y)))
+			var b := blotch.get_noise_2d(x, y) * 0.5 + 0.5
+			var f := fine.get_noise_2d(x, y) * 0.5 + 0.5
+			var col: Color
+			if d < 3.0:
+				col = Color(0.05, 0.04, 0.03)
+			elif d < 7.0:
+				col = Color(0.34, 0.29, 0.23).lerp(
+					Color(0.52, 0.44, 0.33), b).lerp(BRONZE, 0.4)
+				if y < 7:
+					col = col.lightened(0.20)
+				if y > H - 8:
+					col = col.darkened(0.28)
+			elif d < 9.0:
+				col = BRONZE_DARK.lerp(BRONZE_LIGHT, f)
+			else:
+				col = Color(0.10, 0.075, 0.055).lerp(
+					Color(0.19, 0.14, 0.095), b)
+				if y < 24:
+					col = col.darkened(0.30)
+			for cv in caps:
+				var cd := Vector2(x, y).distance_to(cv)
+				if cd < 24.0:
+					var a := atan2(y - cv.y, x - cv.x)
+					var lt := 0.5 + 0.5 * cos(a + 2.35)
+					if cd > 19.0:
+						col = BRONZE_DARK.lerp(BRONZE_LIGHT,
+							0.2 + 0.65 * lt)
+					elif cd > 15.0:
+						col = Color(0.13, 0.10, 0.07)
+					else:
+						col = Color(0.30, 0.24, 0.17).lerp(
+							Color(0.48, 0.38, 0.24), b)
+						var dia := absf(x - cv.x) + absf(y - cv.y)
+						if dia < 11.0:
+							col = Color(0.72, 0.16, 0.12).lerp(
+								Color(1.0, 0.55, 0.35),
+								clampf(1.0 - dia / 11.0, 0.0, 1.0))
+			img.set_pixel(x, y, col)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache["tray"] = tex
+	return tex
+
+
+## Dark wood + deep-brown chat field with bronze corner plates
+## (9-slice 40px). Field carries alpha so idle fade reads through.
+static func _chat_texture() -> Texture2D:
+	if _tex_cache.has("chat"):
+		return _tex_cache["chat"]
+	var W := 384
+	var H := 192
+	var img := Image.create(W, H, false, Image.FORMAT_RGBA8)
+	var blotch := _noise(7801, 0.015)
+	var grain := _noise(7802, 0.07)
+	var rivets := [Vector2(9, 9), Vector2(W - 9, 9),
+		Vector2(9, H - 9), Vector2(W - 9, H - 9)]
+	for y in H:
+		for x in W:
+			var d := float(mini(mini(x, y), mini(W - 1 - x, H - 1 - y)))
+			var b := blotch.get_noise_2d(x, y) * 0.5 + 0.5
+			var g := grain.get_noise_2d(x * 0.35, y * 2.6) * 0.5 + 0.5
+			var col: Color
+			if d < 3.0:
+				col = Color(0.06, 0.04, 0.025, 0.97)
+			elif d < 10.0:
+				col = WOOD_DARK.lerp(WOOD, clampf(g + b * 0.3,
+					0.0, 1.0))
+				col.a = 0.97
+				var cx := mini(x, W - 1 - x)
+				var cy := mini(y, H - 1 - y)
+				if cx < 28 and cy < 28 and d > 4.0 \
+						and absf(float(cx - cy)) < 4.0:
+					col = BRONZE_DARK.lerp(BRONZE, b)
+					col.a = 0.97
+			elif d < 13.0:
+				col = BRONZE_DARK.lerp(BRONZE_LIGHT, b)
+				col.a = 0.97
+			else:
+				col = Color(0.085, 0.065, 0.05, 0.90).lerp(
+					Color(0.15, 0.11, 0.075, 0.92), b)
+				if y < 34:
+					col = col.darkened(0.18)
+			for rv in (rivets if d < 15.0 else []):
+				var sh := _rivet_shade(x, y, rv.x, rv.y, 4.5)
+				if sh >= 0.0:
+					col = BRONZE_DARK.lerp(BRONZE_LIGHT,
+						clampf(sh, 0.0, 1.0))
+					col.a = 0.97
+			img.set_pixel(x, y, col)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache["chat"] = tex
+	return tex
+
+
+## Gold filigree corner: spiral scrolls + leaves + glowing gem.
+## dir = inward direction from the corner (e.g. Vector2(1, 1) top-left).
+static func draw_filigree_corner(ci: CanvasItem, corner: Vector2,
+		dir: Vector2, s := 1.0) -> void:
+	var gold := Color(0.82, 0.62, 0.28)
+	var gold_hi := Color(1.0, 0.85, 0.45)
+	for pass_i in 2:
+		var col := Color(0.25, 0.16, 0.06, 0.85) if pass_i == 0 \
+			else gold
+		var off := Vector2(1.5, 2.0) if pass_i == 0 else Vector2.ZERO
+		var wdt := 3.4 * s if pass_i == 0 else 2.4 * s
+		# Main scroll arms along both edges.
+		ci.draw_arc(corner + off + Vector2(dir.x * 34, dir.y * 34) * s,
+			26.0 * s, 0, TAU, 40, col, wdt, true)
+		ci.draw_arc(corner + off + Vector2(dir.x * 34, dir.y * 34) * s,
+			15.0 * s, 0, TAU, 32, col, wdt * 0.8, true)
+		ci.draw_arc(corner + off + Vector2(dir.x * 78, dir.y * 16) * s,
+			13.0 * s, 0, TAU, 28, col, wdt * 0.8, true)
+		ci.draw_arc(corner + off + Vector2(dir.x * 16, dir.y * 78) * s,
+			13.0 * s, 0, TAU, 28, col, wdt * 0.8, true)
+		ci.draw_line(corner + off + Vector2(dir.x * 8, dir.y * 30) * s,
+			corner + off + Vector2(dir.x * 96, dir.y * 12) * s,
+			col, wdt * 0.75, true)
+		ci.draw_line(corner + off + Vector2(dir.x * 30, dir.y * 8) * s,
+			corner + off + Vector2(dir.x * 12, dir.y * 96) * s,
+			col, wdt * 0.75, true)
+		# Leaves along the diagonal.
+		for i in 3:
+			var lp := corner + off + Vector2(dir.x, dir.y) \
+				* (30.0 + 22.0 * float(i)) * s
+			var lr := (9.0 - 2.0 * float(i)) * s
+			ci.draw_colored_polygon(PackedVector2Array([
+				lp + Vector2(0, -lr), lp + Vector2(dir.x * lr * 0.55, 0),
+				lp + Vector2(0, lr), lp + Vector2(-dir.x * lr * 0.55, 0)]),
+				col)
+	# Glowing amber gem at the corner heart.
+	var gc := corner + Vector2(dir.x * 20, dir.y * 20) * s
+	ci.draw_circle(gc, 15.0 * s, Color(1.0, 0.62, 0.15, 0.20))
+	ci.draw_circle(gc, 10.0 * s, Color(1.0, 0.66, 0.18, 0.32))
+	ci.draw_circle(gc, 6.5 * s, Color(0.92, 0.52, 0.12))
+	ci.draw_circle(gc + Vector2(-2, -2) * s, 2.6 * s, gold_hi)
+
+
+## Faint glowing rune: hand-drawn strokes (font-independent).
+static func draw_rune(ci: CanvasItem, pos: Vector2, s: float,
+		variant: int, alpha := 0.55) -> void:
+	var col := Color(1.0, 0.72, 0.25, alpha)
+	var glow := Color(1.0, 0.62, 0.15, alpha * 0.35)
+	var top := pos + Vector2(0, -s)
+	var bot := pos + Vector2(0, s)
+	ci.draw_line(top, bot, glow, 4.5, true)
+	ci.draw_line(top, bot, col, 2.0, true)
+	match variant % 4:
+		0:
+			ci.draw_line(top, pos + Vector2(s * 0.7, -s * 0.35),
+				col, 2.0, true)
+			ci.draw_line(pos + Vector2(0, -s * 0.3),
+				pos + Vector2(s * 0.7, s * 0.05), col, 2.0, true)
+		1:
+			ci.draw_line(top, pos + Vector2(s * 0.75, 0), col, 2.0, true)
+			ci.draw_line(pos + Vector2(s * 0.75, 0), bot, col, 2.0, true)
+		2:
+			ci.draw_line(pos + Vector2(-s * 0.6, -s * 0.5),
+				pos + Vector2(s * 0.6, s * 0.1), col, 2.0, true)
+			ci.draw_line(pos + Vector2(s * 0.6, -s * 0.5),
+				pos + Vector2(-s * 0.6, s * 0.1), col, 2.0, true)
+		_:
+			ci.draw_line(pos, pos + Vector2(s * 0.7, -s * 0.6),
+				col, 2.0, true)
+			ci.draw_line(pos, pos + Vector2(s * 0.7, s * 0.6),
+				col, 2.0, true)
 
 static func _style_from(tex: Texture2D, margin: float,
 		alpha := 1.0) -> StyleBoxTexture:
@@ -393,7 +775,7 @@ const AncientStyleBoxScript := preload(
 
 static func _ancient_style(kind: String,
 		alpha := 1.0) -> StyleBox:
-	return AncientStyleBoxScript.new(_panel_texture(kind), 34.0, alpha)
+	return AncientStyleBoxScript.new(_panel_texture(kind), 18.0, alpha)
 
 
 ## Ancient panel: carved wood frame + bronze inlay + rivets around a
@@ -408,10 +790,10 @@ static func panel_style(ornate := false, parchment := false,
 	var kind := "parchment" if parchment else "leather"
 	var s := _ancient_style(kind, alpha if alpha >= 0.0 else 1.0)
 	if not ornate:
-		s.content_margin_left = 32.0
-		s.content_margin_right = 32.0
-		s.content_margin_top = 28.0
-		s.content_margin_bottom = 28.0
+		s.content_margin_left = 20.0
+		s.content_margin_right = 20.0
+		s.content_margin_top = 17.0
+		s.content_margin_bottom = 17.0
 	return s
 
 
@@ -441,7 +823,7 @@ static func button_style(state := "normal", accent := false) -> StyleBoxFlat:
 			s.bg_color = Color(0.42, 0.13, 0.10, 0.98) if accent \
 				else Color(0.23, 0.15, 0.09, 0.97)
 			s.border_color = BRONZE_LIGHT if accent else BRONZE
-	s.set_border_width_all(2)
+	s.set_border_width_all(1)
 	s.set_corner_radius_all(3)
 	s.set_content_margin_all(10.0)
 	s.content_margin_left = 16.0
@@ -468,7 +850,7 @@ static func plaque_style(state := "normal",
 
 
 static func slot_style(tint := Color.WHITE) -> StyleBoxTexture:
-	var s := _style_from(_slot_texture(), 16.0)
+	var s := _style_from(_slot_texture(), 9.0)
 	s.modulate_color = tint
 	s.content_margin_left = 6.0
 	s.content_margin_right = 6.0
@@ -482,8 +864,8 @@ static func slot_style(tint := Color.WHITE) -> StyleBoxTexture:
 ## Bronze corner flourishes (double L + diamond + rivet), drawn once per
 ## resize. Replaces the old thin L brackets.
 static func draw_corner_brackets(ci: CanvasItem, rect: Rect2,
-		color := BRONZE_LIGHT, arm := 30.0, width := 2.5,
-		inset := 5.0) -> void:
+		color := BRONZE_LIGHT, arm := 20.0, width := 1.6,
+		inset := 4.0) -> void:
 	var r := rect.grow(-inset)
 	var corners := [r.position, Vector2(r.end.x, r.position.y),
 		Vector2(r.position.x, r.end.y), r.end]
@@ -491,7 +873,7 @@ static func draw_corner_brackets(ci: CanvasItem, rect: Rect2,
 	for i in 4:
 		var c: Vector2 = corners[i]
 		var d: Vector2 = dirs[i]
-		for off in [0.0, 6.0]:
+		for off in [0.0]:
 			var o := Vector2(d.x * off, d.y * off)
 			var a: float = arm - float(off) * 1.6
 			ci.draw_line(c + o, c + o + Vector2(d.x * a, 0),
@@ -523,7 +905,7 @@ class Ornament:
 	func _draw() -> void:
 		if mode == "brackets":
 			UiKit.draw_corner_brackets(self, Rect2(Vector2.ZERO, size),
-				color, 30.0, 2.5, 6.0)
+				color, 20.0, 1.6, 4.0)
 			return
 		# Engraved rule: tapered bronze lines, centre + side diamonds.
 		var y := size.y * 0.5
@@ -573,7 +955,7 @@ class AncientPanel:
 
 	func _draw() -> void:
 		UiKit.draw_corner_brackets(self, Rect2(Vector2.ZERO, size),
-			ornament_color, 30.0, 2.5, 6.0)
+			ornament_color, 20.0, 1.6, 4.0)
 		if seal_glyph != "":
 			UiKit.draw_wax_seal(self,
 				Vector2(size.x - 30.0, 30.0), 19.0, seal_glyph)
@@ -927,16 +1309,18 @@ static func key_cap(key_text: String) -> PanelContainer:
 
 class StatBar:
 	extends Control
-	## Ornate framed bar (batch6 segmented green bar, batch11 Witcher /
-	## Dark Souls bars): bronze frame, end-cap diamonds, dark trough,
-	## gradient fill + shine, segment ticks, ghost (recent-loss) fill,
-	## centred value text. Redraws only when the value actually moves.
+	## Framed bar (batch14): chamfered dark-bronze frame, deep trough,
+	## gradient fill + gloss, ghost (recent-loss) fill, segment ticks.
+	## Value text centred, or right-aligned inside the bar when
+	## align_right (player/party HP + MP numbers). Redraws only when
+	## the value actually moves.
 	var kind := "hp"
 	var frac := 1.0
 	var ghost_frac := 1.0
 	var segments := 10
 	var bar_text := ""
-	var fill_color := Color(0.3, 0.78, 0.32)
+	var fill_color := Color(0.82, 0.18, 0.14)
+	var align_right := false
 
 	func _init(p_kind := "hp", p_frac := 1.0, width := 260.0,
 			height := 18.0) -> void:
@@ -967,69 +1351,85 @@ class StatBar:
 		fill_color = c
 		queue_redraw()
 
+	func _chamfer_pts(r: Rect2, ch_in: float) -> PackedVector2Array:
+		var ch := minf(ch_in, minf(r.size.x, r.size.y) * 0.49)
+		return PackedVector2Array([
+			r.position, Vector2(r.end.x - ch, r.position.y),
+			Vector2(r.end.x, r.position.y + ch),
+			Vector2(r.end.x, r.end.y - ch),
+			Vector2(r.end.x - ch, r.end.y),
+			Vector2(r.position.x, r.end.y)])
+
 	func _draw() -> void:
 		var w := size.x
 		var h := size.y
-		var cap := h * 0.55
-		var frame := Rect2(cap * 0.5, 1, w - cap, h - 2)
-		# Shadow + bronze frame + dark trough.
-		draw_rect(frame.grow(1.5).grow_side(SIDE_BOTTOM, 2),
-			Color(0, 0, 0, 0.5))
-		draw_rect(frame, UiKit.BRONZE_DARK)
-		draw_rect(frame.grow(-1.5), UiKit.BRONZE)
+		if w < 6.0 or h < 4.0:
+			return
+		var ch := minf(h * 0.42, 9.0)
+		var frame := Rect2(1, 1, w - 2, h - 2)
+		draw_colored_polygon(_chamfer_pts(
+			Rect2(frame.position + Vector2(0, 2), frame.size), ch),
+			Color(0, 0, 0, 0.55))
+		draw_colored_polygon(_chamfer_pts(frame, ch),
+			UiKit.BRONZE_DARK)
+		draw_colored_polygon(_chamfer_pts(frame.grow(-1.5), ch),
+			UiKit.BRONZE)
 		var trough := frame.grow(-3.5)
-		draw_rect(trough, Color(0.07, 0.055, 0.045, 0.97))
-		# Ghost (pale) then gradient fill with shine.
+		draw_colored_polygon(_chamfer_pts(trough, ch * 0.8),
+			Color(0.06, 0.045, 0.04, 0.98))
 		if ghost_frac > frac:
 			draw_rect(Rect2(trough.position,
 				Vector2(trough.size.x * ghost_frac, trough.size.y)),
-				Color(0.95, 0.85, 0.58, 0.75))
+				Color(0.95, 0.82, 0.55, 0.70))
 		var fw := trough.size.x * frac
 		if fw > 1.0:
 			var strips := 8
 			for i in strips:
 				var t := float(i) / float(strips - 1)
-				var c := fill_color.lightened(0.38 * (1.0 - t)) \
-					.darkened(0.30 * t)
+				var c := fill_color.lightened(0.42 * (1.0 - t)) \
+					.darkened(0.34 * t)
 				draw_rect(Rect2(trough.position.x,
 					trough.position.y + trough.size.y * float(i) / strips,
 					fw, trough.size.y / strips + 1.0), c)
 			draw_rect(Rect2(trough.position,
-				Vector2(fw, trough.size.y * 0.34)),
-				Color(1, 1, 1, 0.20))  # shine
+				Vector2(fw, trough.size.y * 0.36)),
+				Color(1, 1, 1, 0.22))
 			draw_line(Vector2(trough.position.x + fw, trough.position.y),
 				Vector2(trough.position.x + fw, trough.end.y),
 				Color(1, 0.97, 0.85, 0.9), 1.6)
-		# Segment ticks (batch6 segmented bar).
 		if segments > 1:
 			for i in range(1, segments):
 				var tx := trough.position.x + trough.size.x \
 					* float(i) / float(segments)
 				draw_line(Vector2(tx, trough.position.y + 1),
 					Vector2(tx, trough.end.y - 1),
-					Color(0.05, 0.04, 0.03, 0.65), 2.0)
-		# End-cap diamonds with rivet hearts.
-		for cx_v in [cap * 0.5, w - cap * 0.5]:
-			var c := Vector2(float(cx_v), h * 0.5)
-			var r := h * 0.52
-			draw_colored_polygon(PackedVector2Array([
-				c + Vector2(0, -r), c + Vector2(r * 0.72, 0),
-				c + Vector2(0, r), c + Vector2(-r * 0.72, 0)]),
-				UiKit.BRONZE_DARK)
-			draw_colored_polygon(PackedVector2Array([
-				c + Vector2(0, -r * 0.78), c + Vector2(r * 0.55, 0),
-				c + Vector2(0, r * 0.78), c + Vector2(-r * 0.55, 0)]),
-				UiKit.BRONZE_LIGHT)
-			draw_circle(c, 2.2, fill_color)
-		if bar_text != "" and h >= 13.0:
-			var fs := int(clampf(h * 0.72, 11.0, 16.0))
+					Color(0.04, 0.03, 0.025, 0.55), 1.6)
+		if kind == "xp":
+			# Rune diamonds along the strip, lit up to the fill edge.
+			var n := maxi(6, int(w / 26.0))
+			for i in n:
+				var cx := trough.position.x + trough.size.x \
+					* (float(i) + 0.5) / float(n)
+				var lit := float(i) / float(n) < frac
+				var r := minf(h * 0.30, 4.0)
+				var cy := h * 0.5
+				draw_colored_polygon(PackedVector2Array([
+					Vector2(cx, cy - r), Vector2(cx + r * 0.7, cy),
+					Vector2(cx, cy + r), Vector2(cx - r * 0.7, cy)]),
+					Color(1.0, 0.88, 0.52, 0.95) if lit
+					else Color(0.45, 0.38, 0.30, 0.6))
+		if bar_text != "" and h >= 12.0:
+			var fs := int(clampf(h * 0.74, 11.0, 17.0))
 			var font := UiKit.body_font(true)
 			var pos := Vector2(0, h * 0.5 + fs * 0.36)
-			draw_string_outline(font, pos, bar_text,
-				HORIZONTAL_ALIGNMENT_CENTER, w, fs, 5,
-				Color(0.03, 0.02, 0.015, 0.9))
-			draw_string(font, pos, bar_text,
-				HORIZONTAL_ALIGNMENT_CENTER, w, fs, Color.WHITE)
+			var align := HORIZONTAL_ALIGNMENT_CENTER
+			var tw := w
+			if align_right:
+				align = HORIZONTAL_ALIGNMENT_RIGHT
+				tw = w - 10.0
+			draw_string_outline(font, pos, bar_text, align, tw, fs, 5,
+				Color(0.03, 0.02, 0.015, 0.92))
+			draw_string(font, pos, bar_text, align, tw, fs, Color.WHITE)
 
 
 static func make_stat_bar(kind := "hp", frac := 1.0, width := 260.0,
@@ -1040,19 +1440,20 @@ static func make_stat_bar(kind := "hp", frac := 1.0, width := 260.0,
 ## Thin XP rune strip: violet fill, diamond runes along the trough.
 static func make_xp_strip(frac := 0.0, width := 300.0) -> StatBar:
 	var b := StatBar.new("xp", frac, width, 11.0)
-	b.segments = 20
+	b.segments = 0
 	return b
 
 
 class Medallion:
 	extends Control
-	## Witcher-style portrait medallion: bronze ring with celtic ticks
-	## (batch6 round frame), leather field, glyph/initial, HP arc,
-	## level wax-seal badge.
+	## Spiked dark-bronze portrait medallion (batch14): cached ring
+	## texture, class glyph / initial on the dark disc, level gem
+	## badge at the bottom, optional HP arc on the ring.
 	var glyph := "⚔"
 	var level := 1
 	var hp_arc := -1.0
 	var diameter := 72.0
+	var show_level := true
 
 	func _init(p_glyph := "⚔", p_level := 1, p_diameter := 72.0) -> void:
 		glyph = p_glyph
@@ -1063,8 +1464,14 @@ class Medallion:
 		resized.connect(queue_redraw)
 
 	func set_level(v: int) -> void:
-		level = v
-		queue_redraw()
+		if v != level:
+			level = v
+			queue_redraw()
+
+	func set_glyph(g: String) -> void:
+		if g != glyph:
+			glyph = g
+			queue_redraw()
 
 	func set_hp_arc(f: float) -> void:
 		if absf(f - hp_arc) > 0.005:
@@ -1072,42 +1479,53 @@ class Medallion:
 			queue_redraw()
 
 	func _draw() -> void:
+		if size.x < 8.0 or size.y < 8.0:
+			return
+		var side := minf(size.x, size.y)
 		var c := size * 0.5
-		var r := minf(size.x, size.y) * 0.47
-		draw_circle(c + Vector2(0, 2), r, Color(0, 0, 0, 0.5))
-		draw_circle(c, r, UiKit.BRONZE_DARK)
-		draw_circle(c, r * 0.94, UiKit.BRONZE)
-		draw_circle(c, r * 0.84, Color(0.14, 0.10, 0.07))
-		draw_circle(c + Vector2(-r * 0.18, -r * 0.22), r * 0.62,
-			Color(0.24, 0.17, 0.11, 0.8))
-		# Celtic tick ring.
-		for i in 24:
-			var a := TAU * float(i) / 24.0
-			var p1 := c + Vector2(cos(a), sin(a)) * r * 0.885
-			var p2 := c + Vector2(cos(a), sin(a)) * r * 0.965
-			draw_line(p1, p2, UiKit.BRONZE_DARK, 2.2, true)
-		draw_arc(c, r * 0.84, 0, TAU, 48, UiKit.BRONZE_LIGHT, 1.6, true)
+		var r := side * 0.5
+		draw_circle(c + Vector2(0, side * 0.03), r * 0.96,
+			Color(0, 0, 0, 0.5))
+		draw_texture_rect(UiKit._medallion_texture(),
+			Rect2(c - Vector2(r, r), Vector2(side, side)), false)
 		if hp_arc >= 0.0:
-			var col := Color(0.85, 0.25, 0.2).lerp(
-				Color(0.35, 0.85, 0.4), clampf(hp_arc, 0.0, 1.0))
-			draw_arc(c, r * 0.985, -PI * 0.5,
-				-PI * 0.5 + TAU * clampf(hp_arc, 0.0, 1.0), 48, col,
-				3.0, true)
-		var fs := int(r * 0.92)
-		draw_string(UiKit.title_font(800),
-			Vector2(0, c.y + fs * 0.36), glyph,
-			HORIZONTAL_ALIGNMENT_CENTER, size.x, fs, UiKit.GOLD_BRIGHT)
-		# Level seal badge, bottom-right.
-		var bc := c + Vector2(r * 0.72, r * 0.72)
-		var br := r * 0.34
-		draw_circle(bc, br, UiKit.WAX.darkened(0.2))
-		draw_circle(bc + Vector2(-1, -1), br * 0.9, UiKit.WAX)
-		draw_arc(bc, br * 0.72, 0, TAU, 28, UiKit.WAX_LIGHT, 1.4, true)
-		var bfs := int(br * 1.05)
-		draw_string(UiKit.body_font(true),
-			Vector2(bc.x - br, bc.y + bfs * 0.36), str(level),
-			HORIZONTAL_ALIGNMENT_CENTER, br * 2.0, bfs,
-			Color(1.0, 0.92, 0.75))
+			var col := Color(0.88, 0.22, 0.16).lerp(
+				Color(0.98, 0.72, 0.30), clampf(hp_arc, 0.0, 1.0))
+			draw_arc(c, r * 0.845, -PI * 0.5,
+				-PI * 0.5 + TAU * clampf(hp_arc, 0.0, 1.0), 56, col,
+				maxf(2.0, side * 0.028), true)
+		if glyph != "":
+			var fs := int(side * 0.40)
+			var font := UiKit.title_font(800)
+			var pos := Vector2(0, c.y + fs * 0.36)
+			draw_string(font, pos + Vector2(0, 2), glyph,
+				HORIZONTAL_ALIGNMENT_CENTER, size.x, fs,
+				Color(0, 0, 0, 0.75))
+			draw_string(font, pos, glyph, HORIZONTAL_ALIGNMENT_CENTER,
+				size.x, fs, UiKit.GOLD_BRIGHT)
+		if show_level:
+			# Level gem badge, bottom centre of the ring.
+			var bc := c + Vector2(0, r * 0.86)
+			var br := side * 0.155
+			var dia := PackedVector2Array([
+				bc + Vector2(0, -br), bc + Vector2(br * 0.82, 0),
+				bc + Vector2(0, br), bc + Vector2(-br * 0.82, 0)])
+			draw_colored_polygon(dia, UiKit.BRONZE_DARK)
+			var inner := PackedVector2Array()
+			for p in dia:
+				inner.append(bc + (p - bc) * 0.80)
+			draw_colored_polygon(inner, Color(0.62, 0.12, 0.14))
+			var inner2 := PackedVector2Array()
+			for p in dia:
+				inner2.append(bc + (p - bc) * 0.58)
+			draw_colored_polygon(inner2, Color(0.85, 0.24, 0.20))
+			draw_circle(bc + Vector2(-br * 0.22, -br * 0.30),
+				br * 0.16, Color(1, 1, 1, 0.85))
+			var bfs := int(br * 1.02)
+			draw_string(UiKit.body_font(true),
+				Vector2(bc.x - br, bc.y + bfs * 0.37), str(level),
+				HORIZONTAL_ALIGNMENT_CENTER, br * 2.0, bfs,
+				Color(1.0, 0.94, 0.80))
 
 
 static func make_medallion(glyph := "⚔", level := 1,
@@ -1117,69 +1535,114 @@ static func make_medallion(glyph := "⚔", level := 1,
 
 class PlayerFrame:
 	extends PanelContainer
-	## Top-left player frame: medallion + name/level plaque + HP/MP/
-	## stamina bars + XP rune strip, on tooled leather.
+	## Batch14 player frame: NO rectangular box. Large spiked portrait
+	## medallion left, angled dark name plate right with gold serif
+	## name, thick red HP + blue MP bars (numbers right-aligned
+	## inside), thin stamina bar, XP rune strip. Design space
+	## 372x153; ~268x110 at ui_scale 0.72. Manual layout so it fits
+	## whatever rect the coordinator assigns.
 	var medallion: Medallion
 	var name_label: Label
 	var hp_bar: StatBar
 	var mp_bar: StatBar
 	var stamina_bar: StatBar
 	var xp_bar: StatBar
+	var _ui_scale := 1.0
+	var _holder: Control
 
 	func _init(player_name := "Hero", level := 1, glyph := "⚔",
 			ui_scale := 1.0) -> void:
-		var ps := UiKit.panel_style_kind("leather", 0.96)
-		ps.content_margin_left = 16.0 * ui_scale + 4.0
-		ps.content_margin_right = 16.0 * ui_scale + 4.0
-		ps.content_margin_top = 12.0 * ui_scale + 3.0
-		ps.content_margin_bottom = 12.0 * ui_scale + 3.0
-		add_theme_stylebox_override("panel", ps)
+		_ui_scale = ui_scale
+		add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 		mouse_filter = MOUSE_FILTER_IGNORE
-		var h := HBoxContainer.new()
-		h.add_theme_constant_override("separation",
-			int(round(10.0 * ui_scale)))
-		add_child(h)
-		medallion = UiKit.make_medallion(glyph, level, 76.0 * ui_scale)
-		medallion.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		h.add_child(medallion)
-		var v := VBoxContainer.new()
-		v.add_theme_constant_override("separation", 4)
-		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		h.add_child(v)
-		name_label = UiKit.label(player_name,
-			maxi(13, int(round(19.0 * ui_scale))), UiKit.GOLD_BRIGHT,
-			{"title": true, "weight": 800, "spacing": 1.0,
+		custom_minimum_size = Vector2(372, 153) * ui_scale
+		# PanelContainer would stretch manual children; one holder
+		# child takes the stretch, its children lay out manually.
+		_holder = Control.new()
+		_holder.mouse_filter = MOUSE_FILTER_IGNORE
+		add_child(_holder)
+		medallion = UiKit.make_medallion(glyph, level, 132.0 * ui_scale)
+		_holder.add_child(medallion)
+		name_label = UiKit.label(player_name, 21, UiKit.GOLD_BRIGHT,
+			{"title": true, "weight": 800, "spacing": 0.5,
 			"shadow": true, "outline": 4})
 		name_label.clip_text = true
-		v.add_child(name_label)
-		hp_bar = UiKit.make_stat_bar("hp", 1.0, 240.0 * ui_scale,
-			maxf(12.0, 19.0 * ui_scale))
-		mp_bar = UiKit.make_stat_bar("mp", 1.0, 240.0 * ui_scale,
-			maxf(10.0, 14.0 * ui_scale))
-		stamina_bar = UiKit.make_stat_bar("stamina", 1.0,
-			240.0 * ui_scale, maxf(9.0, 12.0 * ui_scale))
-		xp_bar = UiKit.make_xp_strip(0.0, 240.0 * ui_scale)
+		_holder.add_child(name_label)
+		hp_bar = UiKit.make_stat_bar("hp", 1.0, 200.0, 26.0)
+		mp_bar = UiKit.make_stat_bar("mp", 1.0, 200.0, 20.0)
+		stamina_bar = UiKit.make_stat_bar("stamina", 1.0, 200.0, 11.0)
+		xp_bar = UiKit.make_xp_strip(0.0, 200.0)
+		hp_bar.align_right = true
+		mp_bar.align_right = true
 		for b in [hp_bar, mp_bar, stamina_bar, xp_bar]:
-			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			v.add_child(b)
-		resized.connect(queue_redraw)
+			b.custom_minimum_size = Vector2.ZERO
+			_holder.add_child(b)
+		resized.connect(_layout)
+		_layout()
+
+	func _layout() -> void:
+		var w := size.x if size.x > 10.0 else custom_minimum_size.x
+		var h := size.y if size.y > 10.0 else custom_minimum_size.y
+		var kx := w / 372.0
+		var ky := h / 153.0
+		var med := 132.0 * ky
+		medallion.position = Vector2(2.0 * kx, (h - med) * 0.5)
+		medallion.size = Vector2(med, med)
+		var tx := 140.0 * kx
+		var tw := w - tx - 16.0 * kx
+		name_label.position = Vector2(tx, 23.0 * ky)
+		name_label.size = Vector2(tw, 30.0 * ky)
+		var nfs := maxi(12, int(round(21.0 * ky)))
+		var font := UiKit.title_font(800, 0.5)
+		while nfs > 11 and font.get_string_size(name_label.text,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, nfs).x > tw:
+			nfs -= 1
+		name_label.add_theme_font_size_override("font_size", nfs)
+		var y := 54.0 * ky
+		hp_bar.position = Vector2(tx, y)
+		hp_bar.size = Vector2(tw, 26.0 * ky)
+		y += 30.0 * ky
+		mp_bar.position = Vector2(tx, y)
+		mp_bar.size = Vector2(tw, 20.0 * ky)
+		y += 24.0 * ky
+		stamina_bar.position = Vector2(tx, y)
+		stamina_bar.size = Vector2(tw, 11.0 * ky)
+		y += 15.0 * ky
+		xp_bar.position = Vector2(tx, y)
+		xp_bar.size = Vector2(tw, 10.0 * ky)
+		queue_redraw()
 
 	func _draw() -> void:
-		UiKit.draw_corner_brackets(self, Rect2(Vector2.ZERO, size),
-			UiKit.BRONZE_LIGHT, 30.0, 2.5, 6.0)
+		var w := size.x
+		var h := size.y
+		if w < 10.0 or h < 10.0:
+			return
+		var kx := w / 372.0
+		var ky := h / 153.0
+		# Angled dark plate tucked behind the medallion.
+		var plate := Rect2(88.0 * kx, 14.0 * ky,
+			w - 92.0 * kx, h - 28.0 * ky)
+		draw_texture_rect(UiKit._plate_texture(),
+			Rect2(plate.position + Vector2(0, 3), plate.size), false,
+			Color(0, 0, 0, 0.45))
+		draw_texture_rect(UiKit._plate_texture(), plate, false)
 
 	func set_identity(player_name: String, level: int) -> void:
 		name_label.text = player_name
 		medallion.set_level(level)
+		_layout()
 
 	## values: {hp,mp,stamina,xp fractions, hp_text,mp_text,
 	## stamina_text, ghost_hp}
 	func set_values(values: Dictionary) -> void:
 		hp_bar.set_frac(float(values.get("hp", 1.0)),
 			float(values.get("ghost_hp", -1.0)))
-		mp_bar.set_frac(float(values.get("mp", 1.0)))
-		stamina_bar.set_frac(float(values.get("stamina", 1.0)))
-		xp_bar.set_frac(float(values.get("xp", 0.0)))
+		var mp_f := float(values.get("mp", 1.0))
+		mp_bar.set_frac(mp_f, mp_f)
+		var st_f := float(values.get("stamina", 1.0))
+		stamina_bar.set_frac(st_f, st_f)
+		var xp_f := float(values.get("xp", 0.0))
+		xp_bar.set_frac(xp_f, xp_f)
 		hp_bar.set_text(str(values.get("hp_text", "")))
 		mp_bar.set_text(str(values.get("mp_text", "")))
 		stamina_bar.set_text(str(values.get("stamina_text", "")))
@@ -1190,60 +1653,81 @@ static func make_player_frame(player_name := "Hero", level := 1,
 		glyph := "⚔", ui_scale := 1.0) -> PlayerFrame:
 	return PlayerFrame.new(player_name, level, glyph, ui_scale)
 
-
 # ---- Hotbar ---------------------------------------------------------------------
 
 class HotbarSlot:
 	extends Button
-	## Carved stone/bronze slot (Driftmoon hotbar, Dark Souls item
-	## slots): icon, key plaque top-left, count wax-seal bottom-right,
-	## cooldown sweep + seconds. A real Button (clickable).
+	## Bevelled stone/bronze slot: painted-look glyph icon with glow,
+	## key plaque top-left, count wax-seal bottom-right, radial
+	## cooldown sweep + seconds, selected = gold glow + raised icon.
+	## A real Button (clickable). Works at px 44-60.
 	var key_text := "1"
 	var count := -1
 	var cooldown_frac := 0.0
 	var cooldown_secs := 0.0
 	var selected := false
+	var _px := 60.0
 	var _icon: Label
+	var _glow: Label
 	var _cd_label: Label
 
 	func _init(p_key := "1", p_icon := "✹", p_count := -1,
 			px := 60.0) -> void:
 		key_text = p_key
 		count = p_count
+		_px = px
 		custom_minimum_size = Vector2(px, px)
 		for state in ["normal", "hover", "pressed", "focus",
 				"disabled"]:
 			var tint := Color.WHITE
 			if state == "hover":
-				tint = Color(1.25, 1.12, 0.85)
+				tint = Color(1.28, 1.14, 0.86)
 			elif state == "pressed":
 				tint = Color(0.8, 0.72, 0.6)
 			elif state == "disabled":
 				tint = Color(0.55, 0.55, 0.55)
 			add_theme_stylebox_override(state, UiKit.slot_style(tint))
-		_icon = UiKit.label(p_icon, int(px * 0.44), UiKit.TEXT,
+		var fs := int(px * 0.46)
+		_glow = UiKit.label(p_icon, fs, Color(1.0, 0.72, 0.25, 0.40),
+			{"align": HORIZONTAL_ALIGNMENT_CENTER})
+		_glow.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_glow.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		add_child(_glow)
+		_icon = UiKit.label(p_icon, fs, Color(1.0, 0.96, 0.88),
 			{"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true,
 			"outline": 5})
 		_icon.set_anchors_preset(Control.PRESET_FULL_RECT)
 		_icon.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		add_child(_icon)
-		_cd_label = UiKit.label("", 17, Color.WHITE,
-			{"bold": true, "outline": 5,
+		_cd_label = UiKit.label("", maxi(12, int(px * 0.30)),
+			Color.WHITE, {"bold": true, "outline": 5,
 			"align": HORIZONTAL_ALIGNMENT_CENTER})
 		_cd_label.set_anchors_preset(Control.PRESET_FULL_RECT)
 		_cd_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		add_child(_cd_label)
-		resized.connect(queue_redraw)
+		resized.connect(_on_resized)
+
+	func _on_resized() -> void:
+		pivot_offset = size * 0.5
+		queue_redraw()
 
 	func set_icon(p_icon: String) -> void:
 		_icon.text = p_icon
+		_glow.text = p_icon
 
 	func set_count(n: int) -> void:
-		count = n
-		queue_redraw()
+		if n != count:
+			count = n
+			queue_redraw()
 
 	func set_selected(v: bool) -> void:
+		if v == selected:
+			return
 		selected = v
+		scale = Vector2(1.07, 1.07) if selected else Vector2.ONE
+		_icon.offset_top = -3.0 if selected else 0.0
+		_glow.offset_top = -3.0 if selected else 0.0
+		_glow.modulate.a = 1.6 if selected else 1.0
 		queue_redraw()
 
 	func set_cooldown(frac: float, secs := 0.0) -> void:
@@ -1259,29 +1743,54 @@ class HotbarSlot:
 	func _draw() -> void:
 		var w := size.x
 		var h := size.y
+		if w < 8.0 or h < 8.0:
+			return
 		if selected:
+			for i in 3:
+				var g := float(i) * 2.0
+				draw_rect(Rect2(1.0 + g, 1.0 + g,
+					w - 2.0 - g * 2.0, h - 2.0 - g * 2.0),
+					Color(UiKit.GOLD_BRIGHT, 0.30 - 0.09 * float(i)),
+					false, 3.0)
 			draw_rect(Rect2(2, 2, w - 4, h - 4),
-				Color(UiKit.GOLD_BRIGHT, 0.95), false, 2.6)
+				Color(UiKit.GOLD_BRIGHT, 0.98), false, 2.4)
 		if cooldown_frac > 0.0:
-			# Sweep: dark veil from top + radial edge + seconds.
-			draw_rect(Rect2(5, 5, w - 10, (h - 10) * cooldown_frac),
-				Color(0.02, 0.02, 0.05, 0.72))
+			# Radial sweep veil from twelve o'clock.
+			var c := Vector2(w, h) * 0.5
+			var rad := minf(w, h) * 0.46
+			var pts := PackedVector2Array([c])
+			var steps := maxi(4, int(40.0 * cooldown_frac))
+			for i in steps + 1:
+				var a := -PI * 0.5 + TAU * cooldown_frac \
+					* float(i) / float(steps)
+				pts.append(c + Vector2(cos(a), sin(a)) * rad)
+			draw_colored_polygon(pts, Color(0.02, 0.02, 0.06, 0.74))
+			var ea := -PI * 0.5 + TAU * cooldown_frac
+			draw_line(c, c + Vector2(cos(ea), sin(ea)) * rad,
+				Color(1.0, 0.90, 0.60, 0.9), 1.8, true)
 		# Key plaque, top-left.
-		var kp := Rect2(3, 3, 19, 17)
-		draw_rect(kp, Color(0.16, 0.11, 0.07, 0.95))
+		var kp := Rect2(2.5, 2.5, _px * 0.34, _px * 0.30)
+		draw_rect(Rect2(kp.position + Vector2(0, 1.5), kp.size),
+			Color(0, 0, 0, 0.5))
+		draw_rect(kp, Color(0.15, 0.105, 0.065, 0.97))
 		draw_rect(kp, UiKit.BRONZE, false, 1.4)
-		draw_string(UiKit.body_font(true), Vector2(3, 16), key_text,
-			HORIZONTAL_ALIGNMENT_CENTER, 19, 12, UiKit.GOLD_BRIGHT)
-		# Count seal, bottom-right.
+		draw_string(UiKit.body_font(true),
+			Vector2(kp.position.x, kp.position.y + kp.size.y * 0.80),
+			key_text, HORIZONTAL_ALIGNMENT_CENTER, kp.size.x,
+			maxi(10, int(_px * 0.22)), UiKit.GOLD_BRIGHT)
+		# Count wax seal, bottom-right.
 		if count >= 0:
-			var c := Vector2(w - 12, h - 12)
-			draw_circle(c, 10.5, UiKit.WAX.darkened(0.2))
-			draw_circle(c + Vector2(-0.7, -0.7), 9.5, UiKit.WAX)
-			draw_arc(c, 7.2, 0, TAU, 24, UiKit.WAX_LIGHT, 1.2, true)
+			var c := Vector2(w - _px * 0.20, h - _px * 0.20)
+			var sr := _px * 0.185
+			draw_circle(c + Vector2(0, 1.5), sr, Color(0, 0, 0, 0.5))
+			draw_circle(c, sr, UiKit.WAX.darkened(0.2))
+			draw_circle(c + Vector2(-0.7, -0.7), sr * 0.9, UiKit.WAX)
+			draw_arc(c, sr * 0.68, 0, TAU, 24, UiKit.WAX_LIGHT, 1.2,
+				true)
 			draw_string(UiKit.body_font(true),
-				Vector2(c.x - 10, c.y + 4.5), str(count),
-				HORIZONTAL_ALIGNMENT_CENTER, 20, 12,
-				Color(1.0, 0.93, 0.78))
+				Vector2(c.x - sr, c.y + sr * 0.42), str(count),
+				HORIZONTAL_ALIGNMENT_CENTER, sr * 2.0,
+				maxi(10, int(_px * 0.24)), Color(1.0, 0.93, 0.78))
 
 
 static func make_hotbar_slot(key := "1", p_icon := "✹", count := -1,
@@ -1289,20 +1798,33 @@ static func make_hotbar_slot(key := "1", p_icon := "✹", count := -1,
 	return HotbarSlot.new(key, p_icon, count, px)
 
 
-## Wooden tray holding slots. specs: [[key, icon, count], ...]
+class HotbarTray:
+	extends PanelContainer
+	## Carved stone/bronze tray; ornate end caps are baked into the
+	## cached tray texture's 9-slice margins.
+	func _init(px := 60.0) -> void:
+		var s := StyleBoxTexture.new()
+		s.texture = UiKit._tray_texture()
+		s.texture_margin_left = 72.0
+		s.texture_margin_right = 72.0
+		s.texture_margin_top = 14.0
+		s.texture_margin_bottom = 14.0
+		var pad := clampf(px / 60.0, 0.7, 1.0)
+		s.content_margin_left = 30.0 * pad
+		s.content_margin_right = 30.0 * pad
+		s.content_margin_top = 7.0 * pad
+		s.content_margin_bottom = 7.0 * pad
+		add_theme_stylebox_override("panel", s)
+		mouse_filter = MOUSE_FILTER_IGNORE
+
+
+## Stone/bronze tray holding slots. specs: [[key, icon, count], ...]
 ## Slots: tray.get_meta("slots") -> Array[HotbarSlot]
 static func make_hotbar(specs: Array, px := 60.0) -> PanelContainer:
-	var tray := make_ancient_panel("wood", 0.96)
-	var ts := tray.get_theme_stylebox("panel") as StyleBox
-	var pad := clampf(px / 60.0, 0.6, 1.0)
-	ts.content_margin_left = 16.0 * pad
-	ts.content_margin_right = 16.0 * pad
-	ts.content_margin_top = 14.0 * pad
-	ts.content_margin_bottom = 14.0 * pad
-	tray.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tray := HotbarTray.new(px)
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation",
-		maxi(4, int(round(7.0 * pad))))
+		maxi(4, int(round(6.0 * clampf(px / 60.0, 0.7, 1.0)))))
 	tray.add_child(h)
 	var slots: Array = []
 	for spec in specs:
@@ -1313,16 +1835,14 @@ static func make_hotbar(specs: Array, px := 60.0) -> PanelContainer:
 	tray.set_meta("slots", slots)
 	return tray
 
-
 # ---- Minimap compass frame -------------------------------------------------------
 
 class MinimapFrame:
 	extends Control
-	## Bronze compass ring overlay for the circular minimap (Witcher
-	## batch11 + batch6 round minimap + batch13 compass rose): double
-	## ring, tick marks, cardinal plaques, heading needle, clock
-	## medallion overlapping the bottom of the ring. Mouse-ignore;
-	## place exactly over map_canvas (same position/size).
+	## Dark-bronze spiked compass ring overlay for the circular
+	## minimap (batch14 language): spike accents, double ring, tick
+	## marks, cardinal plaques, heading needle, clock medallion
+	## overlapping the bottom. Mouse-ignore; place over map_canvas.
 	var clock_frac := 0.35  # 0=midnight .. 0.5=noon
 	var clock_text := "07:42"
 	var heading := 0.0
@@ -1346,13 +1866,28 @@ class MinimapFrame:
 	func _draw() -> void:
 		var c := size * 0.5
 		var r := minf(size.x, size.y) * 0.485
-		draw_arc(c, r, 0, TAU, 72, UiKit.BRONZE_DARK, 7.0, true)
-		draw_arc(c, r - 3.5, 0, TAU, 72, UiKit.BRONZE, 3.0, true)
-		draw_arc(c, r - 7.5, 0, TAU, 72, UiKit.BRONZE_LIGHT, 1.6, true)
+		# Spiked accents behind the ring (medallion language).
+		for i in 8:
+			var a := TAU * float(i) / 8.0 + PI / 8.0
+			var dir := Vector2(cos(a), sin(a))
+			var side := Vector2(-dir.y, dir.x)
+			draw_colored_polygon(PackedVector2Array([
+				c + dir * (r + 7.0),
+				c + dir * (r - 6.0) + side * 7.0,
+				c + dir * (r - 6.0) - side * 7.0]),
+				UiKit.BRONZE_DARK)
+			draw_colored_polygon(PackedVector2Array([
+				c + dir * (r + 4.0),
+				c + dir * (r - 5.0) + side * 4.5,
+				c + dir * (r - 5.0) - side * 4.5]),
+				UiKit.BRONZE)
+		draw_arc(c, r, 0, TAU, 72, UiKit.BRONZE_DARK, 4.5, true)
+		draw_arc(c, r - 2.5, 0, TAU, 72, UiKit.BRONZE, 1.8, true)
 		for i in 36:
 			var a := TAU * float(i) / 36.0
 			var big := i % 9 == 0
-			var p1 := c + Vector2(cos(a), sin(a)) * (r - (13.0 if big else 10.0))
+			var p1 := c + Vector2(cos(a), sin(a)) \
+				* (r - (13.0 if big else 10.0))
 			var p2 := c + Vector2(cos(a), sin(a)) * (r - 6.0)
 			draw_line(p1, p2, UiKit.BRONZE_LIGHT if big
 				else Color(UiKit.BRONZE, 0.7), 2.2 if big else 1.2, true)
@@ -1363,7 +1898,7 @@ class MinimapFrame:
 			var a := float(card[1])
 			var p := c + Vector2(cos(a), sin(a)) * (r - 1.0)
 			draw_circle(p, 11.0, UiKit.BRONZE_DARK)
-			draw_circle(p, 9.5, Color(0.20, 0.14, 0.09))
+			draw_circle(p, 9.5, Color(0.17, 0.12, 0.08))
 			draw_arc(p, 9.5, 0, TAU, 28, UiKit.BRONZE_LIGHT, 1.6, true)
 			var col := Color(0.95, 0.35, 0.28) if card[0] == "N" \
 				else UiKit.GOLD_BRIGHT
@@ -1374,17 +1909,18 @@ class MinimapFrame:
 		var na := -PI * 0.5 + heading
 		var tip := c + Vector2(cos(na), sin(na)) * (r - 16.0)
 		var base := c + Vector2(cos(na), sin(na)) * (r - 30.0)
-		var side := Vector2(-sin(na), cos(na)) * 5.0
+		var side2 := Vector2(-sin(na), cos(na)) * 5.0
 		draw_colored_polygon(PackedVector2Array(
-			[tip, base + side, base - side]),
+			[tip, base + side2, base - side2]),
 			Color(0.95, 0.80, 0.40, 0.95))
-		# Clock medallion overlapping bottom ring (Witcher time).
+		# Clock medallion overlapping bottom ring.
 		var mc := Vector2(c.x, c.y + r - 2.0)
 		var mr := 21.0
 		draw_circle(mc + Vector2(0, 2), mr, Color(0, 0, 0, 0.45))
 		draw_circle(mc, mr, UiKit.BRONZE_DARK)
-		draw_circle(mc, mr * 0.9, Color(0.16, 0.12, 0.08))
-		draw_arc(mc, mr * 0.9, 0, TAU, 36, UiKit.BRONZE_LIGHT, 1.8, true)
+		draw_circle(mc, mr * 0.9, Color(0.14, 0.105, 0.07))
+		draw_arc(mc, mr * 0.9, 0, TAU, 36, UiKit.BRONZE_LIGHT, 1.8,
+			true)
 		var day := clock_frac > 0.25 and clock_frac < 0.75
 		var glyph := "☀" if day else "☾"
 		var gcol := Color(1.0, 0.82, 0.35) if day \
@@ -1401,36 +1937,84 @@ static func make_minimap_frame(diameter := 200.0) -> MinimapFrame:
 	return MinimapFrame.new(diameter)
 
 
-# ---- Quest scroll / party / chat / currency ---------------------------------------
+# ---- Quest tracker / party / chat / currency ---------------------------------------
 
-## Pinned parchment quest tracker (Driftmoon quest text + Witcher
-## tracker under minimap + batch13 parchment). Ink on parchment.
-## quests: [{title, objective, distance_m, turn_in, progress, main}]
+class QuestTracker:
+	extends PanelContainer
+	## Mini parchment book page (batch14 echo): dark wood cover edge,
+	## parchment field, gold filigree corners, iron strap on the
+	## right, faint runes. Rows VBox is a DIRECT child (name "Rows").
+	func _init() -> void:
+		add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		mouse_filter = MOUSE_FILTER_IGNORE
+		resized.connect(queue_redraw)
+
+	func _draw() -> void:
+		if size.x < 20.0 or size.y < 20.0:
+			return
+		var s := clampf(size.x / 264.0, 0.65, 1.3)
+		# Wood cover + shadow.
+		draw_rect(Rect2(2, 4, size.x - 4, size.y - 4),
+			Color(0, 0, 0, 0.45))
+		draw_texture_rect_region(UiKit._panel_texture("wood"),
+			Rect2(0, 0, size.x, size.y), Rect2(6, 6, 180, 180))
+		# Parchment page, wider wood strip on the right.
+		var page := Rect2(7.0 * s, 7.0 * s,
+			size.x - 30.0 * s, size.y - 14.0 * s)
+		draw_rect(Rect2(page.position + Vector2(0, 2), page.size),
+			Color(0, 0, 0, 0.4))
+		draw_texture_rect_region(UiKit._panel_texture("parchment"),
+			page, Rect2(30, 30, 132, 132))
+		draw_rect(page, Color(0.45, 0.32, 0.16, 0.8), false, 1.6)
+		# Iron strap + rivets on the right wood strip.
+		var sx := size.x - 15.0 * s
+		for fy in [0.22, 0.78]:
+			var strap := Rect2(sx - 9.0 * s,
+				size.y * fy - 6.0 * s, 18.0 * s, 12.0 * s)
+			draw_rect(strap, Color(0.16, 0.15, 0.16))
+			draw_rect(strap, Color(0.38, 0.36, 0.38), false, 1.4)
+			draw_circle(strap.get_center(), 3.4 * s,
+				Color(0.55, 0.52, 0.50))
+			draw_circle(strap.get_center() + Vector2(-1, -1),
+				1.4 * s, Color(0.85, 0.82, 0.78))
+		# Gold filigree at the page corners + faint runes.
+		UiKit.draw_filigree_corner(self, page.position,
+			Vector2(1, 1), 0.34 * s)
+		UiKit.draw_filigree_corner(self,
+			Vector2(page.end.x, page.position.y), Vector2(-1, 1),
+			0.34 * s)
+		UiKit.draw_filigree_corner(self,
+			Vector2(page.position.x, page.end.y), Vector2(1, -1),
+			0.34 * s)
+		UiKit.draw_filigree_corner(self, page.end,
+			Vector2(-1, -1), 0.34 * s)
+		UiKit.draw_rune(self, Vector2(page.end.x - 12.0 * s,
+			page.position.y + 34.0 * s), 7.0 * s, 0, 0.40)
+		UiKit.draw_rune(self, Vector2(page.position.x + 12.0 * s,
+			page.end.y - 34.0 * s), 7.0 * s, 2, 0.35)
+
+
+## Mini book-page quest tracker. quests: [{title, objective,
+## distance_m, turn_in, progress, main}]
 static func make_quest_tracker(quests: Array, width := 264.0,
 		max_shown := 3) -> PanelContainer:
-	var panel := make_ancient_panel("scroll", 0.97)
-	var qs := panel.get_theme_stylebox("panel") as StyleBox
-	qs.content_margin_left = 34.0
-	qs.content_margin_right = 34.0
-	qs.content_margin_top = 32.0
-	qs.content_margin_bottom = 26.0
+	var panel := QuestTracker.new()
 	panel.custom_minimum_size.x = width
 	panel.set_meta("tracker_width", width)
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# Holder with zero min-height: wrapping row labels report a huge
-	# min-height before the container first sorts them, which would
-	# clamp the panel to ~700px tall. Rows clip inside the holder.
-	var holder := Control.new()
-	holder.clip_contents = true
-	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.add_child(holder)
+	panel.set_meta("max_shown", max_shown)
+	var s := clampf(width / 264.0, 0.65, 1.3)
+	var margins := StyleBoxEmpty.new()
+	margins.content_margin_left = 18.0 * s
+	margins.content_margin_right = 38.0 * s
+	margins.content_margin_top = 16.0 * s
+	margins.content_margin_bottom = 14.0 * s
+	panel.add_theme_stylebox_override("panel", margins)
 	var v := VBoxContainer.new()
 	v.name = "Rows"
-	v.set_anchors_preset(Control.PRESET_FULL_RECT)
-	v.add_theme_constant_override("separation", 5)
-	holder.add_child(v)
-	(panel as AncientPanel).seal_glyph = "Q"
-	panel.set_meta("max_shown", max_shown)
+	v.add_theme_constant_override("separation", 4)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.clip_contents = true
+	panel.add_child(v)
 	update_quest_tracker(panel, quests)
 	return panel
 
@@ -1444,21 +2028,33 @@ static func update_quest_tracker(panel: PanelContainer,
 		v.remove_child(child)
 		child.free()
 	var max_shown := int(panel.get_meta("max_shown", 3))
-	var compact: bool = float(panel.get_meta("tracker_width", 264.0)) < 220.0
-	v.add_child(label("QUESTS", 12 if compact else 14, INK, {"title": true,
-		"weight": 800, "spacing": 3.0}))
+	var tw := float(panel.get_meta("tracker_width", 264.0))
+	var compact: bool = tw < 220.0
+	var text_w := tw - 56.0 * clampf(tw / 264.0, 0.65, 1.3)
+	var head := label("QUESTS", 12 if compact else 14, INK,
+		{"title": true, "weight": 800, "spacing": 3.0,
+		"align": HORIZONTAL_ALIGNMENT_CENTER})
+	v.add_child(head)
 	v.add_child(gold_rule())
 	if quests.is_empty():
-		v.add_child(label("No active quests — explore.", 14, INK_SOFT,
-			{"serif": true, "italic": true, "wrap": true}))
+		var none := label("No active quests — explore.", 14, INK_SOFT,
+			{"serif": true, "italic": true, "wrap": true,
+			"align": HORIZONTAL_ALIGNMENT_CENTER})
+		none.custom_minimum_size.x = text_w
+		v.add_child(none)
+		panel.custom_minimum_size.y = 128.0
 		return
+	var est := 58.0
 	for i in mini(quests.size(), max_shown):
 		var q: Dictionary = quests[i]
-		var head := ("◆ " if q.get("main", false) else "◇ ") \
+		var head_t := ("◆ " if q.get("main", false) else "◇ ") \
 			+ str(q.get("title", "Quest"))
-		v.add_child(label(head, 13 if compact else 15,
+		var hl := label(head_t, 13 if compact else 15,
 			WAX if q.get("main", false) else INK,
-			{"title": true, "weight": 700, "wrap": true}))
+			{"title": true, "weight": 700, "wrap": true,
+			"align": HORIZONTAL_ALIGNMENT_CENTER})
+		hl.custom_minimum_size.x = text_w
+		v.add_child(hl)
 		var obj := str(q.get("objective", ""))
 		if q.has("progress") and str(q.progress) != "":
 			obj += "  (%s)" % q.progress
@@ -1467,135 +2063,328 @@ static func update_quest_tracker(panel: PanelContainer,
 			obj += "  ·  %dm" % int(round(dist))
 		if q.get("turn_in", false):
 			obj += "  ·  ◆ TURN IN"
-		v.add_child(label(obj, 12 if compact else 14, INK_SOFT,
-			{"serif": true, "wrap": true}))
+		var ol := label(obj, 12 if compact else 14, INK_SOFT,
+			{"serif": true, "italic": true, "wrap": true,
+			"align": HORIZONTAL_ALIGNMENT_CENTER})
+		ol.custom_minimum_size.x = text_w
+		v.add_child(ol)
+		est += 52.0
 	if quests.size() > max_shown:
-		v.add_child(label("+%d more — [J] quest log" \
+		v.add_child(label("+%d more — [J] quest log"
 			% (quests.size() - max_shown), 12, INK_SOFT,
-			{"serif": true, "italic": true}))
+			{"serif": true, "italic": true,
+			"align": HORIZONTAL_ALIGNMENT_CENTER}))
+		est += 20.0
+	panel.custom_minimum_size.y = est
 
 
-## Party frames (batch10 portraits + segmented bars, batch11 weapon/
-## shield slots): medallion + name + HP/MP bars per member.
-## members: [{name, level, hp_frac, mp_frac, distance_m, out_of_range,
-##            glyph}]
+class PartyRow:
+	extends Control
+	## One party member: small spiked medallion + angled dark plate,
+	## name + level, red HP / blue MP bars (batch14, ~190 wide).
+	var medallion: Medallion
+	var name_label: Label
+	var hp_bar: StatBar
+	var mp_bar: StatBar
+
+	func _init(member: Dictionary, width: float) -> void:
+		var row_h := clampf(width * 0.30, 50.0, 60.0)
+		custom_minimum_size = Vector2(width, row_h)
+		mouse_filter = MOUSE_FILTER_IGNORE
+		var glyph := str(member.get("glyph", ""))
+		if glyph == "":
+			var nm := str(member.get("name", "?"))
+			glyph = nm.substr(0, 1).to_upper() if nm.length() > 0 \
+				else "◆"
+		medallion = UiKit.make_medallion(glyph,
+			int(member.get("level", 1)), row_h)
+		medallion.set_hp_arc(float(member.get("hp_frac", 1.0)))
+		add_child(medallion)
+		var head := str(member.get("name", "?"))
+		head += "  ·  Lv%d" % int(member.get("level", 1))
+		if float(member.get("distance_m", -1.0)) >= 0.0:
+			head += "  ·  %dm" % int(member.distance_m)
+		name_label = UiKit.label(head, 14, UiKit.GOLD_BRIGHT,
+			{"title": true, "weight": 800, "shadow": true,
+			"outline": 4})
+		name_label.clip_text = true
+		add_child(name_label)
+		hp_bar = UiKit.make_stat_bar("hp",
+			float(member.get("hp_frac", 1.0)), 100.0, 13.0)
+		hp_bar.segments = 8
+		hp_bar.custom_minimum_size = Vector2.ZERO
+		add_child(hp_bar)
+		mp_bar = UiKit.make_stat_bar("mp",
+			float(member.get("mp_frac", 1.0)), 100.0, 10.0)
+		mp_bar.segments = 8
+		mp_bar.custom_minimum_size = Vector2.ZERO
+		add_child(mp_bar)
+		if member.get("out_of_range", false):
+			modulate.a = 0.45
+		resized.connect(_layout)
+		_layout()
+
+	func _layout() -> void:
+		var w := size.x if size.x > 10.0 else custom_minimum_size.x
+		var h := size.y if size.y > 10.0 else custom_minimum_size.y
+		var med := h * 1.02
+		medallion.position = Vector2(0, (h - med) * 0.5)
+		medallion.size = Vector2(med, med)
+		var tx := med * 0.98
+		var tw := w - tx - 8.0
+		name_label.position = Vector2(tx, h * 0.04)
+		name_label.size = Vector2(tw, h * 0.34)
+		var nfs := maxi(11, int(round(h * 0.26)))
+		var font := UiKit.title_font(800)
+		while nfs > 10 and font.get_string_size(name_label.text,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, nfs).x > tw:
+			nfs -= 1
+		name_label.add_theme_font_size_override("font_size", nfs)
+		hp_bar.position = Vector2(tx, h * 0.40)
+		hp_bar.size = Vector2(tw, h * 0.24)
+		mp_bar.position = Vector2(tx, h * 0.68)
+		mp_bar.size = Vector2(tw, h * 0.19)
+		queue_redraw()
+
+	func _draw() -> void:
+		if size.x < 10.0 or size.y < 10.0:
+			return
+		var plate := Rect2(size.y * 0.42, size.y * 0.05,
+			size.x - size.y * 0.46, size.y * 0.90)
+		draw_texture_rect(UiKit._plate_texture(),
+			Rect2(plate.position + Vector2(0, 2), plate.size), false,
+			Color(0, 0, 0, 0.45))
+		draw_texture_rect(UiKit._plate_texture(), plate, false)
+
+
+## Party frames (batch14): medallion + plate per member, no box.
+## members: [{name, level, hp_frac, mp_frac, distance_m,
+##            out_of_range, glyph}]
 static func make_party_frames(members: Array,
 		width := 252.0) -> PanelContainer:
-	var panel := make_ancient_panel("leather", 0.92)
-	var pscale := clampf(width / 252.0, 0.68, 1.0)
-	var pbs := panel.get_theme_stylebox("panel") as StyleBox
-	pbs.content_margin_left = 18.0 * pscale + 2.0
-	pbs.content_margin_right = 18.0 * pscale + 2.0
-	pbs.content_margin_top = 20.0 * pscale + 6.0
-	pbs.content_margin_bottom = 12.0 * pscale + 4.0
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	panel.custom_minimum_size.x = width
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation",
-		maxi(4, int(round(7.0 * pscale))))
+	v.add_theme_constant_override("separation", 6)
 	panel.add_child(v)
-	v.add_child(label("PARTY", maxi(11, int(round(13.0 * pscale))),
-		GOLD, {"title": true,
-		"weight": 800, "spacing": 3.0}))
 	for m in members:
-		var dim: bool = m.get("out_of_range", false)
-		var a: float = 0.45 if dim else 1.0
-		var h := HBoxContainer.new()
-		h.add_theme_constant_override("separation", 8)
-		h.modulate.a = a
-		v.add_child(h)
-		var med := make_medallion(str(m.get("glyph", "◆")),
-			int(m.get("level", 1)), 44.0 * pscale)
-		med.set_hp_arc(float(m.get("hp_frac", 1.0)))
-		h.add_child(med)
-		var mv := VBoxContainer.new()
-		mv.add_theme_constant_override("separation", 3)
-		mv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		h.add_child(mv)
-		var head := str(m.get("name", "?"))
-		if float(m.get("distance_m", -1.0)) >= 0.0:
-			head += "  ·  %dm" % int(m.distance_m)
-		mv.add_child(label(head, maxi(12, int(round(14.0 * pscale))),
-			TEXT, {"bold": true,
-			"shadow": true, "outline": 3}))
-		var hp := make_stat_bar("hp", float(m.get("hp_frac", 1.0)),
-			width - 92.0 * pscale, maxf(9.0, 11.0 * pscale))
-		hp.segments = 8
-		hp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		mv.add_child(hp)
-		var mp := make_stat_bar("mp", float(m.get("mp_frac", 1.0)),
-			width - 92.0 * pscale, maxf(7.0, 8.0 * pscale))
-		mp.segments = 8
-		mp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		mv.add_child(mp)
+		v.add_child(PartyRow.new(m, width))
 	return panel
 
 
-## Chat panel: tooled leather, channel tabs as banner plaques, lines
-## area (meta "lines" VBox), styled input (meta "input" LineEdit).
+class ChatPanel:
+	extends PanelContainer
+	## Dark wood/parchment chat panel (batch14 fix for the plain
+	## translucent box): baked wood+bronze texture, channel tab
+	## ribbon plaques, readable RichText area, carved input plaque.
+	## Background alpha fades when idle (set_chat_active) while the
+	## text stays readable.
+	var bg_alpha := 1.0
+	var holder: Control
+	var tabs_box: HBoxContainer
+	var rich: RichTextLabel
+	var input: LineEdit
+
+	func _init(width := 424.0, height := 150.0) -> void:
+		add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		custom_minimum_size = Vector2(width, height)
+		holder = Control.new()
+		holder.mouse_filter = MOUSE_FILTER_IGNORE
+		add_child(holder)
+		resized.connect(_layout)
+
+	func _ready() -> void:
+		# Second pass once theme overrides settle: the size setter
+		# clamps to the stale combined minimum on the first pass,
+		# inflating tabs/input past their allocated heights.
+		call_deferred("_layout")
+
+	func _layout() -> void:
+		var w := size.x if size.x > 10.0 else custom_minimum_size.x
+		var h := size.y if size.y > 10.0 else custom_minimum_size.y
+		# Font line-height is the real min-height floor: shrink tab /
+		# input / rich fonts at small heights so 340x118 fits with
+		# zero overlap (tabs 24 + rich ~46 + input 26 + pads = 118).
+		var small := h < 130.0
+		var tab_h := 24.0 if small else 26.0
+		var in_h := 26.0 if small else 30.0
+		if tabs_box:
+			# Overrides first: size setter clamps to the combined
+			# minimum at call time (stale font => inflated height).
+			for tb in tabs_box.get_children():
+				(tb as Control).custom_minimum_size.y = tab_h
+				(tb as Button).add_theme_font_size_override(
+					"font_size", 11 if small else 13)
+			tabs_box.position = Vector2(14, 7)
+			tabs_box.size = Vector2(w - 28, tab_h)
+		if rich:
+			rich.add_theme_font_size_override("normal_font_size",
+				12 if small else 14)
+			rich.add_theme_font_size_override("bold_font_size",
+				12 if small else 14)
+			rich.position = Vector2(16, 10 + tab_h)
+			rich.size = Vector2(w - 32,
+				maxf(18.0, h - tab_h - in_h - 22.0))
+		if input:
+			input.add_theme_font_size_override("font_size",
+				12 if small else 14)
+			input.custom_minimum_size.y = in_h
+			input.position = Vector2(14, h - in_h - 9)
+			input.size = Vector2(w - 28, in_h)
+		queue_redraw()
+
+	func _draw() -> void:
+		if size.x < 10.0 or size.y < 10.0:
+			return
+		var tex := UiKit._chat_texture()
+		var m := 22.0
+		# 9-slice blit of the baked chat material.
+		var srcs := [0.0, m, tex.get_width() - m, float(tex.get_width())]
+		var dsts := [0.0, m, size.x - m, size.x]
+		var srcy := [0.0, m, tex.get_height() - m,
+			float(tex.get_height())]
+		var dsty := [0.0, m, size.y - m, size.y]
+		var tint := Color(1, 1, 1, bg_alpha)
+		for yi in 3:
+			for xi in 3:
+				draw_texture_rect_region(tex,
+					Rect2(dsts[xi], dsty[yi],
+						dsts[xi + 1] - dsts[xi],
+						dsty[yi + 1] - dsty[yi]),
+					Rect2(srcs[xi], srcy[yi],
+						srcs[xi + 1] - srcs[xi],
+						srcy[yi + 1] - srcy[yi]), tint)
+
+
+## Chat panel. Metas: "label" RichTextLabel (visible text area),
+## "lines" VBoxContainer (compat line store), "input" LineEdit,
+## "tabs" Array[Button], "active" bool.
 static func make_chat_panel(width := 424.0,
 		height := 150.0) -> PanelContainer:
-	var panel := make_ancient_panel("leather", 0.88)
-	panel.custom_minimum_size = Vector2(width, height)
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 5)
-	panel.add_child(v)
+	var panel := ChatPanel.new(width, height)
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 5)
-	v.add_child(tabs)
+	panel.holder.add_child(tabs)
+	panel.tabs_box = tabs
 	var tab_btns: Array = []
-	for i in ["All", "Party", "Guild", "Whisper"].size():
-		var tname: String = ["All", "Party", "Guild", "Whisper"][i]
-		var tb := button(tname, Vector2(82, 28), i == 0, 13)
+	var group := ButtonGroup.new()
+	var tab_names := ["All", "Party", "Guild", "System"]
+	for i in tab_names.size():
+		var tb := button(tab_names[i], Vector2(72, 22), i == 0, 13)
+		for state in ["normal", "hover", "pressed", "disabled",
+				"focus"]:
+			var tsb := tb.get_theme_stylebox(state)
+			tsb.content_margin_top = 1.0
+			tsb.content_margin_bottom = 1.0
+			tsb.content_margin_left = 8.0
+			tsb.content_margin_right = 8.0
 		tb.toggle_mode = true
+		tb.button_group = group
 		tb.button_pressed = i == 0
+		tb.focus_mode = Control.FOCUS_NONE
 		tabs.add_child(tb)
 		tab_btns.append(tb)
+	var rich := RichTextLabel.new()
+	rich.name = "Label"
+	rich.bbcode_enabled = true
+	rich.scroll_active = false
+	rich.scroll_following = true
+	rich.selection_enabled = false
+	rich.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rich.add_theme_font_override("normal_font", body_font())
+	rich.add_theme_font_override("bold_font", body_font(true))
+	rich.add_theme_font_size_override("normal_font_size", 14)
+	rich.add_theme_font_size_override("bold_font_size", 14)
+	rich.add_theme_color_override("default_color", TEXT)
+	rich.add_theme_color_override("font_shadow_color",
+		Color(0, 0, 0, 0.8))
+	rich.add_theme_constant_override("shadow_offset_x", 1)
+	rich.add_theme_constant_override("shadow_offset_y", 1)
+	rich.add_theme_constant_override("line_separation", 2)
+	panel.holder.add_child(rich)
+	panel.rich = rich
+	# Compat line store (hidden; the RichTextLabel is what shows).
 	var lines := VBoxContainer.new()
 	lines.name = "Lines"
-	lines.add_theme_constant_override("separation", 1)
-	lines.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	lines.alignment = BoxContainer.ALIGNMENT_END
-	v.add_child(lines)
+	lines.visible = false
+	panel.holder.add_child(lines)
 	var input := LineEdit.new()
 	input.name = "Input"
 	input.placeholder_text = "Press Enter to chat…"
-	input.add_theme_font_override("font", body_font())
-	input.add_theme_font_size_override("font_size", 14)
-	input.add_theme_color_override("font_color", TEXT)
-	input.add_theme_color_override("font_placeholder_color",
-		Color(0.75, 0.68, 0.55, 0.8))
-	var istyle := StyleBoxFlat.new()
-	istyle.bg_color = Color(0.10, 0.075, 0.05, 0.95)
-	istyle.border_color = BRONZE
-	istyle.set_border_width_all(2)
-	istyle.set_corner_radius_all(3)
-	istyle.content_margin_left = 10.0
-	istyle.content_margin_right = 10.0
-	istyle.content_margin_top = 5.0
-	istyle.content_margin_bottom = 5.0
-	input.add_theme_stylebox_override("normal", istyle)
-	input.add_theme_stylebox_override("focus", istyle)
-	v.add_child(input)
+	style_line_edit(input, 14)
+	var carved := plaque_style("normal", false)
+	carved.content_margin_left = 14.0
+	carved.content_margin_right = 12.0
+	carved.content_margin_top = 2.0
+	carved.content_margin_bottom = 2.0
+	input.add_theme_stylebox_override("normal", carved)
+	var carved_f := plaque_style("focus", false)
+	carved_f.content_margin_left = 14.0
+	carved_f.content_margin_right = 12.0
+	carved_f.content_margin_top = 2.0
+	carved_f.content_margin_bottom = 2.0
+	input.add_theme_stylebox_override("focus", carved_f)
+	panel.holder.add_child(input)
+	panel.input = input
+	panel.set_meta("label", rich)
 	panel.set_meta("lines", lines)
 	panel.set_meta("input", input)
 	panel.set_meta("tabs", tab_btns)
+	panel.set_meta("active", true)
+	panel.set_meta("_chat_entries", [])
+	panel._layout()
 	return panel
 
 
 static func add_chat_line(panel: PanelContainer, text: String,
 		color := TEXT, max_lines := 5) -> void:
 	var lines := panel.get_meta("lines", null) as VBoxContainer
-	if lines == null:
+	var rich := panel.get_meta("label", null) as RichTextLabel
+	if lines == null and rich == null:
 		return
-	var l := label(text, 14, color, {"shadow": true, "outline": 3})
-	l.clip_text = true
-	lines.add_child(l)
-	while lines.get_child_count() > max_lines:
-		var old := lines.get_child(0)
-		lines.remove_child(old)
-		old.free()
+	if lines:
+		var l := label(text, 14, color, {"shadow": true, "outline": 3})
+		l.clip_text = true
+		lines.add_child(l)
+		while lines.get_child_count() > max_lines:
+			var old := lines.get_child(0)
+			lines.remove_child(old)
+			old.free()
+	if rich:
+		var entries: Array = panel.get_meta("_chat_entries", [])
+		entries.append([text, color])
+		while entries.size() > max_lines:
+			entries.pop_front()
+		panel.set_meta("_chat_entries", entries)
+		var bb := ""
+		for e in entries:
+			var esc := str(e[0]).replace("[", "[lb]")
+			bb += "[color=#%s]%s[/color]\n" \
+				% [(e[1] as Color).to_html(false), esc]
+		rich.text = bb.strip_edges()
 
+
+## Idle fade: background drops to ~0.45 alpha and the input hides,
+## while chat text stays readable. Active restores full opacity.
+static func set_chat_active(panel: PanelContainer,
+		active: bool) -> void:
+	panel.set_meta("active", active)
+	if panel is ChatPanel:
+		(panel as ChatPanel).bg_alpha = 1.0 if active else 0.45
+		panel.queue_redraw()
+	else:
+		panel.modulate.a = 1.0 if active else 0.45
+	var input := panel.get_meta("input", null) as LineEdit
+	if input:
+		input.visible = active
+	var rich := panel.get_meta("label", null) as RichTextLabel
+	if rich:
+		rich.modulate.a = 1.0 if active else 0.92
+	var tabs: Array = panel.get_meta("tabs", [])
+	for tb in tabs:
+		(tb as Button).modulate.a = 1.0 if active else 0.55
 
 class CurrencyPill:
 	extends PanelContainer
@@ -1799,37 +2588,64 @@ class GemPip:
 				Color(1, 1, 1, 0.85))
 
 
-## Dark Souls boss bar (batch11): name ribbon, wide carved frame,
-## skull medallions, segmented crimson bar, gem phase pips.
+class BossPanel:
+	extends PanelContainer
+	## Angled dark plate behind the boss name/bar (batch14 language).
+	func _init() -> void:
+		var margins := StyleBoxEmpty.new()
+		margins.content_margin_left = 26.0
+		margins.content_margin_right = 26.0
+		margins.content_margin_top = 12.0
+		margins.content_margin_bottom = 10.0
+		add_theme_stylebox_override("panel", margins)
+		mouse_filter = MOUSE_FILTER_IGNORE
+		resized.connect(queue_redraw)
+
+	func _draw() -> void:
+		if size.x < 10.0 or size.y < 10.0:
+			return
+		draw_texture_rect(UiKit._plate_texture(),
+			Rect2(0, 3, size.x, size.y), false, Color(0, 0, 0, 0.45))
+		draw_texture_rect(UiKit._plate_texture(),
+			Rect2(0, 0, size.x, size.y), false)
+
+
+## Boss bar (batch14): skull medallions, gold serif name, thick
+## segmented crimson bar, gem phase pips on the angled dark plate.
 static func make_boss_bar(boss_name: String, phases := 1,
 		width := 560.0) -> PanelContainer:
-	var panel := make_ancient_panel("leather", 0.94)
-	var bs := panel.get_theme_stylebox("panel") as StyleBox
-	bs.content_margin_left = 20.0
-	bs.content_margin_right = 20.0
-	bs.content_margin_top = 13.0
-	bs.content_margin_bottom = 13.0
-	panel.custom_minimum_size.x = width
+	var panel := BossPanel.new()
+	panel.custom_minimum_size = Vector2(width, 88.0)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 3)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(v)
 	var head := HBoxContainer.new()
 	head.alignment = BoxContainer.ALIGNMENT_CENTER
-	head.add_theme_constant_override("separation", 12)
+	head.add_theme_constant_override("separation", 10)
 	v.add_child(head)
-	head.add_child(label("☠", 20, Color(0.92, 0.85, 0.72),
-		{"shadow": true, "outline": 4}))
-	var name_l := title_label(boss_name, 15 if width < 500.0 else 21, Color(1.0, 0.84, 0.64), 2.0)
+	var skull_l := make_medallion("☠", 1, 30.0)
+	skull_l.show_level = false
+	head.add_child(skull_l)
+	var name_l := title_label(boss_name,
+		14 if width < 500.0 else 21, Color(1.0, 0.84, 0.64),
+		1.0 if width < 500.0 else 2.0)
 	name_l.clip_text = true
-	name_l.custom_minimum_size.x = 0.0
+	# clip_text zeroes a Label's min width in an HBox; reserve room.
+	name_l.custom_minimum_size.x = maxf(120.0, width - 150.0)
+	name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_l.name = "BossName"
+	name_l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(name_l)
-	head.add_child(label("☠", 20, Color(0.92, 0.85, 0.72),
-		{"shadow": true, "outline": 4}))
-	var bar := make_stat_bar("boss", 1.0, width - 44.0, 16.0 if width < 500.0 else 20.0)
+	var skull_r := make_medallion("☠", 1, 30.0)
+	skull_r.show_level = false
+	head.add_child(skull_r)
+	var bar := make_stat_bar("boss", 1.0, width - 52.0,
+		17.0 if width < 500.0 else 20.0)
 	bar.name = "Bar"
 	bar.segments = 12
+	bar.custom_minimum_size.x = 0.0
 	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.add_child(bar)
 	var pips := HBoxContainer.new()
@@ -1837,7 +2653,7 @@ static func make_boss_bar(boss_name: String, phases := 1,
 	pips.alignment = BoxContainer.ALIGNMENT_CENTER
 	pips.add_theme_constant_override("separation", 7)
 	for i in maxi(1, phases):
-		pips.add_child(GemPip.new(16.0))
+		pips.add_child(GemPip.new(15.0))
 	v.add_child(pips)
 	panel.set_meta("phases", maxi(1, phases))
 	return panel
@@ -1847,14 +2663,13 @@ static func set_boss_bar(panel: PanelContainer, frac: float,
 		phase := 1, enraged := false) -> void:
 	var bar := panel.find_child("Bar", true, false) as StatBar
 	if bar:
-		bar.set_frac(frac)
+		bar.set_frac(frac, frac)
 		bar.set_fill_color(Color(1.0, 0.42, 0.12) if enraged
 			else BAR_COLORS.boss)
 	var pips := panel.find_child("Pips", true, false)
 	if pips:
 		for i in pips.get_child_count():
 			(pips.get_child(i) as GemPip).set_lit(i < phase)
-
 
 ## threat: -1 grey (trivial) · 0 white · 1 yellow · 2 orange · 3 red skull
 static func make_nameplate(player_name: String, level: int, title := "",
@@ -2137,7 +2952,7 @@ static func default_bindings() -> Array:
 		["Shift (tap)", "Toggle sprint"], ["Space", "Jump"],
 		["LMB", "Attack / hold-RMB FPP aim: pull down + release = launch"],
 		["RMB (hold)", "First-person catapult aim"],
-		["1 / 2 / 3 / F", "Fireball · Frost Nova · Lightning · Dash Slash"],
+		["1 / 2 / 3 / F", "Ember Blade · Glacial Arc · Storm Edge · Dash Slash"],
 		["Ctrl / C", "Block"], ["E", "Interact / talk / pet"],
 		["4 / 5", "Drink HP / MP potion"], ["M", "World map (drag pan, "
 		+ "wheel zoom, click = waypoint, right-click clears)"],
@@ -2296,86 +3111,194 @@ static func set_level_up_state(screen: Screen, points: int,
 ## or [{text,done}], rewards:String, main, tracked, complete}]
 ## Selecting a quest updates the detail pane internally.
 ## ids: back, track_<id>, untrack_<id> (button label flips on rebuild).
+class BookPage:
+	extends Control
+	## Open quest book (batch14): baked wood-cover + parchment page
+	## texture, gold filigree corners with glowing gems, iron straps
+	## with rivets on the right cover strip, faint glowing runes.
+	## Children (title / scroll / close) are laid out by the maker
+	## inside page_rect().
+	func _init() -> void:
+		custom_minimum_size = Vector2(600, 672)
+		mouse_filter = MOUSE_FILTER_IGNORE
+		resized.connect(queue_redraw)
+
+	func page_rect() -> Rect2:
+		var kx := maxf(size.x, 600.0) / 600.0
+		var ky := maxf(size.y, 672.0) / 672.0
+		return Rect2(58.0 * kx, 52.0 * ky,
+			396.0 * kx, 556.0 * ky)
+
+	func _draw() -> void:
+		if size.x < 20.0 or size.y < 20.0:
+			return
+		var kx := size.x / 600.0
+		var ky := size.y / 672.0
+		draw_rect(Rect2(6, 10, size.x - 6, size.y - 6),
+			Color(0, 0, 0, 0.55))
+		draw_texture_rect(UiKit._book_texture(),
+			Rect2(0, 0, size.x, size.y), false)
+		# Iron straps wrapping the right cover strip.
+		for fy in [0.16, 0.84]:
+			var strap := Rect2(468.0 * kx, size.y * fy - 17.0 * ky,
+				132.0 * kx, 34.0 * ky)
+			draw_rect(Rect2(strap.position + Vector2(0, 3), strap.size),
+				Color(0, 0, 0, 0.5))
+			draw_rect(strap, Color(0.15, 0.145, 0.155))
+			draw_rect(Rect2(strap.position,
+				Vector2(strap.size.x, strap.size.y * 0.4)),
+				Color(0.24, 0.23, 0.25))
+			draw_rect(strap, Color(0.42, 0.40, 0.42), false, 1.6)
+			for fx in [0.16, 0.84]:
+				var rp := Vector2(strap.position.x
+					+ strap.size.x * fx, strap.get_center().y)
+				draw_circle(rp, 7.0 * kx, Color(0.10, 0.10, 0.11))
+				draw_circle(rp, 5.4 * kx, Color(0.48, 0.46, 0.45))
+				draw_circle(rp + Vector2(-1.6, -1.6) * kx, 2.0 * kx,
+					Color(0.88, 0.85, 0.80))
+		# Gold filigree corners of the parchment page.
+		var page := Rect2(36.0 * kx, 32.0 * ky,
+			440.0 * kx, 608.0 * ky)
+		UiKit.draw_filigree_corner(self, page.position,
+			Vector2(1, 1), kx)
+		UiKit.draw_filigree_corner(self,
+			Vector2(page.end.x, page.position.y), Vector2(-1, 1), kx)
+		UiKit.draw_filigree_corner(self,
+			Vector2(page.position.x, page.end.y), Vector2(1, -1), kx)
+		UiKit.draw_filigree_corner(self, page.end,
+			Vector2(-1, -1), kx)
+		# Faint glowing runes scattered on the page margins.
+		var runes := [[92, 150, 0], [438, 190, 1], [84, 330, 2],
+			[444, 400, 3], [96, 520, 1], [430, 560, 0],
+			[250, 84, 2], [260, 604, 3]]
+		for i in runes.size():
+			var rp2: Array = runes[i]
+			UiKit.draw_rune(self,
+				Vector2(float(rp2[0]) * kx, float(rp2[1]) * ky),
+				11.0 * kx, int(rp2[2]), 0.42)
+
+
+## Quest log as an open book page (batch14): calligraphic serif
+## title, centred serif-italic quest entries, scrolls when many.
+## Callbacks: "back", "track_<id>", "untrack_<id>".
 static func make_quest_log_screen(quests: Array,
 		callbacks := {}) -> Screen:
-	var s := _screen(callbacks, 0.78)
-	var v := _center_panel(s, Vector2(860, 0), true)
-	v.add_child(title_label("Quest Log", 34, INK, 4.0))
-	v.add_child(gold_rule())
-	var split := HBoxContainer.new()
-	split.add_theme_constant_override("separation", 18)
-	split.custom_minimum_size = Vector2(816, 430)
-	v.add_child(split)
-	var list_scroll := ScrollContainer.new()
-	list_scroll.custom_minimum_size = Vector2(290, 430)
-	list_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	split.add_child(list_scroll)
+	var s := _screen(callbacks, 0.80)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	s.add_child(center)
+	var book := BookPage.new()
+	book.custom_minimum_size = Vector2(600, 672)
+	center.add_child(book)
+	var page := book.page_rect()
+	# Calligraphic title (serif italic, not upper-cased).
+	var title := label("Quest Log", 44, Color(0.42, 0.28, 0.10),
+		{"serif": true, "italic": true,
+		"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true})
+	title.position = Vector2(page.position.x, 44.0)
+	title.size = Vector2(page.size.x, 56.0)
+	book.add_child(title)
+	var rule := gold_rule()
+	rule.position = Vector2(page.position.x + 60.0, 108.0)
+	rule.size = Vector2(page.size.x - 120.0, 16.0)
+	book.add_child(rule)
+	var scroll := ScrollContainer.new()
+	scroll.position = Vector2(page.position.x, 130.0)
+	scroll.size = Vector2(page.size.x, 428.0)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var sb_bg := StyleBoxFlat.new()
+	sb_bg.bg_color = Color(0.45, 0.33, 0.17, 0.35)
+	sb_bg.set_corner_radius_all(4)
+	var sb_grab := StyleBoxFlat.new()
+	sb_grab.bg_color = BRONZE
+	sb_grab.border_color = BRONZE_DARK
+	sb_grab.set_border_width_all(1)
+	sb_grab.set_corner_radius_all(4)
+	var vsb := scroll.get_v_scroll_bar()
+	vsb.add_theme_stylebox_override("scroll", sb_bg)
+	vsb.add_theme_stylebox_override("grabber", sb_grab)
+	vsb.add_theme_stylebox_override("grabber_highlight", sb_grab)
+	vsb.add_theme_stylebox_override("grabber_pressed", sb_grab)
+	book.add_child(scroll)
 	var list := VBoxContainer.new()
+	list.custom_minimum_size.x = page.size.x - 14.0
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	list.add_theme_constant_override("separation", 6)
-	list_scroll.add_child(list)
-	var detail := VBoxContainer.new()
-	detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	detail.add_theme_constant_override("separation", 8)
-	split.add_child(detail)
-
-	var show_detail := func(q: Dictionary) -> void:
-		for child in detail.get_children():
-			child.queue_free()
-		detail.add_child(label(str(q.get("title", "Quest")), 24, INK,
-			{"title": true, "weight": 700, "wrap": true}))
-		var tag := "Main quest" if q.get("main", false) else "Side quest"
-		if q.get("complete", false):
+	list.add_theme_constant_override("separation", 10)
+	scroll.add_child(list)
+	if quests.is_empty():
+		var none := label("No quests yet.\n"
+			+ "Speak with the folk of Emberfall to begin.", 19,
+			INK_SOFT, {"serif": true, "italic": true, "wrap": true,
+			"align": HORIZONTAL_ALIGNMENT_CENTER})
+		none.custom_minimum_size.x = page.size.x - 40.0
+		list.add_child(none)
+	for q in quests:
+		var quest: Dictionary = q
+		var is_main: bool = quest.get("main", false) \
+			or str(quest.get("kind", "")) == "main"
+		var complete: bool = quest.get("complete", false) \
+			or str(quest.get("state", "")) in ["complete", "done"]
+		var prefix := "✓ " if complete else ("◆ " if is_main else "◇ ")
+		var qt := label(prefix + str(quest.get("title", "Quest")), 23,
+			WAX if is_main else INK,
+			{"serif": true, "italic": true, "wrap": true,
+			"align": HORIZONTAL_ALIGNMENT_CENTER})
+		qt.custom_minimum_size.x = page.size.x - 40.0
+		list.add_child(qt)
+		var tag := "Main quest" if is_main else "Side quest"
+		if complete:
 			tag += " · Complete ✓"
-		detail.add_child(label(tag, 13, Color(0.45, 0.34, 0.18),
-			{"bold": true}))
-		if q.has("story"):
-			detail.add_child(label(str(q.story), 16,
+		if str(quest.get("giver", "")) != "":
+			tag += " · " + str(quest.giver)
+		list.add_child(label(tag, 13, Color(0.48, 0.36, 0.18),
+			{"bold": true, "align": HORIZONTAL_ALIGNMENT_CENTER}))
+		if str(quest.get("story", "")) != "":
+			var story := label(str(quest.story), 17,
 				Color(0.30, 0.21, 0.11),
-				{"serif": true, "wrap": true}))
-		detail.add_child(gold_rule())
-		for obj in q.get("objectives", []):
+				{"serif": true, "italic": true, "wrap": true,
+				"align": HORIZONTAL_ALIGNMENT_CENTER})
+			story.custom_minimum_size.x = page.size.x - 56.0
+			list.add_child(story)
+		for obj in quest.get("objectives", []):
+			var otext := ""
+			var done := false
 			if obj is Dictionary:
-				var done: bool = obj.get("done", false)
-				detail.add_child(label(("✓ " if done else "◇ ")
-					+ str(obj.get("text", "")), 15,
-					Color(0.35, 0.45, 0.25) if done
-					else Color(0.30, 0.21, 0.11), {"wrap": true}))
+				done = bool(obj.get("done", false))
+				otext = str(obj.get("text", ""))
 			else:
-				detail.add_child(label("◇ " + str(obj), 15,
-					Color(0.30, 0.21, 0.11), {"wrap": true}))
-		if q.has("rewards") and str(q.rewards) != "":
-			detail.add_child(label("Rewards: " + str(q.rewards), 15,
-				Color(0.50, 0.36, 0.12), {"bold": true, "wrap": true}))
-		var tracked: bool = q.get("tracked", false)
+				otext = str(obj)
+			var ol := label(("✓ " if done else "◇ ") + otext, 16,
+				Color(0.35, 0.45, 0.25) if done
+				else Color(0.30, 0.21, 0.11),
+				{"serif": true, "wrap": true,
+				"align": HORIZONTAL_ALIGNMENT_CENTER})
+			ol.custom_minimum_size.x = page.size.x - 56.0
+			list.add_child(ol)
+		var rewards := str(quest.get("rewards_text",
+			quest.get("rewards", "")))
+		if rewards != "":
+			list.add_child(label("Rewards: " + rewards, 15,
+				Color(0.50, 0.36, 0.12),
+				{"bold": true, "wrap": true,
+				"align": HORIZONTAL_ALIGNMENT_CENTER}))
+		var tracked: bool = quest.get("tracked", false)
 		var track_b := button("Untrack" if tracked else "Track Quest",
-			Vector2(200, 42), not tracked, 16)
-		track_b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-		var qid := str(q.get("id", ""))
+			Vector2(190, 38), not tracked, 15)
+		track_b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		var qid := str(quest.get("id", ""))
 		track_b.pressed.connect(func() -> void:
 			_fire(s, callbacks,
 				("untrack_" if tracked else "track_") + qid))
-		detail.add_child(track_b)
-
-	if quests.is_empty():
-		list.add_child(label("No quests yet.", 16, INK, {"serif": true}))
-		show_detail.call({"title": "The road awaits",
-			"story": "Speak with the folk of Emberfall to begin."})
-	else:
-		for q in quests:
-			var prefix := "◆ " if q.get("main", false) else "◇ "
-			if q.get("complete", false):
-				prefix = "✓ "
-			var b := button(prefix + str(q.get("title", "Quest")),
-				Vector2(270, 42), bool(q.get("tracked", false)), 15)
-			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-			var quest: Dictionary = q
-			b.pressed.connect(func() -> void: show_detail.call(quest))
-			list.add_child(b)
-		show_detail.call(quests[0])
-	_screen_button(s, callbacks, v, "Close  [J]", "back", true)
+		list.add_child(track_b)
+		list.add_child(gold_rule())
+	var close_b := button("Close  [J]", Vector2(220, 44), true, 17)
+	close_b.position = Vector2(
+		page.position.x + (page.size.x - 220.0) * 0.5, 574.0)
+	close_b.size = Vector2(220, 44)
+	close_b.pressed.connect(func() -> void:
+		_fire(s, callbacks, "back"))
+	book.add_child(close_b)
 	return s
-
 
 ## Loading (item 84) — progress is whatever the coordinator reports via
 ## set_loading_progress(); nothing is faked here.

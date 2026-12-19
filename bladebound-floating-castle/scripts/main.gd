@@ -4,7 +4,7 @@ extends Node3D
 ## defeat the Floor Boss to open the gate to Floor 2.
 ## Controls: WASD move · Shift sprint (tap toggles, hold sprints; stamina)
 ##           Space jump · Left-click sword combo · E interact (doors/portal)
-##           1 Fireball · 2 Frost Nova · 3 Lightning · F Dash Slash (mana, crosshair-aimed)
+##           Sword skills: 1 Ember Blade · 2 Glacial Arc · 3 Storm Edge · F Dash Slash
 ##           Mouse look (can look up at sky) · hold Right-mouse aim · wheel zoom · R restart
 ## World: town hub on Floor 1, chunk-streamed open world beyond it (effectively
 ##        infinite), enterable houses, boss -> portal -> next floor (repeatable).
@@ -23,6 +23,21 @@ const BBCraftingScreen = preload("res://scripts/crafting_screen.gd")
 const BBSkillTreeRef = preload("res://scripts/skill_tree.gd")
 const SC = preload("res://scripts/scale_config.gd")
 const Terrain = preload("res://scripts/terrain.gd")
+const SurfaceFxRef = preload("res://scripts/surface_fx.gd")
+const ExternalAssetsRef = preload("res://scripts/external_assets.gd")
+const BBWorldCalendarRef = preload("res://scripts/world_calendar.gd")
+const BBFloorThemesRef = preload("res://scripts/floor_themes.gd")
+const BBDiveIntroRef = preload("res://scripts/dive_intro.gd")
+# Round-4 integration state (surface/calendar/clock/dive/floor edge).
+var surface_fx
+var calendar
+var clock_hud
+var _clock_timer := 0.0
+var dive_intro
+var dive_appearance: Dictionary = {}
+var dive_language := "en"
+var _dive_intro_done := false
+var _fall_death_done := false
 var cave_lights: Array = []
 var _lod_queue: Array = []
 const WORLD_RADIUS := 85.0  # town island radius; open world streams beyond it
@@ -54,7 +69,7 @@ var _smoothed_speed := 0.0
 var _ninja := false
 var _cape_angle := 0.3
 var aiming := false
-# FPP catapult aim (hold RMB): first-person, pull LMB to charge, release.
+# Sword-skill aim (hold RMB): first-person, pull LMB to charge, release.
 var fpp_blend := 0.0
 var fpp_cancelled := false
 var fpp_forced := false  # test-driver hook (simulates held RMB)
@@ -101,8 +116,22 @@ var crosshair_parts: Array = []
 var lock_marker: MeshInstance3D
 var level_banner: Label
 var _banner_timer := 0.0
-var _objective_pos := Vector3(0, 0, -60)
-var _objective_text := "Defeat the Floor Boss"
+var _objective_pos := Vector3(15.5, 0, 19.5)
+var _objective_text := "Talk to the blacksmith at the anvil [E]"
+var _objective_title := "First Steps"
+# Lane K onboarding: blacksmith first, then 3 starter skeletons; the
+# main quest chain (boss at mq10) only starts after this. Single
+# source: _update_objective() feeds banner, tracker and compass.
+var _onboard_stage := 0  # 0 talk blacksmith, 1 kill 3, 2 done
+var _onboard_kills := 0
+const BLACKSMITH_POS := Vector3(15.5, 0, 19.5)
+const SAFE_CENTER := Vector3(0, 0, 16)
+const SAFE_RADIUS := 34.0
+const SKILL_NAMES := {"fire": "Ember Blade", "frost": "Glacial Arc",
+	"lightning": "Storm Edge", "dash": "Dash Slash"}
+var _blob_pool: MultiMeshInstance3D
+var _safe_ring_mini: Panel
+var _safe_ring_map: Panel
 var roster: Array = []
 var blocking := false
 var speed_mult := 1.0
@@ -269,6 +298,7 @@ func _ready() -> void:
 	_build_alchemy(Vector3(-7, 0, 8))
 	_build_anvil(Vector3(15.5, 0, 19.5))
 	_build_town_landmarks()
+	_build_contact_shadows()
 	_build_panels()
 	_build_landmarks()
 	for i in 4:
@@ -294,6 +324,7 @@ func _ready() -> void:
 	_spawn_enemy(true)  # Floor Boss near the gate
 	_build_creator()
 	_init_swarm_systems()
+	_show_dive_intro()
 	_show_message("Create your swordsman, then dive in.")
 
 
@@ -303,6 +334,16 @@ func _init_swarm_systems() -> void:
 	audio.set_music_context("town")
 	quests = BBQuestsRef.new()
 	weather = BBWeatherRef.new()
+	# Surface physics/feedback + world calendar/clock (round 4).
+	surface_fx = SurfaceFxRef.new()
+	add_child(surface_fx)
+	surface_fx.setup(player, audio)
+	calendar = BBWorldCalendarRef.new()
+	calendar.set_time_of_day(time_of_day)
+	weather.day = calendar.day_of_year()
+	clock_hud = BBWorldCalendarRef.build_clock_hud(hud_layer,
+		{"y_offset": 134.0, "width": 330.0, "height": 104.0})
+	clock_hud.set_calendar(calendar, weather.current, floor_num)
 	achievements = BBAchievementsRef.new()
 	rain_particles = weather.build_rain_particles()
 	add_child(rain_particles)
@@ -329,9 +370,9 @@ func _init_swarm_systems() -> void:
 		"close": func(): _refresh_panel_hud()})
 	skill_tree_screen.visible = false
 	ui_layer.add_child(skill_tree_screen)
-	# Accept the opening main quest so the tracker/log have live content.
-	if quests.has_method("accept"):
-		quests.accept("mq01_first_embers")
+	# Opening main quest is accepted only after onboarding (blacksmith
+	# -> 3 starter skeletons); boss stays late-chain (mq10).
+	_update_objective()
 	_chat_system("Quest log [J] · Pause [Esc] · Help [F1] · FPS [F3] · Dodge [Alt]")
 
 
@@ -503,7 +544,12 @@ func _build_world() -> void:
 
 	# Terrain heightfield replaces the floating-island disc/cone.
 
-	WV.grass_field(self, Vector3.ZERO, WORLD_RADIUS - 3.0, 7000, 7, [Rect2(-3.4, -80, 6.8, 130), {"pos": Vector3(0, 0, 16), "radius": 9.0}])
+	# Grass partial swap (round 4): 3,200 kit tufts + 3,400 SimpleGrass
+	# textured tufts = 6,600 combined (<= 7,000 budget).
+	var grass_avoid: Array = [Rect2(-3.4, -80, 6.8, 130),
+		{"pos": Vector3(0, 0, 16), "radius": 9.0}]
+	WV.grass_field(self, Vector3.ZERO, WORLD_RADIUS - 3.0, 3200, 7, grass_avoid)
+	call_deferred("_build_textured_grass")  # SimpleGrass singleton needs root ready
 
 	# Dirt path from spawn plaza to the boss gate.
 	WV.path_strip(self, Vector3(0, 0, 30), Vector3(0, 0, -76), 5.0)
@@ -565,9 +611,25 @@ func _build_world() -> void:
 	var avoid: Array = [Rect2(-7, -80, 14, 130), {"pos": Vector3(0, 0, 16), "radius": 13.0}]
 	for entry in town:
 		avoid.append({"pos": entry[1], "radius": 9.0})
+	# Forest mix (round 4): old kit forest at reduced density + Quaternius
+	# nature/undergrowth/mushrooms, so prims stay sane (not both full).
 	colliders.append_array(WV.scatter_forest(self, Vector3.ZERO,
-		WORLD_RADIUS - 4.0, 42, 0.85, avoid))
+		WORLD_RADIUS - 4.0, 42, 0.45, avoid))
+	var height_fn := func(x: float, z: float) -> float:
+		return Terrain.height(x, z)
+	colliders.append_array(ExternalAssetsRef.scatter_nature(self,
+		Vector3.ZERO, WORLD_RADIUS - 6.0, 4242, 0.38, avoid, height_fn))
+	ExternalAssetsRef.scatter_undergrowth(self, Vector3.ZERO,
+		WORLD_RADIUS - 6.0, 420, 5151, avoid, height_fn)
+	ExternalAssetsRef.scatter_mushrooms(self, Vector3(0, 0, -34), 46.0,
+		90, 6161, false, avoid, height_fn)
+	# Twisted-tree hero landmark by the plaza approach (collider added).
+	var twisted_pos := Vector3(-26, 0, 34)
+	twisted_pos.y = Terrain.height(twisted_pos.x, twisted_pos.z)
+	ExternalAssetsRef.twisted_tree(self, twisted_pos, 0.85, 0.7)
+	colliders.append({"pos": twisted_pos, "radius": 1.1})
 	WV.scatter_meadow_flowers(self, Vector3.ZERO, WORLD_RADIUS - 6.0, 500, 11, avoid)
+	_build_floor_edge_and_tower()
 	colliders.append_array(WV.scatter_rocks(self, Vector3.ZERO,
 		WORLD_RADIUS - 6.0, 26, 13))
 	clouds = WV.cloud_bank(self)
@@ -580,6 +642,57 @@ func _build_world() -> void:
 # ---- Enterable houses -------------------------------------------------------
 # Footprint 9 x 8 m, walls 3.6 m, roof peak ~6.2 m, door 1.25 x 2.3 m.
 # Character is ~1.95 m tall, so the door clears him with headroom to spare.
+
+## Round 4: guard-rail ring at the town-island edge (WORLD_RADIUS, gaps
+## at the road exits so the open world stays reachable; rails are 0.85 m
+## and jumpable, no colliders so mounts are never soft-locked) plus the
+## Labyrinth Tower beside the boss gate (offset east so it never swallows
+## the portal/castle at z=-66/-78). Tower colliders are registered.
+func _build_floor_edge_and_tower() -> void:
+	var gaps: Array = []
+	for a in [0.0, PI * 0.5, PI, PI * 1.5, 0.72, -2.25]:
+		gaps.append([a - 0.09, a + 0.09])
+	BBFloorThemesRef.build_guard_rails(self, Vector3(0, 0, 8),
+		WORLD_RADIUS, {"gaps": gaps,
+		"ground_height": func(pos: Vector3) -> float:
+			return Terrain.height(pos.x, pos.z)})
+	var tower_pos := Vector3(30, 0, -56)
+	tower_pos.y = Terrain.height(tower_pos.x, tower_pos.z)
+	var tower: Dictionary = BBFloorThemesRef.build_labyrinth_tower(
+		self, tower_pos, {"floor": 1, "scale": 0.8})
+	colliders.append_array(tower.get("colliders", []))
+	colliders.append({"pos": tower_pos, "radius": 7.5})
+	_build_plaque(tower_pos + Vector3(-6, 0, 12),
+		{"name": "Labyrinth Tower — Floor 1",
+		"lore": BBFloorThemesRef.labyrinth_tower(1).advance_rule})
+
+
+## Fall-death check (round 4): past the rail ring AND below the kill
+## plane -> existing death flow. Open-world terrain normally catches
+## the player long before this; it is the safety net for true falls.
+func _check_fall_death() -> void:
+	if dead or _fall_death_done or game_state != "playing" or not player:
+		return
+	var centre := Vector3(0, 0, 8) if floor_num == 1 else \
+		Vector3(FLOOR_OFFSET * float(floor_num - 1), 0, 0)
+	var state: Dictionary = BBFloorThemesRef.fall_state(
+		player.position, centre, WORLD_RADIUS)
+	if state.fallen:
+		_fall_death_done = true
+		player_hp = 1.0
+		hurt_cooldown = 0.0
+		blocking = false
+		_hurt_player(9999.0, Vector3.UP)
+		_show_message("You fell from the castle edge. Press R to respawn.")
+
+
+func _build_textured_grass() -> void:
+	var grass_avoid: Array = [Rect2(-3.4, -80, 6.8, 130),
+		{"pos": Vector3(0, 0, 16), "radius": 9.0}]
+	ExternalAssetsRef.textured_grass_field(self, Vector3.ZERO,
+		WORLD_RADIUS - 8.0, 3400, 71, grass_avoid,
+		func(x: float, z: float) -> float: return Terrain.height(x, z))
+
 
 func _house_world(house: Dictionary, local: Vector3) -> Vector3:
 	return house.pos + Basis(Vector3.UP, house.rot_y) * local
@@ -842,6 +955,13 @@ func _update_chunks(delta: float) -> void:
 				mi.position -= chunks[lc].node.position
 				chunks[lc].node.add_child(mi)
 				chunks[lc].terrain = mi
+				var old_detail = chunks[lc].get("detail")
+				if old_detail and is_instance_valid(old_detail):
+					old_detail.queue_free()
+				var detail2 := Terrain.build_ground_detail(lc, want2)
+				detail2.position -= chunks[lc].node.position
+				chunks[lc].node.add_child(detail2)
+				chunks[lc].detail = detail2
 				chunks[lc].lod = want2
 	var budget := 1
 	while budget > 0 and not _chunk_queue.is_empty():
@@ -882,6 +1002,10 @@ func _generate_chunk(coord: Vector2i) -> void:
 	root.add_child(terrain_mi)
 	chunk.terrain = terrain_mi
 	chunk.lod = lod
+	var detail := Terrain.build_ground_detail(coord, lod)
+	detail.position -= centre
+	root.add_child(detail)
+	chunk.detail = detail
 	var dist_town := centre.length()
 	var trunk_tf: Array = []
 	var canopy_tf: Array = []
@@ -1092,6 +1216,15 @@ func _build_floor_zone(n: int) -> Dictionary:
 	ret_sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	ret_sign.position = Vector3(10, 5.2, 38)
 	root.add_child(ret_sign)
+	# Round 4: edge rails + Labyrinth Tower for this floor zone too.
+	BBFloorThemesRef.build_guard_rails(root, Vector3.ZERO, 62.0,
+		{"gaps": [[PI * 0.5 - 0.12, PI * 0.5 + 0.12]],
+		"ground_y": 0.0})
+	var ftower_pos := Vector3(26, 0, -42)
+	var ftower: Dictionary = BBFloorThemesRef.build_labyrinth_tower(
+		self, centre + ftower_pos, {"floor": n, "scale": 0.7})
+	colliders.append_array(ftower.get("colliders", []))
+	colliders.append({"pos": centre + ftower_pos, "radius": 6.5})
 	var zone := {"center": centre, "portal_pos": gate_pos, "portal_node": portal,
 		"return_pos": centre + Vector3(10, 0, 38), "spawn_pos": centre + Vector3(0, 0, 34)}
 	floor_zones[n] = zone
@@ -1143,9 +1276,12 @@ func _enter_floor(n: int) -> void:
 		_spawn_enemy(true, boss_pos, 1.0 + float(n - 1) * 0.6, false)
 	_update_objective()
 	_update_hud()
-	_show_message("Floor %d — %s. %s" % [n, _floor_palette(n).name,
+	var theme: Dictionary = BBFloorThemesRef.theme_for_floor(n)
+	_show_message("Floor %d — %s. %s %s" % [n, theme.name, theme.epithet,
 		"Gate is open: press E at the portal to advance." if portal_open
-		else "Defeat the Floor Boss at the gate to open the way up."])
+		else _objective_text])
+	_chat_system("Floor %d theme: %s (%s) · %s" % [n, theme.name,
+		theme.status, theme.climate.notes])
 	_burst(player.position + Vector3(0, 1.6, 0), Color(0.5, 0.85, 1.0))
 
 
@@ -1156,16 +1292,67 @@ func _set_portal_visual(node: MeshInstance3D, open: bool) -> void:
 
 
 func _update_objective() -> void:
-	if quests and quests.has_method("tracker_text"):
-		var t: String = quests.tracker_text(player.position if player else Vector3.ZERO)
-		if t != "" and t != "No active quest.":
-			_objective_text = t
+	# SINGLE SOURCE for objective banner + quest tracker + compass.
+	if _onboard_stage == 0:
+		_objective_title = "First Steps"
+		_objective_text = "Talk to the blacksmith at the anvil [E]"
+		_objective_pos = BLACKSMITH_POS
+		return
+	if _onboard_stage == 1:
+		_objective_title = "First Steps"
+		_objective_text = "Defeat starter skeletons in the town field (%d/3)" % _onboard_kills
+		_objective_pos = Vector3(0, 0, -24)
+		return
 	if portal_open:
+		_objective_title = "Floor %d" % floor_num
 		_objective_text = "Enter the gate to Floor %d [E]" % (floor_num + 1)
 		_objective_pos = portal_pos
+		return
+	if quests and quests.has_method("tracker_lines"):
+		var lines: Array = quests.tracker_lines(
+			player.position if player else Vector3.ZERO, 1)
+		if not lines.is_empty():
+			var line := str(lines[0]).trim_prefix("◆ ").trim_prefix("◇ ")
+			# Strip the trailing "(NNm)": tracker adds its own distance.
+			var cut := line.rfind(" (")
+			if cut > 0 and line.ends_with("m)"):
+				line = line.substr(0, cut)
+			_objective_title = "Quest"
+			_objective_text = line
+			var mq: Dictionary = quests.current_main_quest() \
+				if quests.has_method("current_main_quest") else {}
+			if not mq.is_empty():
+				_objective_title = str(mq.get("title", "Quest"))
+				_objective_pos = quests.objective_pos(mq.id)
+			return
+	_objective_title = "Floor %d" % floor_num
+	_objective_text = "Explore Floor %d — follow the quest log [J]" % floor_num
+	_objective_pos = portal_pos + Vector3(0, 0, 6)
+
+
+func _onboard_talk_blacksmith() -> void:
+	if _onboard_stage != 0:
+		return
+	_onboard_stage = 1
+	_update_objective()
+	_show_message("Blacksmith: \"Good blade. Clear 3 skeletons in the town field.\"")
+	_chat_system("Quest updated: %s" % _objective_text)
+
+
+func _onboard_kill() -> void:
+	if _onboard_stage != 1:
+		return
+	_onboard_kills += 1
+	if _onboard_kills >= 3:
+		_onboard_stage = 2
+		if quests and quests.has_method("accept"):
+			quests.accept("mq01_first_embers")
+		_update_objective()
+		_show_message("First Steps complete! New quest: %s" % _objective_text)
+		_chat_system("Quest complete: First Steps. Next: %s" % _objective_text)
 	else:
-		_objective_text = "Defeat the Floor %d Boss at the gate" % floor_num
-		_objective_pos = portal_pos + Vector3(0, 0, 6)
+		_update_objective()
+		_show_message(_objective_text)
 
 
 # ---- Loot + XP orbs ----------------------------------------------------------
@@ -1530,8 +1717,11 @@ func _interact() -> void:
 		"alchemy":
 			_open_crafting("alchemy", target.spot)
 		"anvil":
+			_onboard_talk_blacksmith()
 			_open_crafting("blacksmith", target.spot)
 		"shop":
+			if target.vendor_id == "blacksmith":
+				_onboard_talk_blacksmith()
 			inventory_layer.visible = false
 			skills_layer.visible = false
 			if skill_tree_screen:
@@ -2459,7 +2649,7 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 		tm.bottom_radius = 4.0
 		tm.height = tower_h
 		tm.radial_segments = 12
-		tm.material = _mat(stone)
+		tm.material = WV.stone_material(Color(0.94, 0.90, 0.82), 1.4)
 		tower.mesh = tm
 		tower.position = Vector3(tx, tower_h / 2.0 + 3.6, -34)
 		root.add_child(tower)
@@ -2665,6 +2855,42 @@ func _build_alchemy(pos: Vector3) -> void:
 
 # ---- Minimap + full map + waypoint ------------------------------------------
 
+func _make_safe_ring(parent: Node) -> Panel:
+	var ring := Panel.new()
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.35, 0.85, 0.45, 0.10)
+	st.border_color = Color(0.45, 0.95, 0.55, 0.85)
+	st.set_border_width_all(2)
+	st.set_corner_radius_all(999)
+	st.anti_aliasing = true
+	ring.add_theme_stylebox_override("panel", st)
+	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(ring)
+	return ring
+
+
+func _update_safe_rings() -> void:
+	# Minimap ring: safe centre/radius projected through minimap scale;
+	# hidden when the town is off the minimap disc entirely.
+	if _safe_ring_mini and minimap_canvas:
+		var c: Vector2 = minimap_canvas.position + minimap_canvas.size * 0.5
+		var scale_v: float = minimap_canvas.map_scale
+		var centre: Vector2 = c + (Vector2(SAFE_CENTER.x, SAFE_CENTER.z)
+			- minimap_canvas.center) * scale_v
+		var r: float = SAFE_RADIUS * scale_v
+		_safe_ring_mini.visible = minimap_canvas.visible \
+			and centre.distance_to(c) < minimap_canvas.size.x * 0.5 + r
+		_safe_ring_mini.position = centre - Vector2(r, r)
+		_safe_ring_mini.size = Vector2(r, r) * 2.0
+	if _safe_ring_map and map_canvas:
+		var centre2: Vector2 = map_canvas.position + map_canvas.size * 0.5 \
+			+ (Vector2(SAFE_CENTER.x, SAFE_CENTER.z) - map_center) * map_scale
+		var r2: float = SAFE_RADIUS * map_scale
+		_safe_ring_map.visible = map_open
+		_safe_ring_map.position = centre2 - Vector2(r2, r2)
+		_safe_ring_map.size = Vector2(r2, r2) * 2.0
+
+
 func _build_minimap(layer: CanvasLayer) -> void:
 	# Parchment minimap (custom-drawn, echoes the treasure map style).
 	minimap_canvas = load("res://scripts/map_canvas.gd").new()
@@ -2677,6 +2903,7 @@ func _build_minimap(layer: CanvasLayer) -> void:
 	minimap_frame_ui.position = Vector2(1114, 14)
 	minimap_frame_ui.size = Vector2(150, 150)
 	layer.add_child(minimap_frame_ui)
+	_safe_ring_mini = _make_safe_ring(layer)
 	var click_area := Button.new()
 	click_area.position = Vector2(1114, 14)
 	click_area.size = Vector2(150, 150)
@@ -2713,6 +2940,7 @@ func _build_minimap(layer: CanvasLayer) -> void:
 	map_canvas.size = Vector2(1140, 600)
 	map_canvas.clip_contents = true
 	map_layer.add_child(map_canvas)
+	_safe_ring_map = _make_safe_ring(map_layer)
 	var help := _label(map_layer, Vector2(240, 652), 17)
 	help.text = "Drag to pan · Wheel to zoom · Click to set waypoint · Right-click clears · M / Esc closes"
 	help.size = Vector2(800, 28)
@@ -2749,11 +2977,11 @@ func _build_minimap(layer: CanvasLayer) -> void:
 	arrival_banner = _label(lore_layer, Vector2(240, 120), 40)
 	arrival_banner.size = Vector2(800, 110)
 	arrival_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	arrival_banner.add_theme_color_override("font_color", Color(1.0, 0.92, 0.7))
+	_style_banner(arrival_banner)
 	arrival_banner.visible = false
 
 
-func _map_points() -> Array:
+func _map_points(for_minimap := false) -> Array:
 	# {pos, w, color, label, kind, big}
 	var points: Array = []
 	for v in villages:
@@ -2784,6 +3012,13 @@ func _map_points() -> Array:
 		"label": "Mirror Lake", "big": true})
 	for enemy in enemies:
 		var ep: Vector3 = enemy.node.position
+		# Safe town: no enemy skulls inside the safe ring (lane K).
+		if Vector2(ep.x - SAFE_CENTER.x, ep.z - SAFE_CENTER.z).length() \
+				< SAFE_RADIUS:
+			continue
+		if for_minimap and player \
+				and ep.distance_to(player.position) > 95.0:
+			continue  # no rim-clamped skull ring from far danger
 		points.append({"pos": ep, "w": Vector2(ep.x, ep.z),
 			"color": Color(1.0, 0.25, 0.2), "kind": "enemy",
 			"label": "", "big": enemy.boss})
@@ -2800,11 +3035,12 @@ func _update_minimap() -> void:
 		return
 	minimap_canvas.center = Vector2(player.position.x, player.position.z)
 	minimap_canvas.map_scale = 92.0 / 280.0
-	minimap_canvas.points = _map_points()
+	minimap_canvas.points = _map_points(true)
 	minimap_canvas.player_pos = minimap_canvas.center
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	minimap_canvas.facing = atan2(facing.x, -facing.z)
 	minimap_canvas.queue_redraw()
+	_update_safe_rings()
 	if minimap_frame_ui:
 		var mins := int(time_of_day * 1440.0)
 		minimap_frame_ui.set_clock(time_of_day, "%02d:%02d" % [int(mins / 60.0), mins % 60])
@@ -2842,6 +3078,7 @@ func _update_full_map() -> void:
 	map_canvas.waypoint = Vector2(waypoint_pos.x, waypoint_pos.z) \
 		if waypoint_pos != Vector3.INF else Vector2.INF
 	map_canvas.queue_redraw()
+	_update_safe_rings()
 
 
 func _map_click(screen_pos: Vector2) -> void:
@@ -3454,31 +3691,47 @@ var mp_active := false
 var remote_players := {}  # peer_id -> {node, anim, label, target_pos, target_rot}
 var player_name := "Climber"
 var _mp_sync_timer := 0.0
-var chat_label: Label
-var chat_panel: Panel
+# HUD round 4 sizes (single source for _build_* and _layout_hud).
+const CHAT_W := 340.0
+const CHAT_H := 118.0
+const CHAT_IDLE_FADE := 6.0  # s without a message before dimming
+const CHAT_IDLE_ALPHA := 0.6  # panel modulate; kit also dims bg
+const HOTBAR_PX := 54.0
+const PLAYER_FRAME_SIZE := Vector2(280, 112)
+const PARTY_W := 208.0
+const QUEST_W := 216.0
+const COMPASS_SIZE := Vector2(300, 30)
+var chat_panel: PanelContainer  # kit panel; "label" meta is RichText
 var chat_input: LineEdit
 var chat_lines: Array = []
+var _chat_active := false  # input open (Enter) vs idle (submit/Esc)
+var _chat_idle := 0.0  # s since last message / close, inactive only
+var _chat_fade_acc := 0.0  # throttle accumulator for the fade check
+var _chat_kit_active_api := false  # UiKit.set_chat_active landed?
+var _chat_dimmed := false  # kit idle state already applied
 var party_label: Label
 var nameplate_label: Label3D
 var adventurers: Array = []
 
 
 func _build_chat(layer: CanvasLayer) -> void:
-	chat_panel = _panel(layer, Vector2(16, 606), Vector2(320, 98), Color(0.05, 0.07, 0.1, 0.66))
-	chat_label = _label(layer, Vector2(28, 614), 13)
-	chat_label.size = Vector2(296, 54)
-	chat_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	chat_label.clip_text = true
-	chat_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
-	chat_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.88))
-	chat_input = LineEdit.new()
-	chat_input.position = Vector2(28, 668)
-	chat_input.size = Vector2(296, 28)
-	chat_input.placeholder_text = "Press Enter to chat..."
-	UiKitRef.style_line_edit(chat_input, 13)
-	chat_input.visible = false
-	chat_input.text_submitted.connect(_on_chat_submitted)
-	layer.add_child(chat_input)
+	# Kit chat: tooled-leather panel + channel tabs + lines + input
+	# (metas "label"/"input"/"tabs"; older kit exposes "lines" VBox).
+	chat_panel = UiKitRef.make_chat_panel(CHAT_W, CHAT_H)
+	chat_panel.position = Vector2(16, 720.0 - 16.0 - CHAT_H)
+	chat_panel.size = Vector2(CHAT_W, CHAT_H)
+	layer.add_child(chat_panel)
+	_chat_kit_active_api = Callable(UiKitRef, "set_chat_active").is_valid()
+	chat_input = chat_panel.get_meta("input") as LineEdit
+	if chat_input:
+		chat_input.visible = false
+		if not chat_input.text_submitted.is_connected(_on_chat_submitted):
+			chat_input.text_submitted.connect(_on_chat_submitted)
+	if chat_panel.has_meta("tabs"):
+		# Tabs are mouse-only plaques; never steal keyboard focus
+		# from the input / game keys.
+		for tab in chat_panel.get_meta("tabs"):
+			(tab as Control).focus_mode = Control.FOCUS_NONE
 	var party_legacy := _panel(layer, Vector2(16, 126), Vector2(190, 84), Color(0.05, 0.07, 0.1, 0.6))
 	party_legacy.visible = false
 	party_label = _label(layer, Vector2(28, 132), 13)
@@ -3486,8 +3739,9 @@ func _build_chat(layer: CanvasLayer) -> void:
 	party_label.add_theme_color_override("font_color", Color(0.85, 0.95, 1.0, 0.92))
 	party_frames_ui = UiKitRef.make_party_frames(
 		[{"name": player_name, "level": level, "hp_frac": 1.0,
-		"mp_frac": 1.0, "glyph": "⚔"}], 190.0)
-	party_frames_ui.position = Vector2(16, 132)
+		"mp_frac": 1.0, "glyph": "⚔"}], PARTY_W)
+	party_frames_ui.position = Vector2(16, 16.0 + PLAYER_FRAME_SIZE.y + 8.0)
+	party_frames_ui.visible = false  # solo: no party frame (lane K)
 	layer.add_child(party_frames_ui)
 	party_label.modulate.a = 0.0
 	_chat_system("Welcome. [Enter] chat · [M] map · [E] interact")
@@ -3496,36 +3750,86 @@ func _build_chat(layer: CanvasLayer) -> void:
 
 
 func _push_chat(line: String) -> void:
-	# Word-wrap long lines into the 4-line chat budget (no ellipsis loss).
+	# Word-wrap long lines into the 4-line chat budget (no ellipsis
+	# loss); each new segment goes to the kit panel via add_chat_line
+	# (its "label" meta is a RichTextLabel the kit renders itself).
+	var segments: Array = []
 	var rest := line
 	while rest.length() > 38:
 		var cut := rest.rfind(" ", 38)
 		if cut < 14:
 			cut = 38
-		chat_lines.append(rest.substr(0, cut))
+		segments.append(rest.substr(0, cut))
 		rest = "    " + rest.substr(cut).strip_edges()
-	chat_lines.append(rest)
+	segments.append(rest)
+	for segment in segments:
+		chat_lines.append(segment)
 	while chat_lines.size() > 4:
 		chat_lines.pop_front()
-	if chat_label:
-		chat_label.text = "\n".join(chat_lines)
+	# New message: full opacity again; idle fade restarts from here.
+	_chat_idle = 0.0
+	_chat_dimmed = false
+	if chat_panel:
+		chat_panel.modulate.a = 1.0
+		for segment in segments:
+			UiKitRef.add_chat_line(chat_panel, str(segment))
+		if not _chat_active:
+			_chat_wake()
+
+
+func _chat_wake() -> void:
+	# Briefly full opacity on a new message without opening the
+	# input: kit active styling on, input re-hidden. The _process
+	# idle timer re-applies the kit idle state after CHAT_IDLE_FADE.
+	if _chat_kit_active_api and chat_panel:
+		Callable(UiKitRef, "set_chat_active").call(chat_panel, true)
+	if chat_input and not _chat_active:
+		chat_input.visible = false
 
 
 func _chat_system(text: String) -> void:
 	_push_chat("[System] " + text)
-	return
-	chat_lines.append("[System] " + text)
-	if chat_lines.size() > 4:
-		chat_lines.pop_front()
-	if chat_label:
-		chat_label.text = "\n".join(chat_lines)
+
+
+func _set_chat_active(active: bool) -> void:
+	# Kit owns input visibility / tab styling when its API is present;
+	# panel alpha stays ours (idle-fade timer in _process), so it is
+	# re-asserted after the kit call.
+	_chat_active = active
+	if not chat_panel:
+		return
+	if _chat_kit_active_api:
+		Callable(UiKitRef, "set_chat_active").call(chat_panel, active)
+	elif chat_input:
+		chat_input.visible = active
+	chat_panel.modulate.a = 1.0 if active or _chat_idle < CHAT_IDLE_FADE \
+		else CHAT_IDLE_ALPHA
+
+
+func _open_chat() -> void:
+	if not chat_input or _chat_active:
+		return
+	_chat_idle = 0.0
+	_chat_dimmed = false
+	_set_chat_active(true)
+	chat_input.grab_focus()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _close_chat() -> void:
+	_chat_idle = 0.0  # grace period before the panel modulate fades
+	_chat_dimmed = true  # kit idle state applied by the call below
+	_set_chat_active(false)
+	if chat_input:
+		chat_input.release_focus()
+	if game_state == "playing":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _on_chat_submitted(text: String) -> void:
-	chat_input.visible = false
-	chat_input.text = ""
-	if game_state == "playing":
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if chat_input:
+		chat_input.text = ""
+	_close_chat()
 	if text.strip_edges() == "":
 		return
 	var line := "%s: %s" % [player_name, text.strip_edges()]
@@ -3547,6 +3851,9 @@ func _update_party() -> void:
 		lines.append("◆ %s" % remote_players[peer_id].label.text.replace("\n", " "))
 	party_label.text = "\n".join(lines)
 	var sig := "\n".join(lines) + "|%d|%.2f|%.2f" % [level, player_hp / maxf(1.0, player_max_hp), mana / maxf(1.0, mana_max)]
+	if party_frames_ui:
+		party_frames_ui.visible = remote_players.size() > 0 \
+			and game_state == "playing"
 	if party_frames_ui and sig != _party_cache:
 		_party_cache = sig
 		var members := [{"name": player_name, "level": level,
@@ -3555,9 +3862,9 @@ func _update_party() -> void:
 		for peer_id in remote_players:
 			members.append({"name": remote_players[peer_id].label.text.replace("\n", " "),
 				"level": 1, "hp_frac": 1.0, "mp_frac": 1.0, "glyph": "◆"})
-		var fresh := UiKitRef.make_party_frames(members, 190.0)
+		var fresh := UiKitRef.make_party_frames(members, PARTY_W)
 		fresh.position = party_frames_ui.position
-		fresh.visible = party_frames_ui.visible
+		fresh.visible = remote_players.size() > 0 and game_state == "playing"
 		party_frames_ui.get_parent().add_child(fresh)
 		party_frames_ui.queue_free()
 		party_frames_ui = fresh
@@ -3665,8 +3972,8 @@ func _update_mp(delta: float) -> void:
 # NPC adventurers: named "other players" so the world feels alive offline.
 func _spawn_adventurers() -> void:
 	var specs := [
-		["KiritoFan99", 12, "Rogue_Hooded", Vector3(6, 0, 22)],
-		["AsunaBlade", 14, "Rogue", Vector3(-8, 0, 10)],
+		["FenwickFox", 12, "Rogue_Hooded", Vector3(6, 0, 22)],
+		["MiraThorn", 14, "Rogue", Vector3(-8, 0, 10)],
 		["TankBhai", 10, "Barbarian", Vector3(14, 0, -2)],
 		["HealzPls", 11, "Mage", Vector3(-16, 0, 24)],
 		["ShadowFox", 9, "Rogue", Vector3(30, 0, 34)],
@@ -3684,8 +3991,8 @@ func _spawn_adventurers() -> void:
 		node.add_child(model)
 		var label := Label3D.new()
 		label.text = "%s\nLv%d" % [spec[0], spec[1]]
-		label.font_size = 50
-		label.pixel_size = 0.0072
+		label.font_size = 44
+		label.pixel_size = 0.0052
 		label.modulate = Color(0.8, 1.0, 0.85)
 		label.outline_size = 8
 		label.outline_modulate = Color(0, 0, 0, 0.85)
@@ -3747,25 +4054,102 @@ func _update_adventurers(delta: float) -> void:
 				_play_anim(adv.anim, "Walking_A", 0.95)
 
 
+func _build_contact_shadows() -> void:
+	# Static fake-AO/contact discs: ONE MultiMesh draw (WV field).
+	var entries: Array = []
+	for house in houses:
+		entries.append({"pos": house.pos, "radius": 6.8, "alpha": 0.34})
+	entries.append({"pos": Vector3(0, 0, 16), "radius": 4.7, "alpha": 0.40})
+	for i in 6:
+		var a := i * TAU / 6.0
+		entries.append({"pos": Vector3(cos(a) * 13.0, 0,
+			16.0 + sin(a) * 13.0), "radius": 1.15, "alpha": 0.42})
+	for fp in [Vector3(-10, 0, 30), Vector3(-6.2, 0, 30),
+			Vector3(-2.4, 0, 30), Vector3(6.2, 0, 30), Vector3(10, 0, 30),
+			Vector3(-9.2, 0, -30), Vector3(9.2, 0, -30)]:
+		entries.append({"pos": fp, "radius": 2.3, "alpha": 0.30,
+			"squash": 0.45})
+	for pp in [Vector3(-8, 0, 16), Vector3(24, 0, 30), Vector3(-25, 0, 32),
+			Vector3(-13.5, 0, 18), Vector3(13.8, 0, 24),
+			Vector3(14.5, 0, 12), Vector3(-15.5, 0, 9),
+			BLACKSMITH_POS, Vector3(-7, 0, 8), Vector3(-26, 0, -18)]:
+		entries.append({"pos": pp, "radius": 1.9, "alpha": 0.34})
+	WV.contact_shadow_field(self, entries)
+	_blob_pool = WV.make_blob_shadow_pool(self, 96)
+
+
+func _update_blob_shadows() -> void:
+	if _blob_pool == null or player == null:
+		return
+	var entries: Array = [{"pos": player.position, "radius": 0.95,
+		"alpha": 0.55}]
+	for adv in adventurers:
+		if adv.node.position.distance_to(player.position) < 70.0:
+			entries.append({"pos": adv.node.position, "radius": 0.9,
+				"alpha": 0.44})
+	for vil in villagers:
+		if vil.node.position.distance_to(player.position) < 70.0:
+			entries.append({"pos": vil.node.position, "radius": 0.85,
+				"alpha": 0.42})
+	for enemy in enemies:
+		if is_instance_valid(enemy.node) \
+				and enemy.node.position.distance_to(player.position) < 70.0:
+			entries.append({"pos": enemy.node.position,
+				"radius": 1.7 if enemy.boss else 0.95, "alpha": 0.44})
+	for peer_id in remote_players:
+		entries.append({"pos": remote_players[peer_id].node.position,
+			"radius": 0.9, "alpha": 0.44})
+	for animal in animals:
+		if animal.node.position.distance_to(player.position) < 60.0:
+			entries.append({"pos": animal.node.position, "radius": 0.8,
+				"alpha": 0.40})
+	if horse is Dictionary and not horse.is_empty() \
+			and is_instance_valid(horse.get("node")):
+		entries.append({"pos": horse.node.position, "radius": 1.5,
+			"alpha": 0.44})
+	WV.update_blob_shadows(_blob_pool, entries)
+
+
 func _build_town_landmarks() -> void:
-	# Town-of-Beginnings style plaza: portal pillars, clock tower, fountain.
-	var stone := Color(0.72, 0.69, 0.63)
+	# Plaza lantern pillars (lane K: shrunk 6.5m -> 3.4m, dressed with
+	# cap + banner + vine so they read as town furniture, not grey slabs).
+	var stone := Color(0.76, 0.71, 0.62)
+	var banner_cols := [Color(0.55, 0.16, 0.14), Color(0.16, 0.32, 0.38),
+		Color(0.62, 0.44, 0.16)]
 	for i in 6:
 		var a := i * TAU / 6.0
 		var p := Vector3(cos(a) * 13.0, 0, 16.0 + sin(a) * 13.0)
+		var root := Node3D.new()
+		root.position = p
+		root.rotation.y = -a + PI * 0.5
+		add_child(root)
 		var pillar := MeshInstance3D.new()
 		var pm := CylinderMesh.new()
-		pm.top_radius = 0.55
-		pm.bottom_radius = 0.7
-		pm.height = 6.5
+		pm.top_radius = 0.34
+		pm.bottom_radius = 0.46
+		pm.height = 3.4
 		pm.radial_segments = 10
-		pm.material = _mat(stone)
+		pm.material = WV.stone_material(Color(0.92, 0.88, 0.80), 1.2)
 		pillar.mesh = pm
-		pillar.position = p + Vector3(0, 3.25, 0)
-		add_child(pillar)
-		var orb := _sphere(self, p + Vector3(0, 6.9, 0), 0.42, Color.WHITE)
+		pillar.position = Vector3(0, 1.7, 0)
+		root.add_child(pillar)
+		_box(root, Vector3(0, 0.18, 0), Vector3(1.15, 0.36, 1.15),
+			Color(0.62, 0.57, 0.48))
+		_box(root, Vector3(0, 3.52, 0), Vector3(1.0, 0.24, 1.0),
+			Color(0.55, 0.34, 0.20))
+		var orb := _sphere(root, Vector3(0, 3.95, 0), 0.30, Color.WHITE)
 		orb.mesh.material = _emissive(Color(0.55, 0.85, 1.0), 1.7)
-		colliders.append({"pos": p, "radius": 0.85})
+		# Hanging banner facing the plaza + vine blobs up one side.
+		var banner := _box(root, Vector3(0, 2.55, 0.5),
+			Vector3(0.5, 1.1, 0.05), banner_cols[i % 3])
+		banner.rotation.x = 0.06
+		_box(root, Vector3(0, 3.16, 0.52), Vector3(0.78, 0.09, 0.09),
+			Color(0.40, 0.27, 0.15))
+		for v in 4:
+			var vine := _sphere(root, Vector3(0.38, 0.55 + v * 0.72,
+				0.18 - v * 0.09), 0.21, Color(0.20, 0.42, 0.16))
+			vine.scale = Vector3(0.8, 1.25, 0.8)
+		colliders.append({"pos": p, "radius": 0.65})
 	# Ornate fountain in plaza centre.
 	var basin := MeshInstance3D.new()
 	var bm := CylinderMesh.new()
@@ -3773,7 +4157,7 @@ func _build_town_landmarks() -> void:
 	bm.bottom_radius = 3.7
 	bm.height = 0.9
 	bm.radial_segments = 20
-	bm.material = _mat(stone)
+	bm.material = WV.stone_material(Color(0.94, 0.90, 0.82), 2.0)
 	basin.mesh = bm
 	basin.position = Vector3(0, 0.45, 16)
 	add_child(basin)
@@ -3783,7 +4167,7 @@ func _build_town_landmarks() -> void:
 	wm.bottom_radius = 3.1
 	wm.height = 0.16
 	wm.radial_segments = 20
-	wm.material = _emissive(Color(0.3, 0.6, 0.95), 0.8)
+	wm.material = _emissive(Color(0.25, 0.55, 0.82), 0.55)
 	water.mesh = wm
 	water.position = Vector3(0, 0.92, 16)
 	add_child(water)
@@ -3874,7 +4258,7 @@ func _refresh_panel_hud() -> void:
 		or (shop_screen and shop_screen.is_open) \
 		or (crafting_screen and crafting_screen.is_open()) \
 		or (skill_tree_screen and skill_tree_screen.visible)
-	for node in [chat_label, chat_panel, power_label]:
+	for node in [chat_panel, power_label, power_panel]:
 		if node:
 			node.visible = not panels_open and game_state == "playing"
 	if panels_open:
@@ -3986,7 +4370,7 @@ func _update_horse(delta: float) -> void:
 	horse.hoof_timer -= delta
 	if speed > 3.0 and horse.hoof_timer <= 0.0:
 		horse.hoof_timer = clampf(3.2 / speed, 0.22, 0.6)
-		_play_sfx("footstep", 0.62)
+		pass  # hoofsteps: surface_fx.update_movement(mounted=true)
 
 
 # Landmarks: golden world-tree, vine temple ruins, ruined round tower,
@@ -4171,6 +4555,23 @@ func _spawn_goblin(pos: Vector3) -> Dictionary:
 	return enemy
 
 
+func _tint_model(node: Node, tint: Color) -> void:
+	for child in node.find_children("*", "MeshInstance3D", true, false):
+		var mi := child as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		for surf in mi.mesh.get_surface_count():
+			var mat: Material = mi.get_surface_override_material(surf)
+			if mat == null:
+				mat = mi.mesh.surface_get_material(surf)
+			if mat is StandardMaterial3D:
+				var dup := (mat as StandardMaterial3D).duplicate() \
+					as StandardMaterial3D
+				dup.albedo_color = tint
+				dup.roughness = 0.92
+				mi.set_surface_override_material(surf, dup)
+
+
 func _build_props() -> void:
 	# Town props (KayKit CC0): well, fences, barrels, crates, tent.
 	var props := [
@@ -4196,7 +4597,13 @@ func _build_props() -> void:
 		["wall_straight_gate", Vector3(13.5, 0, -58), 0.0, 2.4, 0.0],
 	]
 	for entry in props:
-		_model("res://assets/props/%s.gltf" % entry[0], entry[1], entry[2], entry[3])
+		var prop_node := _model("res://assets/props/%s.gltf" % entry[0],
+			entry[1], entry[2], entry[3])
+		if prop_node and str(entry[0]).begins_with("fence_wood"):
+			# Salmon-pink atlas -> weathered town wood (multiply tint).
+			_tint_model(prop_node, Color(0.50, 0.42, 0.34))
+		elif prop_node and str(entry[0]).begins_with("fence_stone"):
+			_tint_model(prop_node, Color(0.78, 0.74, 0.68))
 		if entry[4] > 0.0:
 			colliders.append({"pos": entry[1], "radius": entry[4]})
 		if entry[0].begins_with("fence") or entry[0].begins_with("wall"):
@@ -4254,7 +4661,7 @@ func _build_player() -> void:
 	add_child(player)
 	var scene: PackedScene = load(_current_character().path)
 	player_model = scene.instantiate()
-	player_model.scale = Vector3.ONE * SC.character_scale(_current_character().path, _current_character().get("scale", 1.0))
+	player_model.scale = Vector3.ONE * SC.character_scale(_current_character().path, _current_character().get("scale", 1.0)) * float(appearance.get("height_scale", 1.0))
 	player.add_child(player_model)
 	player_anim = _find_anim(player_model)
 	if player_anim:
@@ -4828,7 +5235,7 @@ func _refresh_creator_info() -> void:
 		for i in mini(gear_names.size(), creator_buttons.size()):
 			(creator_buttons[i] as Button).text = "%s\n%s" % [
 				gear_titles[i], gear_names[i]]
-	creator_info.text = "◆ SKILLS\n✹ Fireball · ❄ Frost Nova\n⚡ Lightning · ➤ Dash Slash\nHold RMB: FPP catapult aim\n◆ GEAR\n⚔ %s\n◈ %s · ▲ %s\nCape %s · Pauldrons %s" % [
+	creator_info.text = "◆ SWORD SKILLS\n⚔ Ember Blade · ❄ Glacial Arc\n⚡ Storm Edge · ➤ Dash Slash\nHold RMB: aim sword skill\n◆ GEAR\n⚔ %s\n◈ %s · ▲ %s\nCape %s · Pauldrons %s" % [
 		WEAPON_REGISTRY[appearance.weapon].name,
 		SHIELD_REGISTRY[appearance.shield].name,
 		HELMET_REGISTRY[appearance.helmet].name,
@@ -4836,7 +5243,47 @@ func _refresh_creator_info() -> void:
 		"On" if appearance.pauldrons == 1 else "Off"]
 
 
+## Round 4 dive intro: shown once on first start, before the creator.
+## Esc skips straight to the creator (also handled in _unhandled_input);
+## --skip-dive-intro bypasses it for test drivers. Host/join live on the
+## creator screen and are untouched.
+func _show_dive_intro() -> void:
+	if _dive_intro_done or OS.get_cmdline_user_args().has("--skip-dive-intro"):
+		return
+	game_state = "dive_intro"
+	if creator_layer and creator_layer.has_meta("ui"):
+		(creator_layer.get_meta("ui").root as Control).visible = false
+	dive_intro = BBDiveIntroRef.new()
+	creator_layer.add_child(dive_intro)
+	dive_intro.finished.connect(_on_dive_intro_finished)
+	dive_intro.start({"player_name": player_name, "floor": floor_num,
+		"model_path": _current_character().path,
+		"date_text": calendar.date_text() if calendar else ""})
+
+
+func _on_dive_intro_finished(result: Dictionary) -> void:
+	_dive_intro_done = true
+	dive_language = str(result.get("language", "en"))
+	dive_appearance = (result.get("appearance", {}) as Dictionary).duplicate()
+	for key in dive_appearance:
+		appearance[key] = dive_appearance[key]
+	if dive_intro and is_instance_valid(dive_intro):
+		dive_intro.queue_free()
+	dive_intro = null
+	game_state = "creator"
+	if creator_layer and creator_layer.has_meta("ui"):
+		(creator_layer.get_meta("ui").root as Control).visible = true
+	_build_player()  # applies height_scale from the dive appearance
+	_refresh_creator_info()
+	hud_layer.visible = false
+	_show_message("Welcome, %s. Create your swordsman, then dive in." % player_name)
+
+
 func _start_dive() -> void:
+	if dive_intro and is_instance_valid(dive_intro):
+		dive_intro.queue_free()
+		dive_intro = null
+	_dive_intro_done = true
 	game_state = "dive"
 	dive_timer = 0.0
 	for child in creator_layer.get_children():
@@ -4873,15 +5320,17 @@ func _update_dive(delta: float) -> void:
 			nameplate_label.queue_free()
 		nameplate_label = Label3D.new()
 		nameplate_label.text = "%s\nLv%d" % [player_name, level]
-		nameplate_label.font_size = 50
-		nameplate_label.pixel_size = 0.0072
+		nameplate_label.font_size = 40
+		nameplate_label.pixel_size = 0.0038
+		nameplate_label.visible = false  # self plate hidden (lane K)
 		nameplate_label.modulate = Color(1.0, 0.95, 0.8)
 		nameplate_label.outline_size = 8
 		nameplate_label.outline_modulate = Color(0, 0, 0, 0.85)
 		nameplate_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		nameplate_label.position = Vector3(0, SC.NAMEPLATE_Y, 0)
 		player.add_child(nameplate_label)
-		_show_message("Floor 1 — explore, enter houses, then defeat the Floor Boss at the gate to open Floor 2!")
+		_update_objective()
+		_show_message("Floor 1 — %s" % _objective_text)
 		_burst(player.position + Vector3(0, 1.6, 0), Color(0.5, 0.85, 1.0))
 
 
@@ -4911,7 +5360,9 @@ var _boss_name_cache := ""  # {panel, cd: ColorRect, count: Label, key}
 var hud_frame: Panel
 var objective_panel: Panel
 var message_panel: Panel
-var interact_panel: Panel
+var power_panel: Panel
+var interact_panel: PanelContainer  # kit wood/bronze plaque
+var compass_panel_ui: PanelContainer  # dark bronze compass plate
 
 
 func _build_hud() -> void:
@@ -4939,13 +5390,26 @@ func _build_hud() -> void:
 	xp_fill = _make_bar(layer, Vector2(28, 98), Color(0.55, 0.8, 1.0), 222.0, 7.0)
 	stamina_label = _label(layer, Vector2(28, 86), 12)
 	stamina_label.size = Vector2(230, 18)
-	# --- Top-centre compass only ---
-	var compass_panel := _panel(layer, Vector2(496, 12), Vector2(288, 26),
-		Color(0.06, 0.08, 0.12, 0.62))
-	ui["compass_panel"] = compass_panel
+	# --- Top-centre compass on a dark bronze kit plate ---
+	compass_panel_ui = UiKitRef.make_ancient_panel("wood", 0.94)
+	compass_panel_ui.position = Vector2((1280.0 - COMPASS_SIZE.x) * 0.5, 12)
+	compass_panel_ui.size = COMPASS_SIZE
+	compass_panel_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# Kit frame margins (36/32) would clamp this thin plate to 64px
+	# tall; shrink them like the hotbar tray does.
+	var compass_style := compass_panel_ui.get_theme_stylebox("panel") as StyleBox
+	compass_style.content_margin_left = 18.0
+	compass_style.content_margin_right = 18.0
+	compass_style.content_margin_top = 2.0
+	compass_style.content_margin_bottom = 2.0
+	layer.add_child(compass_panel_ui)
 	compass_label = _label(layer, Vector2(496, 15), 15)
-	compass_label.size = Vector2(288, 22)
+	compass_label.size = Vector2(COMPASS_SIZE.x, 22)
 	compass_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	compass_label.add_theme_font_override("font",
+		UiKitRef.title_font(700, 2.0))
+	compass_label.add_theme_color_override("font_color",
+		UiKitRef.GOLD_BRIGHT)
 	# --- Boss bar under compass, only in a boss fight ---
 	boss_label = _label(layer, Vector2(420, 50), 16)
 	boss_label.size = Vector2(440, 24)
@@ -4963,7 +5427,7 @@ func _build_hud() -> void:
 	objective_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	# --- Bottom-centre ability hotbar (legacy slots alpha 0) ---
 	hotbar_slots.clear()
-	var slot_specs := [["1", "✹", "fire"], ["2", "❄", "frost"], ["3", "⚡", "lightning"],
+	var slot_specs := [["1", "⚔", "fire"], ["2", "❄", "frost"], ["3", "⚡", "lightning"],
 		["F", "➤", "dash"], ["4", "✚", "hp"], ["5", "◆", "mp"]]
 	for i in slot_specs.size():
 		var sx := 484.0 + i * 50.0
@@ -4989,28 +5453,47 @@ func _build_hud() -> void:
 	power_label = _label(layer, Vector2(410, 617), 13)
 	power_label.size = Vector2(460, 20)
 	power_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	power_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
-	power_label.text = "Hold RMB: FPP aim · pull LMB: charge · release: launch"
+	power_label.add_theme_color_override("font_color", Color(1, 0.97, 0.88, 0.98))
+	power_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	power_label.add_theme_constant_override("shadow_offset_x", 1)
+	power_label.add_theme_constant_override("shadow_offset_y", 1)
+	power_label.add_theme_constant_override("outline_size", 5)
+	power_label.add_theme_color_override("font_outline_color", Color(0.05, 0.03, 0.01, 0.9))
+	power_label.text = "Hold RMB: aim sword skill · pull LMB: charge · release: launch"
+	power_panel = _panel(layer, Vector2(400, 614), Vector2(480, 26),
+		Color(0.10, 0.08, 0.05, 0.82))
+	layer.move_child(power_panel, power_label.get_index())
 	# --- Message + interact pills (own zones, never over chat/hotbar) ---
 	message_panel = _panel(layer, Vector2(430, 581), Vector2(420, 32),
-		Color(0.06, 0.08, 0.12, 0.72))
+		Color(0.16, 0.11, 0.06, 0.85))
 	message_label = _label(layer, Vector2(440, 587), 15)
 	message_label.size = Vector2(400, 24)
 	message_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	interact_panel = _panel(layer, Vector2(510, 543), Vector2(260, 32),
-		Color(0.1, 0.09, 0.05, 0.8))
-	interact_label = _label(layer, Vector2(515, 549), 16)
-	interact_label.size = Vector2(250, 24)
-	interact_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	interact_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.7))
-	# SAO-style crosshair (custom-drawn ring/ticks/dot, gold on lock-on).
+	# Interact prompt: kit wood/bronze plaque, label centred inside it
+	# (container insets it; _layout_hud only places the plaque).
+	interact_panel = UiKitRef.make_ancient_panel("wood", 0.94)
+	interact_panel.position = Vector2(500, 543)
+	interact_panel.size = Vector2(280, 40)
+	interact_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var plaque_style := interact_panel.get_theme_stylebox("panel") as StyleBox
+	plaque_style.content_margin_left = 18.0
+	plaque_style.content_margin_right = 18.0
+	plaque_style.content_margin_top = 4.0
+	plaque_style.content_margin_bottom = 4.0
+	layer.add_child(interact_panel)
+	interact_label = UiKitRef.label("", 16, UiKitRef.GOLD_BRIGHT,
+		{"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true,
+		"outline": 3})
+	interact_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	interact_panel.add_child(interact_label)
+	# Ring crosshair (custom-drawn ring/ticks/dot, gold on lock-on).
 	crosshair_node = load("res://scripts/crosshair.gd").new()
 	crosshair_node.set_anchors_preset(Control.PRESET_FULL_RECT)
 	layer.add_child(crosshair_node)
 	level_banner = _label(layer, Vector2(360, 104), 36)
 	level_banner.size = Vector2(560, 100)
 	level_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	level_banner.add_theme_color_override("font_color", Color(1.0, 0.88, 0.45))
+	_style_banner(level_banner)
 	level_banner.visible = false
 	lock_marker = MeshInstance3D.new()
 	var marker_mesh := SphereMesh.new()
@@ -5024,17 +5507,23 @@ func _build_hud() -> void:
 	lock_marker.visible = false
 	add_child(lock_marker)
 	# --- Ancient UI kit overlays, compact (legacy nodes alpha 0) ---
-	player_frame_ui = UiKitRef.make_player_frame(player_name, level, "⚔", 0.72)
-	player_frame_ui.size = Vector2(262, 104)
+	player_frame_ui = UiKitRef.make_player_frame(player_name, level, "⚔", 0.73)
+	player_frame_ui.size = PLAYER_FRAME_SIZE
 	layer.add_child(player_frame_ui)
-	quest_tracker_ui = UiKitRef.make_quest_tracker([], 216.0)
+	quest_tracker_ui = UiKitRef.make_quest_tracker([], QUEST_W)
 	layer.add_child(quest_tracker_ui)
 	boss_bar_ui = UiKitRef.make_boss_bar("BOSS", 1, 440.0)
 	boss_bar_ui.visible = false
 	layer.add_child(boss_bar_ui)
-	hotbar_tray_ui = UiKitRef.make_hotbar([["1", "✹", -1], ["2", "❄", -1],
+	hotbar_tray_ui = UiKitRef.make_hotbar([["1", "⚔", -1], ["2", "❄", -1],
 		["3", "⚡", -1], ["F", "➤", -1], ["4", "✚", hp_potions],
-		["5", "◆", mp_potions]], 44.0)
+		["5", "◆", mp_potions]], HOTBAR_PX)
+	var tray_slots: Array = hotbar_tray_ui.get_meta("slots")
+	var skill_tips := ["1 · Ember Blade (sword skill)",
+		"2 · Glacial Arc (sword skill)", "3 · Storm Edge (sword skill)",
+		"F · Dash Slash (sword skill)", "4 · HP potion", "5 · MP potion"]
+	for i in mini(tray_slots.size(), skill_tips.size()):
+		tray_slots[i].tooltip_text = skill_tips[i]
 	layer.add_child(hotbar_tray_ui)
 	layer.set_meta("ui", ui)
 	for legacy in [hud_frame, hud_label, stamina_label, objective_panel,
@@ -5059,6 +5548,20 @@ func _build_hud() -> void:
 	_update_hud()
 
 
+## Floor/level + arrival banners: Cinzel serif, gold, hard shadow and
+## dark outline so they read over bright terrain.
+func _style_banner(banner: Label) -> void:
+	banner.add_theme_font_override("font", UiKitRef.title_font(800, 2.0))
+	banner.add_theme_color_override("font_color", UiKitRef.GOLD_BRIGHT)
+	banner.add_theme_color_override("font_shadow_color",
+		Color(0, 0, 0, 0.8))
+	banner.add_theme_constant_override("shadow_offset_x", 2)
+	banner.add_theme_constant_override("shadow_offset_y", 3)
+	banner.add_theme_constant_override("outline_size", 6)
+	banner.add_theme_color_override("font_outline_color",
+		Color(0.05, 0.03, 0.01, 0.9))
+
+
 ## Pin every HUD zone to the live viewport edges (16px margins) at the
 ## compact sizes; called on build and on viewport resize.
 func _layout_hud() -> void:
@@ -5066,86 +5569,102 @@ func _layout_hud() -> void:
 		return
 	var v := get_viewport().get_visible_rect().size
 	var m := 16.0
+	# Top-left: player frame, party directly below it.
 	if player_frame_ui:
-		player_frame_ui.position = Vector2(m, 14)
-		player_frame_ui.size = Vector2(268, 110)
+		player_frame_ui.position = Vector2(m, m)
+		player_frame_ui.size = PLAYER_FRAME_SIZE
 	if party_frames_ui:
-		party_frames_ui.position = Vector2(m, 132)
-		party_frames_ui.size.x = 190.0
+		party_frames_ui.position = Vector2(m,
+			m + PLAYER_FRAME_SIZE.y + 8.0)
+		party_frames_ui.size.x = PARTY_W
+	# Bottom-left: kit chat (input/label/tabs live inside the panel).
 	if chat_panel:
-		chat_panel.position = Vector2(m, v.y - m - 98.0)
-		chat_panel.size = Vector2(320, 98)
-	if chat_label:
-		chat_label.position = Vector2(m + 12.0, v.y - m - 88.0)
-		chat_label.size = Vector2(296, 54)
-	if chat_input:
-		chat_input.position = Vector2(m + 12.0, v.y - m - 38.0)
-		chat_input.size = Vector2(296, 28)
+		chat_panel.position = Vector2(m, v.y - m - CHAT_H)
+		chat_panel.size = Vector2(CHAT_W, CHAT_H)
+	if fps_widget:  # debug pill sits above chat, never over it
+		fps_widget.position = Vector2(m, v.y - m - CHAT_H - 150.0)  # above clock HUD
+	# Top-right: minimap, hint under it, quest tracker under the hint.
 	var map_d := 150.0
 	var map_x := v.x - m - map_d
 	if minimap_canvas:
-		minimap_canvas.position = Vector2(map_x, 14)
+		minimap_canvas.position = Vector2(map_x, m)
 		minimap_canvas.size = Vector2(map_d, map_d)
 	if minimap_frame_ui:
-		minimap_frame_ui.position = Vector2(map_x, 14)
+		minimap_frame_ui.position = Vector2(map_x, m)
 		minimap_frame_ui.size = Vector2(map_d, map_d)
 	if hud_layer.has_meta("ui"):
 		var ui: Dictionary = hud_layer.get_meta("ui")
 		if ui.has("minimap_click"):
-			(ui.minimap_click as Control).position = Vector2(map_x, 14)
+			(ui.minimap_click as Control).position = Vector2(map_x, m)
 			(ui.minimap_click as Control).size = Vector2(map_d, map_d)
 		if ui.has("minimap_hint_panel"):
 			(ui.minimap_hint_panel as Control).position = Vector2(
-				map_x + (map_d - 118.0) * 0.5, 168)
+				map_x + (map_d - 118.0) * 0.5, m + map_d + 4.0)
 			(ui.minimap_hint_panel as Control).size = Vector2(118, 22)
-		if ui.has("compass_panel"):
-			(ui.compass_panel as Control).position = Vector2(
-				(v.x - 288.0) * 0.5, 12)
-			(ui.compass_panel as Control).size = Vector2(288, 26)
 	if minimap_hint:
-		minimap_hint.position = Vector2(map_x, 170)
+		minimap_hint.position = Vector2(map_x, m + map_d + 6.0)
 		minimap_hint.size = Vector2(map_d, 18)
 	if quest_tracker_ui:
-		quest_tracker_ui.position = Vector2(v.x - m - 216.0, 198)
-		quest_tracker_ui.size = Vector2(216.0, 196.0)
+		quest_tracker_ui.position = Vector2(v.x - m - QUEST_W,
+			m + map_d + 32.0)
+		quest_tracker_ui.size = Vector2(QUEST_W, 196.0)
+	# Top-centre: compass plate + label, boss bar under it.
+	if compass_panel_ui:
+		compass_panel_ui.position = Vector2(
+			(v.x - COMPASS_SIZE.x) * 0.5, 12)
+		compass_panel_ui.size = COMPASS_SIZE
 	if compass_label:
-		compass_label.position = Vector2((v.x - 288.0) * 0.5, 15)
-		compass_label.size = Vector2(288, 22)
+		compass_label.position = Vector2(
+			(v.x - COMPASS_SIZE.x) * 0.5, 16)
+		compass_label.size = Vector2(COMPASS_SIZE.x, 22)
 	if boss_bar_ui:
 		boss_bar_ui.size = Vector2(440.0, clampf(
 			boss_bar_ui.get_combined_minimum_size().y, 64.0, 104.0))
 		boss_bar_ui.position = Vector2(
-			(v.x - boss_bar_ui.size.x) * 0.5, 44)
-	var tray_h := 65.0
+			(v.x - boss_bar_ui.size.x) * 0.5, 48)
+	# Bottom-centre: hotbar tray (54px slots). Centred, but shifted
+	# right rather than ever overlapping the chat panel on narrow
+	# viewports; at 1280 wide the centred tray clears chat by ~90px.
+	var tray_h := 82.0
 	if hotbar_tray_ui:
 		var tray_min := hotbar_tray_ui.get_combined_minimum_size()
 		tray_h = tray_min.y
-		hotbar_tray_ui.position = Vector2((v.x - tray_min.x) * 0.5,
-			v.y - 14.0 - tray_h)
+		var tray_x := (v.x - tray_min.x) * 0.5
+		var chat_right := m + CHAT_W + 8.0
+		if tray_x < chat_right and chat_right + tray_min.x <= v.x - m:
+			tray_x = chat_right
+		hotbar_tray_ui.position = Vector2(tray_x, v.y - m - tray_h)
 		hotbar_tray_ui.size = tray_min
-	var stack_y := v.y - 14.0 - tray_h
+	# Stack above the tray: power hint, message pill, interact plaque.
+	var stack_y := v.y - m - tray_h
+	if power_panel:
+		power_panel.position = Vector2((v.x - 480.0) * 0.5, stack_y - 30.0)
+		power_panel.size = Vector2(480, 26)
 	if power_label:
-		power_label.position = Vector2((v.x - 460.0) * 0.5, stack_y - 24.0)
+		power_label.position = Vector2((v.x - 460.0) * 0.5, stack_y - 27.0)
 		power_label.size = Vector2(460, 20)
 	if message_panel:
 		message_panel.position = Vector2((v.x - 420.0) * 0.5,
-			stack_y - 60.0)
+			stack_y - 70.0)
 		message_panel.size = Vector2(420, 32)
 	if message_label:
 		message_label.position = Vector2((v.x - 400.0) * 0.5,
-			stack_y - 54.0)
+			stack_y - 64.0)
 		message_label.size = Vector2(400, 24)
 	if interact_panel:
-		interact_panel.position = Vector2((v.x - 260.0) * 0.5,
-			stack_y - 98.0)
-		interact_panel.size = Vector2(260, 32)
-	if interact_label:
-		interact_label.position = Vector2((v.x - 250.0) * 0.5,
-			stack_y - 92.0)
-		interact_label.size = Vector2(250, 24)
+		# Label is a child of the plaque; only the plaque is placed.
+		interact_panel.position = Vector2((v.x - 280.0) * 0.5,
+			stack_y - 118.0)
+		interact_panel.size = Vector2(280, 40)
+	# Banners: centred, width clamped to the viewport.
 	if level_banner:
-		level_banner.position = Vector2((v.x - 560.0) * 0.5, 104)
-		level_banner.size = Vector2(560, 100)
+		var banner_w := minf(560.0, v.x - m * 2.0)
+		level_banner.position = Vector2((v.x - banner_w) * 0.5, 104)
+		level_banner.size = Vector2(banner_w, 100)
+	if arrival_banner:
+		var arrival_w := minf(800.0, v.x - m * 2.0)
+		arrival_banner.position = Vector2((v.x - arrival_w) * 0.5, 120)
+		arrival_banner.size = Vector2(arrival_w, 110)
 
 
 func _update_hotbar() -> void:
@@ -5227,7 +5746,7 @@ func _update_bar_ghost(fill: ColorRect, frac: float, delta: float) -> void:
 
 
 func _set_bars_visible(v: bool) -> void:
-	for node in [hp_fill, stamina_fill, mana_fill, xp_fill, stamina_label, power_label,
+	for node in [hp_fill, stamina_fill, mana_fill, xp_fill, stamina_label, power_label, power_panel,
 			objective_label, compass_label, interact_label, hud_frame, hud_label,
 			objective_panel, message_panel, message_label, interact_panel]:
 		if node:
@@ -5240,15 +5759,15 @@ func _set_bars_visible(v: bool) -> void:
 		slot.cd.visible = v
 		slot.count.visible = v
 	for ui in [player_frame_ui, hotbar_tray_ui, quest_tracker_ui,
-			party_frames_ui, minimap_frame_ui]:
+			minimap_frame_ui, chat_panel, compass_panel_ui]:
 		if ui:
 			ui.visible = v
+	if party_frames_ui:
+		party_frames_ui.visible = v and remote_players.size() > 0
 	if minimap_canvas:
 		minimap_canvas.visible = v
 	if minimap_hint:
 		minimap_hint.visible = v
-	if chat_label:
-		chat_label.visible = v
 	if party_label:
 		party_label.visible = v
 	for fill in [hp_fill, stamina_fill, mana_fill, xp_fill, boss_bar_fill]:
@@ -5312,14 +5831,14 @@ func _update_bars(delta := 0.016) -> void:
 		boss_bar_label.text = ("%s — %s" % [boss.villain.name, boss.villain.title]) \
 			if boss.has("villain") else "SKELETON WARRIOR — FLOOR %d BOSS" % floor_num
 	if player_frame_ui:
-		player_frame_ui.set_identity("%s · Floor %d · ◉ %d" % [player_name, floor_num, gold], level)
+		player_frame_ui.set_identity("%s · XP %d/%d" % [player_name, xp, xp_next], level)
 		player_frame_ui.set_values({"hp": hp_frac,
 			"ghost_hp": hp_fill.get_meta("ghost_frac"),
 			"mp": mana / mana_max, "stamina": stamina / stamina_max,
 			"xp": xp_display,
-			"hp_text": "%d/%d" % [int(player_hp), int(player_max_hp)],
-			"mp_text": "%d/%d" % [int(mana), int(mana_max)],
-			"stamina_text": "EXHAUSTED" if exhausted else ""})
+			"hp_text": "HP %d/%d" % [int(player_hp), int(player_max_hp)],
+			"mp_text": "MP %d/%d" % [int(mana), int(mana_max)],
+			"stamina_text": "ST EXHAUSTED" if exhausted else "ST"})
 	if boss_bar_ui:
 		boss_bar_ui.visible = show_boss
 		if show_boss:
@@ -5361,11 +5880,11 @@ func _update_compass() -> void:
 	objective_label.text = "Floor %d · %s  %s %dm" % [floor_num, _objective_text,
 		arrow, int(to_obj.length())]
 	if quest_tracker_ui:
-		var qsig := "%d|%s|%d" % [floor_num, _objective_text, int(to_obj.length())]
+		var qsig := "%d|%s|%s|%d" % [floor_num, _objective_title, _objective_text, int(to_obj.length())]
 		if qsig != _quest_cache:
 			_quest_cache = qsig
 			UiKitRef.update_quest_tracker(quest_tracker_ui,
-				[{"title": "Floor %d" % floor_num, "objective": _objective_text,
+				[{"title": _objective_title, "objective": _objective_text,
 				"distance_m": to_obj.length(), "main": true}])
 
 
@@ -5398,7 +5917,7 @@ func _update_nameplates() -> void:
 			if camera else 99.0
 		label.visible = show_flag and dist > 7.0 and dist < 55.0
 		if label.visible:
-			label.pixel_size = 0.0072 * clampf(dist / 16.0, 0.22, 1.0)
+			label.pixel_size = 0.0052 * clampf(dist / 16.0, 0.30, 1.0)
 			label.modulate.a = clampf(1.6 - dist / 40.0, 0.25, 1.0)
 	for enemy in enemies:
 		var plate: Label3D = enemy.get("nameplate")
@@ -5422,10 +5941,10 @@ func _update_nameplates() -> void:
 
 func _power_display_name() -> String:
 	match selected_power:
-		"frost": return "❄ FROST NOVA"
-		"lightning": return "⚡ LIGHTNING"
+		"frost": return "❄ GLACIAL ARC"
+		"lightning": return "⚡ STORM EDGE"
 		"dash": return "➤ DASH SLASH"
-		_: return "✹ FIREBALL"
+		_: return "⚔ EMBER BLADE"
 
 
 func _update_crosshair() -> void:
@@ -5493,11 +6012,20 @@ func _process(delta: float) -> void:
 			if _banner_timer <= 0.0:
 				level_banner.visible = false
 	_update_day_night(delta)
+	if calendar:
+		calendar.advance_game_seconds(delta)
+		calendar.set_time_of_day(time_of_day)
+		_clock_timer -= delta
+		if clock_hud and _clock_timer <= 0.0:
+			_clock_timer = 0.25
+			clock_hud.set_calendar(calendar,
+				weather.current if weather else "clear", floor_num)
+	_check_fall_death()
 	_update_swarm(delta)
 	if Input.is_key_pressed(KEY_R) and dead:
 		get_tree().reload_current_scene()
 		return
-	if game_state == "creator":
+	if game_state in ["creator", "dive_intro"]:
 		cam_yaw += delta * 0.35
 		cam_distance = 5.2
 		cam_pitch = 0.18
@@ -5507,7 +6035,7 @@ func _process(delta: float) -> void:
 			and not (shop_screen and shop_screen.is_open) \
 			and not (crafting_screen and crafting_screen.is_open()) \
 			and not (skill_tree_screen and skill_tree_screen.visible) \
-			and not (chat_input and chat_input.visible):
+			and not _chat_active:
 		_update_player(delta)
 		_update_enemies(delta)
 		_update_villages(delta)
@@ -5554,6 +6082,25 @@ func _process(delta: float) -> void:
 				message_label.visible = false
 	if interact_panel and interact_label:
 		interact_panel.visible = interact_label.text != "" and game_state == "playing"
+	# Chat idle fade: cheap 4 Hz check, no allocations. Full opacity
+	# while typing and for CHAT_IDLE_FADE s after the last message,
+	# then ease down to CHAT_IDLE_ALPHA.
+	if chat_panel and chat_panel.visible and not _chat_active:
+		_chat_fade_acc += delta
+		if _chat_fade_acc >= 0.25:
+			_chat_idle += _chat_fade_acc
+			_chat_fade_acc = 0.0
+			var target := 1.0
+			if _chat_idle > CHAT_IDLE_FADE:
+				if not _chat_dimmed:
+					_chat_dimmed = true
+					if _chat_kit_active_api:
+						Callable(UiKitRef, "set_chat_active").call(
+							chat_panel, false)
+				target = lerpf(1.0, CHAT_IDLE_ALPHA,
+					clampf((_chat_idle - CHAT_IDLE_FADE) / 1.5, 0.0, 1.0))
+			if absf(chat_panel.modulate.a - target) > 0.01:
+				chat_panel.modulate.a = target
 	for cloud in clouds:
 		cloud.position.x += delta * 0.7
 		if cloud.position.x > player.position.x + 150.0:
@@ -5561,6 +6108,7 @@ func _process(delta: float) -> void:
 			cloud.position.z = player.position.z + randf_range(-130, 130)
 	crosshair_pulse = maxf(0.0, crosshair_pulse - delta * 26.0)
 	_update_nameplates()
+	_update_blob_shadows()
 	_update_trajectory()
 	_update_crosshair()
 	_update_camera(delta)
@@ -5582,6 +6130,20 @@ func _update_swarm(delta: float) -> void:
 	if weather and _weather_timer <= 0.0 and game_state == "playing":
 		_weather_timer = 0.5
 		var biome: Dictionary = _biome_at(player.position)
+		# Seasonal/floor re-roll (round 4): at the existing expiry point,
+		# calendar weights decide instead of weather.gd's own table.
+		if calendar and float(weather.get("_timer")) <= 0.5:
+			weather.day = calendar.day_of_year()
+			var rng := RandomNumberGenerator.new()
+			rng.randomize()
+			var next_state: String = calendar.roll_weather(rng, floor_num)
+			if next_state == weather.current:
+				weather.set("_timer", randf_range(120.0, 240.0))
+			else:
+				weather.force(next_state)
+				_chat_system("Weather: %s · %s" % [
+					BBWorldCalendarRef.weather_label(next_state),
+					calendar.full_text()])
 		var wp: Dictionary = weather.update(0.5, biome.name, floor_num, time_of_day)
 		if environment_ref:
 			environment_ref.fog_density = lerpf(environment_ref.fog_density,
@@ -5750,6 +6312,8 @@ func _update_player(delta: float) -> void:
 			* (0.3 if snare_timer > 0.0 else 1.0) * (0.45 if blocking else 1.0) \
 			* (1.85 if mounted else 1.0)
 		speed *= Terrain.slope_speed_factor(player.position.x, player.position.z, Vector2(move.x, move.z)) if not mounted else 1.0
+		if surface_fx and inside_house.is_empty():
+			speed *= surface_fx.speed_factor_at(player.position)
 		target_velocity = move * speed
 		var turn_rate := 11.0 if sprinting else 9.0
 		var face_dir := forward if aiming else move
@@ -5786,6 +6350,9 @@ func _update_player(delta: float) -> void:
 		if ahead_y - player.position.y > 1.05:
 			var nrm := Vector3(move_velocity.x, 0, move_velocity.z).normalized()
 			move_velocity = move_velocity.slide(nrm)
+	if surface_fx and grounded and not mounted and inside_house.is_empty():
+		move_velocity += surface_fx.slope_slide(
+			Terrain.normal_at(player.position.x, player.position.z)) * delta
 	player.position += move_velocity * delta
 	var speed_now := move_velocity.length()
 	_smoothed_speed = lerpf(_smoothed_speed, speed_now, 1.0 - exp(-7.0 * delta))
@@ -5841,10 +6408,7 @@ func _update_player(delta: float) -> void:
 	elif _smoothed_speed > 0.4:
 		_play_anim(player_anim, "Running_B" if _ninja else "Running_A",
 			clampf(_smoothed_speed / SC.RUN_SPEED, 0.55, 1.85))
-		_step_timer -= delta
-		if _step_timer <= 0.0:
-			_step_timer = 2.9 / maxf(_smoothed_speed, 1.0)
-			_play_sfx("footstep")
+		pass  # footsteps: surface_fx.update_movement below
 	else:
 		_play_anim(player_anim, "Idle")
 	# Open world: no island-edge clamp. Collision vs houses/props/trees.
@@ -5861,6 +6425,11 @@ func _update_player(delta: float) -> void:
 	if knockback_vel.length() > 0.05:
 		player.position += knockback_vel * delta
 		knockback_vel = knockback_vel.lerp(Vector3.ZERO, 1.0 - exp(-8.0 * delta))
+	if surface_fx and inside_house.is_empty():
+		surface_fx.update_movement(player.position, _smoothed_speed,
+			grounded or mounted,
+			Vector3(sin(player.rotation.y), 0, cos(player.rotation.y)),
+			vertical_vel, delta, mounted)
 	attack_timer = maxf(0.0, attack_timer - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
 	if player_hp < player_max_hp:
@@ -6022,6 +6591,8 @@ func _kill_enemy(enemy: Dictionary, credited := true) -> void:
 		kill_id = "floor_boss"
 		if credited:
 			stats.boss_kills = int(stats.boss_kills) + 1
+	if credited and kill_id == "skeleton":
+		_onboard_kill()
 	if credited and quests:
 		for done_id in quests.on_kill(kill_id):
 			stats.quests_done = int(stats.quests_done) + 1
@@ -6165,7 +6736,7 @@ func _update_camera(delta: float = 0.016) -> void:
 	if cape_node and is_instance_valid(cape_node):
 		cape_node.visible = fpp_blend < 0.55
 	if nameplate_label and is_instance_valid(nameplate_label):
-		nameplate_label.visible = dist > 2.4 and fpp_blend < 0.4
+		nameplate_label.visible = false  # self plate hidden (lane K)
 	var offset := Vector3(
 		sin(cam_yaw) * cos(cam_pitch),
 		sin(cam_pitch),
@@ -6232,12 +6803,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		# tilts UP to the sky; mouse down looks at the ground/loot.
 		cam_yaw -= event.relative.x * 0.0042
 		cam_pitch = clampf(cam_pitch + event.relative.y * 0.0036, -1.05, 1.2)
+	if event is InputEventKey and event.pressed \
+			and game_state == "dive_intro" and dive_intro:
+		if event.keycode == KEY_ESCAPE:
+			dive_intro.skip_to("done")
+			return
 	if event is InputEventKey and event.pressed and game_state == "playing":
-		if chat_input and chat_input.visible:
+		if _chat_active:
 			if event.keycode == KEY_ESCAPE:
-				chat_input.visible = false
-				chat_input.release_focus()
-				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+				_close_chat()
 			return
 		if event.keycode == KEY_ESCAPE and inventory_layer and inventory_layer.visible:
 			_toggle_inventory()
@@ -6294,10 +6868,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F9: _load_game()
 			KEY_ALT: _dodge_roll()
 			KEY_ENTER, KEY_KP_ENTER:
-				if chat_input and not chat_input.visible:
-					chat_input.visible = true
-					chat_input.grab_focus()
-					Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+				_open_chat()
 	if map_open and event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
 			map_scale = clampf(map_scale * 1.15, 0.08, 2.2)
@@ -6332,7 +6903,7 @@ func _menu_open() -> bool:
 		or (settings_screen and settings_screen.visible) \
 		or (inventory_layer and inventory_layer.visible) \
 		or (skills_layer and skills_layer.visible) \
-		or (chat_input and chat_input.visible) \
+		or _chat_active \
 		or (shop_screen and shop_screen.is_open) \
 		or (crafting_screen and crafting_screen.is_open()) \
 		or (skill_tree_screen and skill_tree_screen.visible)
@@ -6445,6 +7016,8 @@ func _save_game() -> void:
 		"quests": quests.to_dict() if quests else {},
 		"achievements": achievements.to_dict() if achievements and achievements.has_method("to_dict") else {},
 		"weapon_tier": weapon_tier, "armor_tier": armor_tier,
+		"calendar": calendar.to_dict() if calendar else {},
+		"dive_appearance": dive_appearance, "dive_language": dive_language,
 		"skill_tree": skill_tree.to_dict() if skill_tree else {}}
 	var save_res: Dictionary = BBSaveSystemRef.save_game(1, state)
 	var ok: bool = bool(save_res.get("ok", false))
@@ -6469,6 +7042,15 @@ func _load_game() -> void:
 	var pos: Array = state.get("position", [])
 	if pos.size() == 3:
 		player.position = Vector3(float(pos[0]), float(pos[1]), float(pos[2]))
+	if calendar and state.has("calendar"):
+		calendar.from_dict(state.calendar)
+		if weather:
+			weather.day = calendar.day_of_year()
+	if state.has("dive_appearance"):
+		dive_appearance = (state.dive_appearance as Dictionary).duplicate()
+		for key in dive_appearance:
+			appearance[key] = dive_appearance[key]
+		_build_player()
 	weapon_tier = int(state.get("weapon_tier", 0))
 	armor_tier = int(state.get("armor_tier", 0))
 	if skill_tree and state.has("skill_tree"):
@@ -6626,10 +7208,20 @@ func _update_day_night(delta: float) -> void:
 	time_of_day = fmod(time_of_day + delta / 600.0, 1.0)
 	var sun_angle := (time_of_day - 0.25) * TAU  # sunrise at 0.25
 	var elevation := sin(sun_angle)
+	# Day palettes (lane K): warm morning -> clean warm noon -> amber
+	# dusk, instead of one flat noon grade all day.
+	var elev01 := clampf(elevation, 0.0, 1.0)
+	var dusk_f := clampf(1.0 - absf(elevation) * 3.2, 0.0, 1.0)
+	var morning_f := clampf(1.0 - absf(time_of_day - 0.32) * 9.0, 0.0, 1.0) \
+		* elev01
 	if sun_light:
 		sun_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle), -35.0, 0)
-		sun_light.light_energy = clampf(elevation, 0.0, 1.0) * 0.6
-		sun_light.light_color = Color(1.0, 0.55 + clampf(elevation, 0.0, 1.0) * 0.42, 0.35 + clampf(elevation, 0.0, 1.0) * 0.6)
+		sun_light.light_energy = elev01 * 1.08
+		var noon_col := Color(1.0, 0.91, 0.76)
+		var morning_col := Color(1.0, 0.78, 0.55)
+		var dusk_col := Color(1.0, 0.58, 0.34)
+		sun_light.light_color = noon_col.lerp(morning_col, morning_f * 0.8) \
+			.lerp(dusk_col, dusk_f * 0.85)
 		sun_light.shadow_enabled = elevation > 0.02
 	if moon_light:
 		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
@@ -6642,8 +7234,8 @@ func _update_day_night(delta: float) -> void:
 		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.3, 0.38, 0.45), day)
 		sky_material.ground_horizon_color = sky_material.sky_horizon_color
 	if environment_ref:
-		environment_ref.ambient_light_energy = lerpf(0.14, 0.22, day)
-		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.9, 0.93, 0.97), day).lerp(Color(1.0, 0.7, 0.5), dusk * 0.4)
+		environment_ref.ambient_light_energy = lerpf(0.16, 0.34, day)
+		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.80, 0.85, 0.92), day).lerp(Color(1.0, 0.72, 0.52), dusk * 0.45)
 		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
 	if star_material:
 		star_material.albedo_color.a = clampf(-elevation * 2.5, 0.0, 0.95)
@@ -6734,7 +7326,7 @@ func _try_cast(key: String, mana_cost: float, cooldown: float) -> bool:
 	if game_state != "playing" or dead or won:
 		return false
 	if cooldowns[key] > 0.0:
-		_show_message("%s is on cooldown (%.1fs)." % [key.capitalize(), cooldowns[key]])
+		_show_message("%s is on cooldown (%.1fs)." % [SKILL_NAMES.get(key, key.capitalize()), cooldowns[key]])
 		return false
 	if mana < mana_cost:
 		_show_message("Not enough mana!")
@@ -6746,8 +7338,8 @@ func _try_cast(key: String, mana_cost: float, cooldown: float) -> bool:
 	return true
 
 
-# ---- FPP catapult aiming ----------------------------------------------------
-# Hold RMB: first-person. 1/2/3/F select power. Hold LMB + pull mouse down
+# ---- Sword-skill aiming ---------------------------------------------------
+# Hold RMB: first-person. 1/2/3/F select sword skill. Hold LMB + pull down
 # to charge; release launches on the previewed arc (honest simulation:
 # same origin, speed and gravity as the real projectile).
 
@@ -7014,7 +7606,7 @@ func _cast_fireball() -> void:
 	projectiles.append({"node": node, "vel": proj_vel, "ttl": 2.4,
 		"target": locked_target})
 	crosshair_pulse = 7.0
-	_show_message("Fireball!")
+	_show_message("Ember Blade!")
 
 
 func _explode_fireball(pos: Vector3) -> void:
@@ -7108,7 +7700,7 @@ func _frost_nova_at(centre: Vector3) -> void:
 			enemy.slow_timer = 3.0 * _mod("frost_slow_mult")
 			_damage_enemy(enemy, (26.0 + level * 4.0) * _mod("frost_damage_mult"),
 				d.normalized() * 1.8, Color(0.55, 0.85, 1.0))
-	_show_message("Frost Nova! Enemies slowed.")
+	_show_message("Glacial Arc! Enemies slowed.")
 
 
 func _cast_lightning() -> void:
@@ -7172,7 +7764,7 @@ func _strike_lightning_at(base: Vector3) -> void:
 		if d.length() < 5.0 * _mod("lightning_aoe_mult"):
 			_damage_enemy(enemy, (62.0 + level * 7.0) * _mod("lightning_damage_mult"), Vector3.ZERO,
 				Color(0.75, 0.88, 1.0))
-	_show_message("Lightning Strike!")
+	_show_message("Storm Edge!")
 
 
 func _dash_slash(power_dist := 0.0) -> void:

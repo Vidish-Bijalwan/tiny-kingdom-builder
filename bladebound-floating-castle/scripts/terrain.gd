@@ -172,6 +172,8 @@ static var _n_ridge: FastNoiseLite
 static var _n_mask: FastNoiseLite
 static var _n_detail: FastNoiseLite
 static var _n_moist: FastNoiseLite
+static var _n_micro: FastNoiseLite   # ground micro-relief (bumps/dips)
+static var _n_gully: FastNoiseLite   # erosion channels on steep ground
 static var _road_segs: Array = []    # {a,b,ha,hb} densified, grade-clamped
 # Flat float arrays for the hot path (height() runs ~1k times per chunk;
 # Dictionary/Array-of-Vector2 access in GDScript is the bottleneck).
@@ -210,6 +212,8 @@ static func _ensure() -> void:
 	_n_mask = _noise(4, 0.0011, 2)
 	_n_detail = _noise(5, 0.045, 1)
 	_n_moist = _noise(6, 0.0028, 2)
+	_n_micro = _noise(7, 0.13, 3)    # ~8 m swell + ~2 m detail octaves
+	_n_gully = _noise(8, 0.05, 2)
 	for pad in PADS:
 		_pad_flat.append_array(PackedFloat32Array(
 			[pad[1].x, pad[1].y, pad[2], pad[3], pad[4]]))
@@ -441,10 +445,13 @@ static func _river_near(x: float, z: float) -> Array:
 	return [best_d, best_w, best_hw]
 
 
-# Nearest road point: [distance, road_height] (INF if far).
+# Nearest road point: [distance, road_height, signed_lateral] (INF if
+# far). Signed lateral > 0 = left of travel direction; wheel ruts sit
+# at |lateral| ~= 0.78 m, the grassy crown at 0.
 static func _road_near(x: float, z: float) -> Array:
 	var best_d := INF
 	var best_h := 0.0
+	var best_lat := 0.0
 	var bucket: PackedInt32Array = _road_buckets.get(
 		Vector2i(floori(x / 64.0), floori(z / 64.0)), PackedInt32Array())
 	for i in bucket:
@@ -465,7 +472,9 @@ static func _road_near(x: float, z: float) -> Array:
 		if d < best_d:
 			best_d = d
 			best_h = lerpf(_road_flat[i + 4], _road_flat[i + 5], t)
-	return [best_d, best_h]
+			var seg_len := sqrt(abx * abx + abz * abz)
+			best_lat = (abx * dz - abz * dx) / seg_len if seg_len > 0.001 else 0.0
+	return [best_d, best_h, best_lat]
 
 
 static func _in_bridge_corridor(x: float, z: float) -> bool:
@@ -485,20 +494,27 @@ static func _in_bridge_corridor(x: float, z: float) -> bool:
 	return false
 
 
-# Full height + surface weights: [height, sand_w, dirt_w, moisture].
+# Full height + surface weights:
+# [height, sand_w, dirt_w, moisture, mud_w, gravel_w, rut_w, gully_w].
 # One pass so mesh vertex colours reuse the river/road queries.
-# with_weights=false is the lean path for gameplay sampling.
+# with_weights=false is the lean path for gameplay sampling (height is
+# IDENTICAL either way: micro-relief/ruts/gullies always apply).
 static func _height_info(x: float, z: float, with_weights: bool = true) -> Array:
 	_ensure()
 	var h := _raw_height(x, z)
 	var sand_w := 0.0
 	var dirt_w := 0.0
+	var mud_w := 0.0
+	var gravel_w := 0.0
+	var rut_w := 0.0
+	var gully_w := 0.0
 	# Lake basin + rim.
 	var ldx := x - LAKE_CENTRE.x
 	var ldz := z - LAKE_CENTRE.y
 	var lake_d2 := ldx * ldx + ldz * ldz
+	var lake_d := INF
 	if lake_d2 < LAKE_RADIUS * LAKE_RADIUS * 2.89:
-		var lake_d := sqrt(lake_d2)
+		lake_d = sqrt(lake_d2)
 		var bed := LAKE_BED_Y + pow(clampf(lake_d / LAKE_RADIUS, 0.0, 1.0), 2.0) * 1.6
 		var w := 1.0 - smoothstep(LAKE_RADIUS * 0.72, LAKE_RADIUS * 1.04, lake_d)
 		h = lerpf(h, bed, w)
@@ -507,52 +523,82 @@ static func _height_info(x: float, z: float, with_weights: bool = true) -> Array
 			sand_w = maxf(sand_w, (1.0 - smoothstep(LAKE_RADIUS * 0.86,
 				LAKE_RADIUS * 1.10, lake_d)) * smoothstep(LAKE_WATER_Y - 1.6,
 				LAKE_WATER_Y + 0.5, h))
+			# Wet mud ring at the waterline, gravel just above the sand.
+			mud_w = maxf(mud_w, (1.0 - smoothstep(LAKE_RADIUS * 0.80,
+				LAKE_RADIUS * 0.98, lake_d)) * smoothstep(LAKE_WATER_Y - 0.9,
+				LAKE_WATER_Y + 0.15, h) * (1.0 - smoothstep(
+				LAKE_WATER_Y + 0.25, LAKE_WATER_Y + 0.9, h)))
+			gravel_w = maxf(gravel_w, 0.7 * smoothstep(LAKE_RADIUS * 1.02,
+				LAKE_RADIUS * 1.14, lake_d) * (1.0 - smoothstep(
+				LAKE_RADIUS * 1.18, LAKE_RADIUS * 1.38, lake_d)))
 	var in_bridge := _in_bridge_corridor(x, z)
 	# Roads cut/fill to their grade-clamped profile (not under bridges,
 	# where the channel must stay open below the deck).
 	var road := _road_near(x, z)
-	if road[0] < 11.0:
+	var road_d: float = road[0]
+	if road_d < 11.0:
 		if not in_bridge:
-			var w := pow(1.0 - smoothstep(3.4, 11.0, road[0]), 1.5)
+			var w := pow(1.0 - smoothstep(3.4, 11.0, road_d), 1.5)
 			h = lerpf(h, road[1], w)
 		if with_weights:
-			dirt_w = maxf(dirt_w, 1.0 - smoothstep(2.6, 5.2, road[0]))
+			dirt_w = maxf(dirt_w, 1.0 - smoothstep(2.6, 5.2, road_d))
+			# Gravel shoulder where carts throw stones off the track.
+			gravel_w = maxf(gravel_w, 0.55 * smoothstep(2.8, 3.5, road_d)
+				* (1.0 - smoothstep(4.2, 6.2, road_d)))
 	# Settlement pads AFTER roads (all y=0: existing buildings need no
 	# vertical change; road causeways must not ridge through towns).
 	var pad := _pad_at(x, z)
-	if pad[0] > 0.0:
-		h = lerpf(h, pad[1], pad[0])
+	var pad_w: float = pad[0]
+	if pad_w > 0.0:
+		h = lerpf(h, pad[1], pad_w)
+		if with_weights:
+			# Worn village earth: patchy dirt trodden into the grass,
+			# strongest near the pad centre, noise-broken edges.
+			var worn := 0.5 + 0.5 * _n_moist.get_noise_2d(
+				x * 2.7 + 517.0, z * 2.7 - 233.0)
+			dirt_w = maxf(dirt_w, pad_w * smoothstep(0.42, 0.78, worn) * 0.75)
+			gravel_w = maxf(gravel_w, pad_w * smoothstep(0.72, 0.95, worn) * 0.5)
 	# River valley carve (last word: gorges through hills and pad rims).
 	var river := _river_near(x, z)
-	if river[0] < river[2] + 11.0:
-		if river[0] < river[2] + 5.0:
+	var river_d: float = river[0]
+	if river_d < river[2] + 11.0:
+		if river_d < river[2] + 5.0:
 			var bed_y: float = river[1] - 1.1
 			var cap: float
 			if in_bridge:
 				# Keep town-side banks at pad height beside the deck.
 				cap = lerpf(bed_y, 0.2, smoothstep(river[2] * 0.7,
-					river[2] + 1.6, river[0]))
+					river[2] + 1.6, river_d))
 			else:
 				var bank_y: float = river[1] + 2.2
-				if pad[0] > 0.5:
+				if pad_w > 0.5:
 					bank_y = maxf(bank_y, pad[1])
 				cap = lerpf(bed_y, bank_y, smoothstep(river[2] * 0.4,
-					river[2] + 4.0, river[0]))
+					river[2] + 4.0, river_d))
 			h = minf(h, cap)
-		if not in_bridge and river[0] > river[2] + 0.8 \
-				and (pad[0] < 0.85 or river[1] > pad[1] + 0.5):
+		if not in_bridge and river_d > river[2] + 0.8 \
+				and (pad_w < 0.85 or river[1] > pad[1] + 0.5):
 			# Levee: raised natural bank so plains reaches don't flood
 			# the towpath; no-op inside gorges (terrain already higher).
 			var levee: float = river[1] + 1.45 * exp(
-				-pow((river[0] - (river[2] + 2.6)) / 5.2, 2.0))
+				-pow((river_d - (river[2] + 2.6)) / 5.2, 2.0))
 			h = maxf(h, levee)
 		if with_weights:
 			sand_w = maxf(sand_w, (1.0 - smoothstep(river[2] + 0.5,
-				river[2] + 3.6, river[0])) * smoothstep(river[1] - 1.4,
+				river[2] + 3.6, river_d)) * smoothstep(river[1] - 1.4,
 				river[1] + 0.45, h))
+			# Mud: the wet band right at/below bank waterline.
+			mud_w = maxf(mud_w, (1.0 - smoothstep(river[2] - 0.4,
+				river[2] + 2.4, river_d)) * smoothstep(river[1] - 1.2,
+				river[1] - 0.1, h) * (1.0 - smoothstep(river[1] + 0.35,
+				river[1] + 1.15, h)))
+			gravel_w = maxf(gravel_w, 0.75 * smoothstep(river[2] + 1.8,
+				river[2] + 3.4, river_d) * (1.0 - smoothstep(river[2] + 5.0,
+				river[2] + 8.5, river_d)))
 			dirt_w = maxf(dirt_w, 0.5 * (1.0 - smoothstep(river[2] + 2.0,
-				river[2] + 6.0, river[0])))
+				river[2] + 6.0, river_d)))
 	# Cave hills + entrance aprons.
+	var cave_w := 0.0
 	for i in range(0, _cave_flat.size(), 9):
 		var hdx := x - _cave_flat[i + 5]
 		var hdz := z - _cave_flat[i + 6]
@@ -564,13 +610,62 @@ static func _height_info(x: float, z: float, with_weights: bool = true) -> Array
 		var ad2 := adx * adx + adz * adz
 		if ad2 < 169.0:
 			var w := 1.0 - smoothstep(5.0, 13.0, sqrt(ad2))
+			cave_w = maxf(cave_w, w)
 			h = lerpf(h, _cave_flat[i + 4], w)
 			if with_weights:
 				dirt_w = maxf(dirt_w, w * 0.8)
+				gravel_w = maxf(gravel_w, w * 0.45)
+	# ---- ground detail (round 4: "ground too flat") -------------------
+	# Wheel ruts + crown on dirt roads. Carved into height() itself so
+	# feet/horse/loot dip into the ruts; faded out on settlement pads
+	# (town streets stay level for buildings) and off bridge decks.
+	if road_d < 3.4 and not in_bridge:
+		var lat: float = road[2]
+		var rut := exp(-pow((absf(lat) - 0.78) / 0.36, 2.0))
+		var crown := exp(-pow(lat / 0.55, 2.0))
+		var rut_depth := (1.0 - pad_w) * (1.0 - cave_w)
+		h += (0.028 * crown - 0.078 * rut) * rut_depth
+		rut_w = rut
+		if with_weights:
+			# Compacted dark dirt inside the ruts.
+			dirt_w = maxf(dirt_w, rut * 0.95)
+	# Erosion gullies: anisotropic ridged channels carved into high
+	# ground (shader darkens the same channels on steep faces).
+	if h > 13.0:
+		var gn := 1.0 - absf(_n_gully.get_noise_2d(x * 0.55, z * 0.16))
+		var channel := pow(smoothstep(0.62, 0.96, gn), 2.0)
+		gully_w = channel * smoothstep(13.0, 24.0, h) * (1.0 - pad_w)
+		h -= 0.42 * gully_w
+		if with_weights:
+			gravel_w = maxf(gravel_w, gully_w * 0.65)  # scree in gullies
+	# Micro-relief: small bumps/dips everywhere EXCEPT where feet and
+	# buildings need level ground (pads, road tread, river channel,
+	# lake bed, cave aprons, bridge corridors).
+	var micro_mask := (1.0 - pad_w) * (1.0 - cave_w)
+	if road_d < 9.0:
+		micro_mask *= smoothstep(2.4, 7.0, road_d)
+	if river_d < river[2] + 9.0:
+		micro_mask *= smoothstep(river[2] + 0.5, river[2] + 7.0, river_d)
+	if lake_d < LAKE_RADIUS * 1.35:
+		micro_mask *= smoothstep(LAKE_RADIUS * 0.92, LAKE_RADIUS * 1.30, lake_d)
+	if in_bridge:
+		micro_mask = 0.0
+	if micro_mask > 0.003:
+		# Amplitude grows slightly with altitude (rocky uplands rougher
+		# than meadow), capped so slopes stay walkable.
+		var amp := 0.085 + 0.05 * smoothstep(8.0, 30.0, h)
+		h += _n_micro.get_noise_2d(x, z) * amp * micro_mask
+		h += _n_micro.get_noise_2d(x * 3.1 + 91.0, z * 3.1 - 47.0) \
+			* 0.026 * micro_mask
 	var moisture := 0.5
 	if with_weights:
 		moisture = 0.5 + 0.5 * _n_moist.get_noise_2d(x, z)
-	return [h, sand_w, dirt_w, moisture]
+		# Dry sand patches: wind-blown drifts on dry, gentle lowland.
+		if h > 1.5 and h < 15.0 and pad_w < 0.4:
+			var dry := _n_moist.get_noise_2d(x * 0.8 - 733.0, z * 0.8 + 389.0)
+			sand_w = maxf(sand_w, smoothstep(0.38, 0.72, dry)
+				* (1.0 - moisture) * 1.15 * (1.0 - pad_w))
+	return [h, sand_w, dirt_w, moisture, mud_w, gravel_w, rut_w, gully_w]
 
 
 # ------------------------------------------------------------- sampling --
@@ -594,7 +689,8 @@ static func _info_cached(x: float, z: float) -> PackedFloat32Array:
 	if _grid_cache.size() > 240000:
 		_grid_cache.clear()
 	var info := _height_info(x, z, true)
-	var packed := PackedFloat32Array([info[0], info[1], info[2], info[3]])
+	var packed := PackedFloat32Array([info[0], info[1], info[2], info[3],
+		info[4], info[5], info[6], info[7]])
 	_grid_cache[key] = packed
 	return packed
 
@@ -711,6 +807,9 @@ static func ground_height(x: float, z: float, from_y: float = INF) -> float:
 
 
 ## Full surface classification for scatter rules, footstep audio, AI, map.
+## biome/surface is one of: water|mud|sand|gravel|dirt|grass|rock|snow|wood
+## (wood = bridge deck under the caller's feet; needs pos.y, see
+## surface_name_at). Order mirrors the terrain shader's blend stack.
 static func surface_at(x: float, z: float) -> Dictionary:
 	var info := _height_info(x, z)
 	var h: float = info[0]
@@ -719,21 +818,37 @@ static func surface_at(x: float, z: float) -> Dictionary:
 	var wl := water_level_at(x, z)
 	var depth := (wl - h) if wl > -9000.0 else -1.0
 	var biome := "grass"
-	if depth > 0.25:
+	if depth > 0.06:
 		biome = "water"
+	elif h > 31.0 and slope < 36.0:
+		biome = "snow"
+	elif slope > 37.0:
+		biome = "rock"
+	elif info[4] > 0.42:
+		biome = "mud"
 	elif info[1] > 0.45:
 		biome = "sand"
-	elif slope > 34.0:
-		biome = "rock"
-	elif h > 30.0 and slope < 38.0:
-		biome = "snow"
 	elif info[2] > 0.45:
 		biome = "dirt"
+	elif info[5] > 0.5:
+		biome = "gravel"
 	return {"height": h, "slope_deg": slope, "normal": nrm,
-		"biome": biome, "water_depth": depth, "water_level": wl,
+		"biome": biome, "surface": biome,
+		"water_depth": depth, "water_level": wl,
 		"road_dist": road_distance(x, z), "river_dist": river_distance(x, z),
 		"moisture": info[3], "sand_w": info[1], "dirt_w": info[2],
+		"mud_w": info[4], "gravel_w": info[5], "rut_w": info[6],
+		"gully_w": info[7],
 		"walkable": slope <= MAX_WALK_SLOPE_DEG and depth < 1.1}
+
+
+## Surface name at a world position (footsteps / speed / footprints).
+## pos.y matters only for bridge decks ("wood") and shallow water.
+static func surface_name_at(pos: Vector3) -> String:
+	var deck := bridge_deck_height(pos.x, pos.z)
+	if deck > -9000.0 and pos.y > deck - 1.2:
+		return "wood"
+	return surface_at(pos.x, pos.z).biome
 
 
 ## Slope rules for scatter: no trees on cliffs, rocks love steep ground,
@@ -745,7 +860,14 @@ static func scatter_ok(x: float, z: float, kind: String) -> bool:
 	var wl := water_level_at(x, z)
 	if wl > -9000.0 and wl - h > 0.05:
 		return false
-	if road_distance(x, z) < 5.5:
+	var rd := road_distance(x, z)
+	if kind == "pebble":
+		if rd < 3.1:  # not in the wheel tread itself
+			return false
+	elif kind == "clump" or kind == "twig":
+		if rd < 3.3:
+			return false
+	elif rd < 5.5:
 		return false
 	for i in range(0, _cave_flat.size(), 9):
 		var cdx := x - _cave_flat[i]
@@ -769,6 +891,12 @@ static func scatter_ok(x: float, z: float, kind: String) -> bool:
 				and _n_moist.get_noise_2d(x, z) > -0.24
 		"bush":
 			return slope < 27.0 and h < 32.0
+		"pebble":
+			return slope < 42.0 and h < 46.0
+		"twig":
+			return slope < 30.0 and h < 34.0
+		"clump":
+			return slope < 27.0 and h < 30.0
 	return slope < 30.0
 
 
@@ -793,24 +921,51 @@ uniform sampler2D grass_tex : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D rock_tex : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D sand_tex : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D dirt_tex : repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D gravel_tex : repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D mud_tex : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform sampler2D grass_n : repeat_enable, filter_linear_mipmap;
 uniform sampler2D rock_n : repeat_enable, filter_linear_mipmap;
+uniform sampler2D dirt_n : repeat_enable, filter_linear_mipmap;
 varying vec3 wp;
 varying vec3 wn;
-varying vec4 vcol;
+varying vec4 vcol;   // r=AO/gully shade, g=dirt, b=moisture, a=sand
+varying vec2 vcol2;  // x=mud, y=gravel (UV2 channel)
+float thash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float tnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(thash(i), thash(i + vec2(1, 0)), f.x),
+		mix(thash(i + vec2(0, 1)), thash(i + vec2(1, 1)), f.x), f.y);
+}
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	vcol = COLOR;
+	vcol2 = UV2;
 	TANGENT = vec3(1.0, 0.0, 0.0);
 	BINORMAL = vec3(0.0, 0.0, -1.0);
 }
 void fragment() {
 	float slope = 1.0 - clamp(wn.y, 0.0, 1.0);
-	// Grass: two scales blended by moisture to break tiling.
+	// Noise-broken blend edges: no straight colour-field boundaries.
+	float edge_n = (tnoise(wp.xz * 0.21) - 0.5) * 0.42
+		+ (tnoise(wp.xz * 0.83) - 0.5) * 0.18;
+	float dirt_w = clamp(vcol.g + edge_n * 0.7, 0.0, 1.0);
+	float sand_w = clamp(vcol.a + edge_n, 0.0, 1.0);
+	float mud_w = clamp(vcol2.x + edge_n * 0.8, 0.0, 1.0);
+	float gravel_w = clamp(vcol2.y + edge_n * 0.8, 0.0, 1.0);
+	// Grass: two scales + moisture tint + dry/worn patch breakup.
 	vec3 grass = mix(texture(grass_tex, wp.xz * 0.135).rgb,
 		texture(grass_tex, wp.xz * 0.034 + 0.37).rgb, 0.45);
 	grass *= mix(vec3(1.02, 0.94, 0.66), vec3(0.84, 1.16, 0.86), vcol.b);
+	float patch = tnoise(wp.xz * 0.055 + 4.7);
+	float patch2 = tnoise(wp.xz * 0.16 - 2.3);
+	grass = mix(grass, grass * vec3(1.18, 1.08, 0.62),
+		smoothstep(0.58, 0.85, patch) * (1.0 - vcol.b) * 0.8);  // dry meadow
+	grass = mix(grass, grass * vec3(0.72, 0.88, 0.66),
+		smoothstep(0.55, 0.85, patch2) * vcol.b * 0.55);        // lush hollow
+	grass = mix(grass, vec3(dot(grass, vec3(0.333))), 0.14) * 0.94;
 	// Rock: triplanar so cliffs don't stretch.
 	vec3 bw = pow(abs(wn), vec3(4.0));
 	bw /= (bw.x + bw.y + bw.z);
@@ -818,28 +973,56 @@ void fragment() {
 		+ texture(rock_tex, wp.xz * 0.16).rgb * bw.y
 		+ texture(rock_tex, wp.xy * 0.16).rgb * bw.z;
 	rock *= vec3(0.74, 0.72, 0.70);
+	// Erosion gully streaks running down steep faces.
+	float streak = tnoise(vec2(wp.x * 0.52 + wp.z * 0.31, wp.y * 0.06));
+	float gully = smoothstep(0.60, 0.92, streak)
+		* smoothstep(0.10, 0.30, slope);
+	rock *= 1.0 - gully * 0.25;
+	// Sand with wind ripples (albedo stripes + normal perturbation).
+	float ripple = sin((wp.x * 0.9 + wp.z * 2.6)
+		+ tnoise(wp.xz * 0.14) * 9.0) * 0.5 + 0.5;
 	vec3 sand = texture(sand_tex, wp.xz * 0.16).rgb * vec3(1.02, 0.97, 0.84);
-	vec3 dirt = texture(dirt_tex, wp.xz * 0.15).rgb;
+	sand *= 0.955 + ripple * 0.07;
+	vec3 dirt = mix(texture(dirt_tex, wp.xz * 0.15).rgb,
+		texture(dirt_tex, wp.xz * 0.045 + 0.61).rgb, 0.4);
+	vec3 gravel = texture(gravel_tex, wp.xz * 0.22).rgb;
+	vec3 mud = texture(mud_tex, wp.xz * 0.13).rgb;
 	float rock_w = smoothstep(0.16, 0.40, slope);
-	// High-altitude scree/rock bands even on moderate slopes.
 	rock_w = max(rock_w, smoothstep(24.0, 36.0, wp.y) * 0.55
 		* smoothstep(0.05, 0.22, slope));
-	vec3 col = mix(grass, dirt, clamp(vcol.g, 0.0, 1.0) * 0.9);
-	col = mix(col, sand, clamp(vcol.a, 0.0, 1.0));
+	rock_w = max(rock_w, gully * 0.35);
+	// Blend stack (mirrors Terrain.surface_at classification order).
+	vec3 col = mix(grass, dirt, dirt_w * 0.92);
+	col = mix(col, gravel, gravel_w * 0.9);
+	col = mix(col, sand, sand_w);
+	col = mix(col, mud, mud_w * 0.95);
 	col = mix(col, rock, rock_w);
-	// Snow: high + not too steep, jittered line via moisture channel.
-	float snow_w = smoothstep(30.0, 41.0, wp.y + (vcol.b - 0.5) * 9.0)
-		* smoothstep(0.52, 0.26, slope);
-	col = mix(col, vec3(0.86, 0.90, 0.96), snow_w);
-	// Valley-floor / crevice darkening baked in vertex red channel.
-	col *= 0.82 + 0.18 * vcol.r;
+	// Snow: high + not too steep, jittered line, sparkle variation.
+	float snow_w = smoothstep(30.0, 41.0, wp.y + (vcol.b - 0.5) * 9.0
+		+ edge_n * 3.0) * smoothstep(0.52, 0.26, slope);
+	vec3 snow = vec3(0.86, 0.90, 0.96)
+		* (0.94 + tnoise(wp.xz * 1.7) * 0.10);
+	col = mix(col, snow, snow_w);
+	// Valley-floor / crevice / gully darkening baked in vertex red.
+	col *= 0.78 + 0.22 * vcol.r;
 	ALBEDO = col;
-	ROUGHNESS = mix(0.96, 0.82, snow_w);
-	SPECULAR = 0.12;
-	vec3 nmap = mix(texture(grass_n, wp.xz * 0.135).rgb,
-		texture(rock_n, wp.xz * 0.16).rgb, rock_w);
+	// Wet mud is glossy, sand/dirt matte, snow soft-sheen.
+	ROUGHNESS = mix(0.96, 0.38, mud_w * (1.0 - rock_w));
+	ROUGHNESS = mix(ROUGHNESS, 0.72, snow_w);
+	SPECULAR = mix(0.12, 0.55, mud_w * (1.0 - rock_w));
+	// Normal detail: two grass scales, dirt in ruts/paths, rock on
+	// cliffs, ripple ridges on sand. Stronger than round 3 (flat look).
+	vec3 n_grass = mix(texture(grass_n, wp.xz * 0.135).rgb,
+		texture(grass_n, wp.xz * 0.42 + 0.23).rgb, 0.45);
+	vec3 nmap = mix(n_grass, texture(dirt_n, wp.xz * 0.15).rgb,
+		max(dirt_w, mud_w * 0.6));
+	nmap = mix(nmap, texture(rock_n, wp.xz * 0.16).rgb,
+		max(rock_w, gravel_w * 0.7));
+	vec3 n_sand = normalize(vec3((ripple - 0.5) * 0.55, 0.35, 0.85));
+	nmap = mix(nmap, n_sand * 0.5 + 0.5, sand_w * 0.75);
 	NORMAL_MAP = nmap;
-	NORMAL_MAP_DEPTH = mix(0.35, 0.9, rock_w) * (1.0 - snow_w * 0.8);
+	NORMAL_MAP_DEPTH = mix(0.68, 1.05, rock_w) * (1.0 - snow_w * 0.8)
+		* (1.0 - mud_w * 0.45);
 }
 """
 
@@ -916,6 +1099,16 @@ static func _normal_texture(kind: String) -> Texture2D:
 			var tex := ImageTexture.create_from_image(img)
 			_tex_cache[key] = tex
 			return tex
+	# Procedural kinds (gravel/mud) have no shipped normal map: derive
+	# one from the albedo the same way world_visuals does.
+	if kind == "gravel" or kind == "mud":
+		var alb: Texture2D = WV.texture(kind)
+		var aimg := alb.get_image()
+		if aimg:
+			var ntex: Texture2D = WV._normal_texture(kind,
+				aimg.duplicate(), 1.0)
+			_tex_cache[key] = ntex
+			return ntex
 	# Fallback: flat normal.
 	var flat := Image.create(4, 4, false, Image.FORMAT_RGB8)
 	flat.fill(Color(0.5, 0.5, 1.0))
@@ -937,8 +1130,11 @@ static func material() -> ShaderMaterial:
 	_material.set_shader_parameter("rock_tex", _mip_texture("rock"))
 	_material.set_shader_parameter("sand_tex", _mip_texture("sand"))
 	_material.set_shader_parameter("dirt_tex", _mip_texture("dirt"))
+	_material.set_shader_parameter("gravel_tex", _mip_texture("gravel"))
+	_material.set_shader_parameter("mud_tex", _mip_texture("mud"))
 	_material.set_shader_parameter("grass_n", _normal_texture("grass"))
 	_material.set_shader_parameter("rock_n", _normal_texture("rock"))
+	_material.set_shader_parameter("dirt_n", _normal_texture("dirt"))
 	return _material
 
 
@@ -975,16 +1171,20 @@ static func build_chunk(coord: Vector2i, lod: int) -> MeshInstance3D:
 	heights.resize((n + 2) * (n + 2))
 	var colors := PackedColorArray()
 	colors.resize(n * n)
+	var colors2 := PackedVector2Array()  # mud, gravel (shader UV2)
+	colors2.resize(n * n)
 	for j in n:
 		for i in n:
 			var wx := ox + float(i) * step
 			var wz := oz + float(j) * step
 			var info := _info_cached(wx, wz)
 			heights[(j + 1) * (n + 2) + (i + 1)] = info[0]
-			# r = ambient occlusion-ish (low ground darker), g = dirt,
-			# b = moisture, a = sand. See TERRAIN_SHADER.
+			# r = AO (low ground + gully channels darker), g = dirt,
+			# b = moisture, a = sand; UV2 = (mud, gravel).
 			var ao := clampf(0.55 + info[0] * 0.045, 0.45, 1.0)
+			ao *= 1.0 - info[7] * 0.45
 			colors[j * n + i] = Color(ao, info[2], info[3], info[1])
+			colors2[j * n + i] = Vector2(info[4], info[5])
 	for i in n + 2:
 		heights[i] = height_cached(ox + float(i - 1) * step, oz - step)
 		heights[(n + 1) * (n + 2) + i] = height_cached(
@@ -1043,6 +1243,7 @@ static func build_chunk(coord: Vector2i, lod: int) -> MeshInstance3D:
 			v.z - CHUNK_SIZE * 0.5).normalized()
 		normals.append(out)
 		colors.append(Color(0.4, 0.0, 0.3, 0.0))
+		colors2.append(Vector2.ZERO)
 		uvs.append(uvs[src_idx])
 	for bi in border.size():
 		var a: int = border[bi]
@@ -1056,6 +1257,7 @@ static func build_chunk(coord: Vector2i, lod: int) -> MeshInstance3D:
 	arrays[Mesh.ARRAY_NORMAL] = normals
 	arrays[Mesh.ARRAY_COLOR] = colors
 	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_TEX_UV2] = colors2
 	arrays[Mesh.ARRAY_INDEX] = indices
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
@@ -1108,11 +1310,14 @@ static func chunk_scatter_points(coord: Vector2i,
 	var centre := Vector2((coord.x + 0.5) * CHUNK_SIZE,
 		(coord.y + 0.5) * CHUNK_SIZE)
 	var out := {"trees": [], "rocks": [], "tufts": [], "flowers": [],
-		"bushes": []}
+		"bushes": [], "pebbles": [], "twigs": [], "clumps": []}
 	var plan := [["trees", "tree", rng.randi_range(11, 16), 18.0],
 		["rocks", "rock", rng.randi_range(4, 7), 18.0],
 		["tufts", "grass", 80, 19.5],
-		["flowers", "flower", 12, 19.0]]  # bushes dropped: main never used them
+		["flowers", "flower", 12, 19.0],  # bushes dropped: main never used them
+		["pebbles", "pebble", 70, 19.5],
+		["twigs", "twig", 22, 19.0],
+		["clumps", "clump", 110, 19.5]]
 	for entry in plan:
 		var placed := 0
 		var attempts := 0
@@ -1125,6 +1330,208 @@ static func chunk_scatter_points(coord: Vector2i,
 			out[entry[0]].append(Vector3(px, height(px, pz), pz))
 			placed += 1
 	return out
+
+
+# ------------------------------------------------------- ground detail --
+# Pebbles / twigs / grass clumps: the near-ground layer that stops the
+# surface reading as a smooth painted sheet. Two MultiMesh draw calls
+# per chunk (stones, vegetation), LOD-budgeted: full at LOD0 (player
+# ring), half at LOD1, none at LOD2. Coordinator: add the returned
+# node under the chunk root in _generate_chunk() and rebuild it with
+# the terrain mesh on LOD refresh (see surface_fx integration notes).
+
+static var _detail_meshes: Dictionary = {}
+
+
+static func _detail_mesh(kind: String) -> Mesh:
+	if _detail_meshes.has(kind):
+		return _detail_meshes[kind]
+	var mesh: Mesh
+	if kind == "stone":
+		# Angular pebble: squashed low-poly sphere, vertex-colour tinted.
+		var sm := SphereMesh.new()
+		sm.radius = 0.5
+		sm.height = 0.62
+		sm.radial_segments = 7
+		sm.rings = 4
+		var m := StandardMaterial3D.new()
+		m.albedo_texture = _mip_texture("gravel")
+		m.vertex_color_use_as_albedo = true
+		m.roughness = 0.97
+		m.metallic_specular = 0.14
+		m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		sm.material = m
+		mesh = sm
+	else:
+		# Crossed tapered quads (grass clump / dry twig stalk by tint),
+		# UV.y 0=root..1=tip for WV's wind grass shader.
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for k in 3:
+			var ang := float(k) * PI / 3.0
+			var dir := Vector3(cos(ang), 0, sin(ang))
+			var w := 0.20
+			var h := 0.34
+			var corners := [dir * -w, dir * w,
+				dir * w * 0.5 + Vector3(0, h, 0),
+				dir * -w * 0.5 + Vector3(0, h, 0)]
+			var uvs := [Vector2(0, 0), Vector2(1, 0),
+				Vector2(1, 1), Vector2(0, 1)]
+			for idx in [0, 1, 2, 0, 2, 3]:
+				st.set_uv(uvs[idx])
+				st.set_normal(Vector3.UP)
+				st.add_vertex(corners[idx])
+		mesh = st.commit()
+		mesh.surface_set_material(0, WV.grass_material())
+	_detail_meshes[kind] = mesh
+	return mesh
+
+
+static func _detail_multimesh(mesh: Mesh, transforms: Array,
+		colors: Array) -> MultiMeshInstance3D:
+	if transforms.is_empty():
+		return null
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = transforms.size()
+	for i in transforms.size():
+		mm.set_instance_transform(i, transforms[i])
+		mm.set_instance_color(i, colors[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.visibility_range_end = 105.0
+	mmi.visibility_range_end_margin = 12.0
+	return mmi
+
+
+## Build the ground-detail layer for one chunk. Deterministic per
+## coord. Returns a Node3D positioned at the chunk centre (instances
+## are local), or an empty Node3D at LOD2. Placement follows the
+## surface classification: pebbles favour gravel/dirt/sand/road
+## shoulders, clumps favour grass, twigs near trees/dirt.
+static func build_ground_detail(coord: Vector2i, lod: int) -> Node3D:
+	_ensure()
+	var root := Node3D.new()
+	root.name = "GroundDetail"
+	var centre := Vector3((coord.x + 0.5) * CHUNK_SIZE, 0.0,
+		(coord.y + 0.5) * CHUNK_SIZE)
+	root.position = centre
+	if lod >= 2:
+		return root
+	var scale_n := 1.0 if lod == 0 else 0.45
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(coord) * 1103515245 % 2147483647 + 977
+	var stone_xf: Array = []
+	var stone_col: Array = []
+	var veg_xf: Array = []
+	var veg_col: Array = []
+	# Pre-sample an 11x11 surface grid over the chunk (121 weighted
+	# samples) and reuse it for every placement attempt: per-attempt
+	# _height_info() cost ~15 ms/chunk, the grid brings it under ~7.
+	var grid: Array = []
+	for gz_i in 11:
+		for gx_i in 11:
+			grid.append(_height_info(centre.x - 20.0 + float(gx_i) * 4.0,
+				centre.z - 20.0 + float(gz_i) * 4.0))
+	var targets := {"pebble": int(62.0 * scale_n),
+		"clump": int(98.0 * scale_n), "twig": int(20.0 * scale_n)}
+	for kind in targets:
+		var placed := 0
+		var attempts := 0
+		while placed < targets[kind] and attempts < targets[kind] * 3:
+			attempts += 1
+			var px := centre.x + rng.randf_range(-19.5, 19.5)
+			var pz := centre.z + rng.randf_range(-19.5, 19.5)
+			if road_distance(px, pz) < 3.2:
+				continue
+			var cell_x := clampi(int((px - centre.x + 20.0) / 4.0), 0, 10)
+			var cell_z := clampi(int((pz - centre.z + 20.0) / 4.0), 0, 10)
+			var info: Array = grid[cell_z * 11 + cell_x]
+			if info[0] > 34.0:
+				continue
+			# Slope from grid neighbours (4 m spacing).
+			var hx: float = grid[cell_z * 11 + mini(cell_x + 1, 10)][0] \
+				- grid[cell_z * 11 + maxi(cell_x - 1, 0)][0]
+			var hz: float = grid[mini(cell_z + 1, 10) * 11 + cell_x][0] \
+				- grid[maxi(cell_z - 1, 0) * 11 + cell_x][0]
+			var slope_lim := 1.9 if kind == "pebble" else 1.05  # tan(deg)*8m
+			if sqrt(hx * hx + hz * hz) > slope_lim * 4.0:
+				continue
+			# Lean classification from weights (surface_at() would
+			# re-sample normals/distances ~1k times per chunk).
+			var surf := "grass"
+			if info[4] > 0.42:
+				surf = "mud"
+			elif info[1] > 0.45:
+				surf = "sand"
+			elif info[2] > 0.45:
+				surf = "dirt"
+			elif info[5] > 0.5:
+				surf = "gravel"
+			elif info[0] > 31.0:
+				surf = "snow"
+			# Biome affinity (rejection): pebbles off lush grass,
+			# clumps off sand/rock/mud, twigs anywhere dry-ish.
+			var keep := 1.0
+			if kind == "pebble":
+				keep = 1.0 if surf in ["gravel", "dirt", "sand", "rock"] \
+					else 0.30
+			elif kind == "clump":
+				keep = 1.0 if surf == "grass" else \
+					(0.35 if surf == "dirt" else 0.05)
+			elif surf == "mud" or surf == "water":
+				keep = 0.0
+			if rng.randf() > keep:
+				continue
+			var py := height(px, pz)
+			var wl := water_level_at(px, pz)
+			if wl > -9000.0 and wl - py > 0.05:
+				continue
+			var local := Vector3(px, py, pz) - centre
+			if kind == "pebble":
+				var sc := rng.randf_range(0.10, 0.42)
+				if rng.randf() < 0.08:
+					sc *= 2.1  # occasional chunky stone
+				var basis := Basis(Vector3.UP, rng.randf() * TAU) \
+					.scaled(Vector3(sc * rng.randf_range(0.8, 1.5),
+						sc * rng.randf_range(0.45, 0.8),
+						sc * rng.randf_range(0.8, 1.3)))
+				stone_xf.append(Transform3D(basis,
+					local + Vector3(0, sc * 0.16, 0)))
+				var g := rng.randf_range(0.95, 1.55)
+				stone_col.append(Color(g, g * rng.randf_range(0.94, 1.0),
+					g * rng.randf_range(0.85, 0.96)))
+			elif kind == "clump":
+				var sc2 := rng.randf_range(0.55, 1.15)
+				veg_xf.append(Transform3D(
+					Basis(Vector3.UP, rng.randf() * TAU).scaled(
+						Vector3(sc2, sc2 * rng.randf_range(0.8, 1.4), sc2)),
+					local + Vector3(0, -0.02, 0)))
+				var dry := clampf(1.0 - float(info[3]), 0.0, 1.0)
+				var v := rng.randf_range(1.2, 1.7)
+				veg_col.append(Color(v * (0.85 + dry * 0.45), v,
+					v * (0.85 - dry * 0.25)))
+			else:  # twig: thin dry stalk, brown tint, leaning
+				var sc3 := rng.randf_range(0.35, 0.8)
+				var basis3 := Basis(Vector3.UP, rng.randf() * TAU) \
+					* Basis(Vector3.RIGHT, rng.randf_range(0.5, 1.25))
+				veg_xf.append(Transform3D(basis3.scaled(
+					Vector3(sc3 * 0.35, sc3, sc3 * 0.35)),
+					local + Vector3(0, 0.03, 0)))
+				var b := rng.randf_range(0.7, 1.1)
+				veg_col.append(Color(2.3 * b, 1.55 * b, 0.85 * b))
+			placed += 1
+	var stones := _detail_multimesh(_detail_mesh("stone"), stone_xf, stone_col)
+	if stones:
+		root.add_child(stones)
+	var veg := _detail_multimesh(_detail_mesh("veg"), veg_xf, veg_col)
+	if veg:
+		root.add_child(veg)
+	root.set_meta("instances", stone_xf.size() + veg_xf.size())
+	return root
 
 
 # ------------------------------------------------- water / roads / bridges --
@@ -1254,36 +1661,110 @@ static func build_lake(parent: Node) -> MeshInstance3D:
 	return mi
 
 
-## Dirt road ribbons following the terrain (1 draw call per road).
-## Skips bridge spans (deck mesh covers them) and town pads are crossed
-## at pad height, so roads visibly connect gates to gates.
+const ROAD_SHADER := """
+shader_type spatial;
+render_mode diffuse_burley, specular_schlick_ggx;
+uniform sampler2D dirt_tex : repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D gravel_tex : repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D dirt_n : repeat_enable, filter_linear_mipmap;
+varying vec3 wp;
+varying vec4 vcol;
+varying vec2 ruv;  // x: 0..1 across track, y: metres along track
+float rhash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float rnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(rhash(i), rhash(i + vec2(1, 0)), f.x),
+		mix(rhash(i + vec2(0, 1)), rhash(i + vec2(1, 1)), f.x), f.y);
+}
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vcol = COLOR;
+	ruv = UV;
+	TANGENT = vec3(1.0, 0.0, 0.0);
+	BINORMAL = vec3(0.0, 0.0, -1.0);
+}
+void fragment() {
+	vec3 dirt = mix(texture(dirt_tex, wp.xz * 0.17).rgb,
+		texture(dirt_tex, wp.xz * 0.05 + 0.37).rgb, 0.45);
+	vec3 gravel = texture(gravel_tex, wp.xz * 0.24).rgb;
+	// Wheel ruts at |lateral| 0.78 m of a 5.8 m track -> uv.x 0.366/0.634.
+	float rut = exp(-pow((abs(ruv.x - 0.5) - 0.134) / 0.052, 2.0));
+	float crown = exp(-pow((ruv.x - 0.5) / 0.10, 2.0));
+	// Longitudinal drag streaks + patchy wear along the track.
+	float streak = rnoise(vec2(ruv.x * 26.0, ruv.y * 0.35));
+	float wear = rnoise(vec2(ruv.y * 0.045, ruv.x * 3.0));
+	vec3 col = mix(dirt, gravel, clamp(rut * 0.22 + wear * 0.08, 0.0, 0.5));
+	col *= 1.0 - rut * 0.34;                    // compacted dark ruts
+	col *= 1.0 + crown * 0.05;                  // pale dusty crown
+	col *= 0.88 + streak * 0.22;
+	col = mix(col, vec3(dot(col, vec3(0.333))), 0.10)
+		* vec3(0.94, 0.90, 0.86);
+	col *= vcol.rgb;                            // edge fade to grass tint
+	ALBEDO = col;
+	ROUGHNESS = 0.97;
+	SPECULAR = 0.10;
+	NORMAL_MAP = texture(dirt_n, wp.xz * 0.17).rgb;
+	NORMAL_MAP_DEPTH = 0.75;
+}
+"""
+
+static var _road_material: ShaderMaterial
+
+
+static func road_material() -> ShaderMaterial:
+	if _road_material:
+		return _road_material
+	var sh := Shader.new()
+	sh.code = ROAD_SHADER
+	_road_material = ShaderMaterial.new()
+	_road_material.shader = sh
+	_road_material.set_shader_parameter("dirt_tex", _mip_texture("dirt"))
+	_road_material.set_shader_parameter("gravel_tex", _mip_texture("gravel"))
+	_road_material.set_shader_parameter("dirt_n", _normal_texture("dirt"))
+	return _road_material
+
+
+## Dirt road ribbons with a real cross-section: twin wheel ruts at
+## |lateral| = 0.78 m, pale crown between, gravel shoulders, edges
+## tinted toward grass so the track melts into the terrain dirt blend.
+## Vertices sample height() (which already carves the ruts), so the
+## ribbon, feet and horse all agree. 1 draw call per road.
 static func build_roads(parent: Node) -> Array:
 	_ensure()
 	var made: Array = []
-	var mat: Material = WV.path_material(Color(0.92, 0.88, 0.80), 1.0)
+	var mat: Material = road_material()
+	# Cross-section offsets (m from centreline); dense near the ruts.
+	var offsets := [-2.9, -2.05, -1.35, -0.78, -0.38, 0.0,
+		0.38, 0.78, 1.35, 2.05, 2.9]
+	var across := offsets.size()
 	for road in ROADS:
-		# Densify authored polyline to ~5 m steps.
+		# Densify authored polyline to ~2.5 m steps (ruts follow curves).
 		var pts: Array = []
 		var src: Array = road.pts
 		for i in src.size() - 1:
 			var a: Vector2 = src[i]
 			var b: Vector2 = src[i + 1]
-			var steps := maxi(1, int(ceil(a.distance_to(b) / 5.0)))
+			var steps := maxi(1, int(ceil(a.distance_to(b) / 2.5)))
 			for s in steps:
 				pts.append(a.lerp(b, float(s) / float(steps)))
 		pts.append(src[src.size() - 1])
 		var verts := PackedVector3Array()
 		var normals := PackedVector3Array()
 		var uvs := PackedVector2Array()
+		var colors := PackedColorArray()
 		var indices := PackedInt32Array()
 		var dist := 0.0
-		var vi := 0
+		var row := 0
+		var prev_ok := false
 		for i in pts.size():
 			var p: Vector2 = pts[i]
 			if i > 0:
 				dist += p.distance_to(pts[i - 1])
 			if bridge_deck_height(p.x, p.y) > -9000.0:
-				continue  # deck covers this span; restart strip after
+				prev_ok = false  # deck covers this span; restart after
+				continue
 			var tangent: Vector2
 			if i == 0:
 				tangent = (pts[1] - p).normalized()
@@ -1292,22 +1773,36 @@ static func build_roads(parent: Node) -> Array:
 			else:
 				tangent = (pts[i + 1] - pts[i - 1]).normalized()
 			var side := Vector2(-tangent.y, tangent.x)
-			for sgn in [-1.0, 1.0]:
-				var edge: Vector2 = p + side * (2.9 * sgn)
+			for oi in across:
+				var off: float = offsets[oi]
+				var edge: Vector2 = p + side * off
 				verts.append(Vector3(edge.x,
-					height(edge.x, edge.y) + 0.07, edge.y))
+					height(edge.x, edge.y) + 0.045, edge.y))
 				normals.append(normal_at(edge.x, edge.y))
-				uvs.append(Vector2(0.5 + 0.5 * sgn, dist * 0.14))
-			if vi >= 2 and bridge_deck_height(pts[i - 1].x, pts[i - 1].y) < -9000.0:
-				indices.append_array(PackedInt32Array(
-					[vi - 2, vi - 1, vi, vi - 1, vi + 1, vi]))
-			vi += 2
+				uvs.append(Vector2((off + 2.9) / 5.8, dist))
+				# Vertex tint: dark compacted rut, pale crown, grassy rim.
+				var rut := exp(-pow((absf(off) - 0.78) / 0.36, 2.0))
+				var rim := smoothstep(2.0, 2.9, absf(off))
+				var tint := Color(1.04, 1.0, 0.94).lerp(
+					Color(0.58, 0.50, 0.42), rut)
+				tint = tint.lerp(Color(0.62, 0.74, 0.52), rim * 0.75)
+				colors.append(tint)
+			if prev_ok:
+				var base := (row - 1) * across
+				for oi in across - 1:
+					indices.append_array(PackedInt32Array([
+						base + oi, base + across + oi, base + oi + 1,
+						base + oi + 1, base + across + oi,
+						base + across + oi + 1]))
+			row += 1
+			prev_ok = true
 		if indices.is_empty():
 			continue
 		var arrays: Array = []
 		arrays.resize(Mesh.ARRAY_MAX)
 		arrays[Mesh.ARRAY_VERTEX] = verts
 		arrays[Mesh.ARRAY_NORMAL] = normals
+		arrays[Mesh.ARRAY_COLOR] = colors
 		arrays[Mesh.ARRAY_TEX_UV] = uvs
 		arrays[Mesh.ARRAY_INDEX] = indices
 		var mesh := ArrayMesh.new()

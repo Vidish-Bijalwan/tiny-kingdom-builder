@@ -22,3 +22,11 @@ SHA-256 (as downloaded):
 No other third-party UI assets were added this lane: panels, ornaments,
 map glyphs and icons are procedural code (`scripts/ui_kit.gd`,
 `scripts/map_canvas.gd`, `scripts/crosshair.gd`).
+
+Lane 7 ancient-fantasy redesign (2026-12-19): no new third-party
+assets. Parchment/leather/wood/bronze panel, plaque and slot textures
+are procedural (FastNoiseLite + pixel shading in `scripts/ui_kit.gd`,
+cached once; `scripts/ancient_style_box.gd` 9-slices them). Ornaments
+(ribbons, wax seals, medallions, compass ring, segmented bars) are
+original vector drawing code inspired by the reference batches in
+`references/` — no reference artwork is copied or shipped.

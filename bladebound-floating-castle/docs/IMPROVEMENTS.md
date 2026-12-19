@@ -28,6 +28,22 @@ the tabbed kit chat; compass is kit-panel + label, not the ribbon
 widget; cave interiors use material darkness (no lightmap); chunk
 build is GDScript-bound and time-sliced.
 
+STATUS round 4 (19-20 Dec 2026, integrated): HUD medallion/party
+frames, quest book, tabbed chat, hotbar sword skills (batch14 kit);
+terrain surface physics + footsteps/hoofsteps/landing/footprints/dust
+and per-chunk ground detail with LOD rebuild; world calendar + clock
+HUD above chat + seasonal/floor weather re-roll; floor themes, edge
+guard rails + fall death, Labyrinth Tower landmark beside the boss
+gate; dive intro (command/tunnel/senses/language/welcome/appearance,
+Esc skips) before the creator with height scale applied; Quaternius
+nature/undergrowth + mushrooms mixed into the forest at reduced old
+density, SimpleGrass textured grass partial swap (6,600 tufts total),
+twisted-tree landmark. Flowing Sky vendored but NOT wired (would fight
+day/night ProceduralSky). Full map + honest gaps: docs/MECHANICS-MAP.md.
+Remaining/partial: tower interior/climb, Floor 2 full content,
+appearance recolour/localisation, voice capture, controller, dungeon,
+dedicated server/full MMO, UHD 60 FPS guarantee.
+
 ## A. World visuals — ground, forest, sky (P0)
 1. Replace flat green ground with textured grass (albedo + roughness variation, tiled seamlessly)
 2. Ground colour variation patches (dry grass, moss, dirt) via vertex/noise blending

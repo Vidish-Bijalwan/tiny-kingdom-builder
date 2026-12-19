@@ -34,6 +34,11 @@ Open `project.godot` in Godot 4 and press F5. Create your climber
   click = waypoint, right-click clears) · **I** inventory · **K** skill tree (25 nodes, 1 point/level, free respec)
 - **H** summon/mount horse · **Enter** chat · **Esc** pause / close panel (mouse is freed in menus, recaptured on close)
 - Space jump · R respawn after death
+- **Dive intro** on first start (threshold words → tunnel → senses →
+  language → welcome → appearance); **Esc** skips to the creator.
+  Appearance height scales your climber. Clock/calendar HUD sits above
+  chat (date, season, weather); ground surfaces affect speed/footsteps
+  (mud/sand/water drag, steep slopes slide)
 
 ## World
 - Emberfall Town hub (plaza fountain, clock tower, portal pillars, enterable
@@ -45,6 +50,9 @@ Open `project.godot` in Godot 4 and press F5. Create your climber
   **Aurelion** with a huge enterable palace and the Gilded Throne.
 - Landmarks: Golden World-Tree, Verdant Temple ruins, Ruined Tower,
   Ruined City of Swords, floating islands, waterfalls, distant dragons.
+- Labyrinth Tower stands beside the boss gate; guard rails ring the
+  town-island edge (jumpable, road gaps) — falling from the castle
+  edge is fatal
 - Defeat the Floor Boss to open the gate, press E at the portal to climb to
   the next floor (repeatable, stronger enemies, distinct palettes).
 - 15 named villains/mini-bosses with intro banners, unique abilities and
