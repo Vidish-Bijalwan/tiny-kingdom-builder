@@ -1,0 +1,613 @@
+class_name CombatFX
+extends RefCounted
+## Bladebound combat FX + pure combat-logic helpers (Lane 4).
+##
+## All builders are static, Compatibility-renderer safe (CPUParticles3D,
+## unshaded/additive materials, no GPU particles, no shaders), budgeted
+## (see QUALITY_SCALE / per-effect caps) and auto-free unless documented
+## persistent. The parent passed in must be inside the tree for auto-free
+## timers; builders still return the node if it is not.
+##
+## Coordinator usage:
+##   const CombatFX = preload("res://scripts/combat_fx.gd")  # or class_name
+##   CombatFX.hit_spark(self, pos, dir)
+##   var trail = CombatFX.weapon_trail(self, blade_tip, blade_base, color)
+##   trail.start()  # on swing start; trail.stop() on swing end
+
+## Global particle budget multiplier (settings quality): 0.4 low / 1.0 high.
+static var quality_scale := 1.0
+
+const PARRY_WINDOW := 0.18          ## seconds after block press that parries
+const PARRY_STAGGER := 1.6          ## enemy stagger seconds on parry
+const DODGE_DURATION := 0.42
+const DODGE_IFRAME_START := 0.04
+const DODGE_IFRAME_END := 0.34
+const COMBO_WINDOW := 2.6           ## seconds before combo rank decays away
+
+const STATUS_COLORS := {
+	"burn": Color(1.0, 0.45, 0.12), "freeze": Color(0.55, 0.85, 1.0),
+	"poison": Color(0.45, 0.95, 0.35), "stun": Color(1.0, 0.9, 0.35),
+}
+const STATUS_ICONS := {"burn": "🔥", "freeze": "❄", "poison": "☠", "stun": "✦"}
+const STATUS_NAMES := {"burn": "Burning", "freeze": "Frozen",
+	"poison": "Poisoned", "stun": "Stunned"}
+
+
+static func _budget(n: int) -> int:
+	return maxi(2, int(round(n * clampf(quality_scale, 0.15, 1.5))))
+
+
+static func _auto_free(node: Node, ttl: float) -> void:
+	if ttl > 0.0 and node.is_inside_tree():
+		node.get_tree().create_timer(ttl).timeout.connect(
+			func() -> void: if is_instance_valid(node): node.queue_free())
+
+
+static func _particle_mat(color: Color, tex_path := "") -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	m.albedo_color = color
+	m.no_depth_test = false
+	if tex_path != "" and ResourceLoader.exists(tex_path):
+		m.albedo_texture = load(tex_path)
+	return m
+
+
+static func _burst(parent: Node, pos: Vector3, color: Color, amount: int,
+		lifetime: float, velocity: float, spread: float, direction: Vector3,
+		gravity: Vector3, size: float, tex := "res://assets/vfx/spark_05.png",
+		one_shot := true) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.position = pos
+	p.amount = _budget(amount)
+	p.lifetime = lifetime
+	p.one_shot = one_shot
+	p.explosiveness = 0.9 if one_shot else 0.0
+	p.direction = direction
+	p.spread = spread
+	p.initial_velocity_min = velocity * 0.45
+	p.initial_velocity_max = velocity
+	p.gravity = gravity
+	p.damping_min = 1.5
+	p.damping_max = 3.5
+	p.scale_amount_min = size * 0.55
+	p.scale_amount_max = size
+	p.color = color
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.55, 0.55)
+	quad.material = _particle_mat(color, tex)
+	p.mesh = quad
+	parent.add_child(p)
+	p.emitting = true
+	if one_shot:
+		_auto_free(p, lifetime + 0.45)
+	return p
+
+
+static func _ring(parent: Node, pos: Vector3, color: Color, radius: float,
+		ttl: float, grow: float, flat := true) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = radius * 0.86
+	torus.outer_radius = radius
+	torus.rings = 40
+	torus.ring_segments = 6
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.albedo_color = color
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	torus.material = m
+	mi.mesh = torus
+	mi.position = pos
+	if not flat:
+		mi.rotation_degrees.x = 90.0
+	parent.add_child(mi)
+	if mi.is_inside_tree() and ttl > 0.0:
+		var tw := mi.create_tween().set_parallel(true)
+		tw.tween_property(mi, "scale", Vector3.ONE * grow, ttl) \
+			.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(m, "albedo_color:a", 0.0, ttl)
+		tw.chain().tween_callback(mi.queue_free)
+	return mi
+
+
+# ---------------------------------------------------------------- weapon trail
+## Ribbon trail between two marker nodes (blade tip + base). Call start()
+## when the swing begins, stop() when it ends; the ribbon fades out and
+## frees itself after stop() unless keep_alive. Sampling in _process,
+## capped segments, vertex-colour gradient fade (head bright -> tail clear).
+class WeaponTrail:
+	extends MeshInstance3D
+	var tip: Node3D
+	var base: Node3D
+	var color := Color(0.75, 0.9, 1.0, 0.85)
+	var max_points := 22
+	var keep_alive := false
+	var _points: Array = []  # [{tip: Vector3, base: Vector3, age: float}]
+	var _active := false
+	var _fade := 1.0
+
+	func _init(p_tip: Node3D, p_base: Node3D, p_color: Color) -> void:
+		tip = p_tip
+		base = p_base
+		color = p_color
+		top_level = true
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		m.vertex_color_use_as_albedo = true
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		m.no_depth_test = false
+		material_override = m
+		mesh = ImmediateMesh.new()
+
+	func start() -> void:
+		_active = true
+		_fade = 1.0
+		_points.clear()
+		visible = true
+
+	func stop() -> void:
+		_active = false
+
+	func _process(delta: float) -> void:
+		if _active and is_instance_valid(tip) and is_instance_valid(base):
+			_points.push_front({"tip": tip.global_position,
+				"base": base.global_position, "age": 0.0})
+			while _points.size() > max_points:
+				_points.pop_back()
+		elif not _active:
+			_fade -= delta * 5.0
+			if _fade <= 0.0:
+				if keep_alive:
+					visible = false
+					_points.clear()
+				else:
+					queue_free()
+				return
+		for pt in _points:
+			pt.age += delta
+		_rebuild()
+
+	func _rebuild() -> void:
+		var im := mesh as ImmediateMesh
+		im.clear_surfaces()
+		if _points.size() < 2:
+			return
+		im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+		var n := _points.size()
+		for i in n:
+			var t := float(i) / float(maxi(1, n - 1))  # 0 head -> 1 tail
+			var a := color.a * pow(1.0 - t, 1.6) * _fade
+			var c := Color(color.r, color.g, color.b, a)
+			im.surface_set_color(c)
+			im.surface_add_vertex(_points[i].tip)
+			im.surface_set_color(Color(c.r, c.g, c.b, a * 0.25))
+			im.surface_add_vertex(_points[i].base)
+		im.surface_end()
+
+
+static func weapon_trail(parent: Node, tip: Node3D, base: Node3D,
+		color := Color(0.75, 0.9, 1.0, 0.85)) -> WeaponTrail:
+	var trail := WeaponTrail.new(tip, base, color)
+	parent.add_child(trail)
+	return trail
+
+
+# ------------------------------------------------------------------ hit feedback
+static func hit_spark(parent: Node, pos: Vector3, dir := Vector3.UP,
+		color := Color(1.0, 0.85, 0.45), heavy := false) -> CPUParticles3D:
+	return _burst(parent, pos, color, 26 if heavy else 14, 0.38,
+		6.5 if heavy else 4.5, 65.0, dir.normalized() if dir.length() > 0.01 else Vector3.UP,
+		Vector3(0, -9, 0), 0.5 if heavy else 0.36)
+
+
+static func block_spark(parent: Node, pos: Vector3, dir := Vector3.UP) -> CPUParticles3D:
+	return _burst(parent, pos, Color(1.0, 0.92, 0.6), 18, 0.3, 5.0, 80.0,
+		dir.normalized() if dir.length() > 0.01 else Vector3.UP,
+		Vector3(0, -7, 0), 0.34)
+
+
+## Expanding flash ring + sparks; face the attacker with `facing`.
+static func parry_flash(parent: Node, pos: Vector3, facing := Vector3.FORWARD) -> Node3D:
+	var root := Node3D.new()
+	root.position = pos
+	parent.add_child(root)
+	_ring(root, Vector3.ZERO, Color(1.0, 0.95, 0.65, 0.95), 0.85, 0.32, 2.1, false)
+	_burst(root, Vector3.ZERO, Color(1.0, 0.95, 0.7), 30, 0.42, 7.0, 90.0,
+		facing.normalized() if facing.length() > 0.01 else Vector3.FORWARD,
+		Vector3(0, -5, 0), 0.42, "res://assets/vfx/flare_01.png")
+	_auto_free(root, 0.9)
+	return root
+
+
+static func crit_burst(parent: Node, pos: Vector3, dir := Vector3.UP) -> Node3D:
+	var root := Node3D.new()
+	root.position = pos
+	parent.add_child(root)
+	_burst(root, Vector3.ZERO, Color(1.0, 0.78, 0.25), 34, 0.5, 8.0, 100.0,
+		dir.normalized() if dir.length() > 0.01 else Vector3.UP,
+		Vector3(0, -8, 0), 0.55, "res://assets/vfx/star_01.png")
+	_ring(root, Vector3.ZERO, Color(1.0, 0.8, 0.3, 0.9), 0.7, 0.3, 2.4, false)
+	_auto_free(root, 1.0)
+	return root
+
+
+static func heal_sparkle(parent: Node, pos: Vector3) -> CPUParticles3D:
+	return _burst(parent, pos, Color(0.55, 1.0, 0.65, 0.9), 26, 0.9, 1.6, 35.0,
+		Vector3.UP, Vector3(0, 1.8, 0), 0.4, "res://assets/vfx/magic_01.png")
+
+
+static func level_up_burst(parent: Node, pos: Vector3) -> Node3D:
+	var root := Node3D.new()
+	root.position = pos
+	parent.add_child(root)
+	_burst(root, Vector3(0, 0.3, 0), Color(1.0, 0.88, 0.45), 56, 1.0, 6.5, 26.0,
+		Vector3.UP, Vector3(0, 2.2, 0), 0.8, "res://assets/vfx/star_01.png")
+	_ring(root, Vector3(0, 0.12, 0), Color(1.0, 0.88, 0.45, 0.9), 1.1, 0.7, 2.6)
+	_ring(root, Vector3(0, 0.12, 0), Color(1.0, 0.95, 0.7, 0.7), 0.7, 0.9, 3.2)
+	var light := OmniLight3D.new()
+	light.position = Vector3(0, 2.0, 0)
+	light.light_color = Color(1.0, 0.88, 0.45)
+	light.light_energy = 3.2
+	light.omni_range = 12.0
+	root.add_child(light)
+	if root.is_inside_tree():
+		root.create_tween().tween_property(light, "light_energy", 0.0, 0.8)
+	_auto_free(root, 1.6)
+	return root
+
+
+## Dust kicked along the roll/dash direction. Call repeatedly or once with
+## a longer lifetime; `dir` is travel direction (dust trails behind).
+static func dodge_dust(parent: Node, pos: Vector3, dir: Vector3) -> CPUParticles3D:
+	var back := -dir.normalized() if dir.length() > 0.01 else Vector3.BACK
+	return _burst(parent, pos + Vector3(0, 0.25, 0), Color(0.85, 0.8, 0.7, 0.55),
+		20, 0.6, 2.6, 55.0, back + Vector3.UP * 0.35, Vector3(0, 0.6, 0), 0.85,
+		"res://assets/vfx/smoke_04.png")
+
+
+static func landing_dust(parent: Node, pos: Vector3, fall_speed := 8.0) -> Node3D:
+	var root := Node3D.new()
+	root.position = pos
+	parent.add_child(root)
+	var power := clampf(fall_speed / 14.0, 0.35, 1.6)
+	_burst(root, Vector3(0, 0.2, 0), Color(0.85, 0.8, 0.7, 0.6),
+		int(16 * power) + 6, 0.55, 3.4 * power, 78.0, Vector3.UP,
+		Vector3(0, 0.5, 0), 0.8, "res://assets/vfx/smoke_04.png")
+	_ring(root, Vector3(0, 0.06, 0), Color(0.9, 0.85, 0.75, 0.5), 0.8, 0.45, 2.2 * power)
+	_auto_free(root, 1.1)
+	return root
+
+
+# ---------------------------------------------------------------- status effects
+## Persistent status visual (particles + floating icon label). Free it with
+## stop_status() when the effect ends, or pass duration > 0 to auto-free.
+static func status_effect(parent: Node, pos: Vector3, kind: String,
+		duration := 0.0) -> Node3D:
+	var root := Node3D.new()
+	root.name = "Status_" + kind
+	root.position = pos
+	parent.add_child(root)
+	var color: Color = STATUS_COLORS.get(kind, Color.WHITE)
+	match kind:
+		"burn":
+			_burst(root, Vector3(0, 0.7, 0), color, 30, 0.7, 1.8, 30.0, Vector3.UP,
+				Vector3(0, 2.6, 0), 0.65, "res://assets/vfx/flame_01.png", false)
+		"freeze":
+			_burst(root, Vector3(0, 0.9, 0), color, 22, 0.9, 0.7, 120.0, Vector3.UP,
+				Vector3(0, -0.8, 0), 0.45, "res://assets/vfx/circle_05.png", false)
+			_ring(root, Vector3(0, 0.08, 0), Color(color, 0.55), 0.75, 0.0, 1.0)
+		"poison":
+			_burst(root, Vector3(0, 0.6, 0), color, 20, 1.1, 1.0, 45.0, Vector3.UP,
+				Vector3(0, 1.4, 0), 0.5, "res://assets/vfx/smoke_04.png", false)
+		"stun":
+			_burst(root, Vector3(0, 1.95, 0), color, 14, 0.8, 1.1, 90.0, Vector3.UP,
+				Vector3.ZERO, 0.4, "res://assets/vfx/star_01.png", false)
+		_:
+			_burst(root, Vector3(0, 0.9, 0), color, 16, 0.8, 1.2, 60.0, Vector3.UP,
+				Vector3.ZERO, 0.45, "res://assets/vfx/magic_03.png", false)
+	root.add_child(status_icon_label(kind, Vector3(0, 2.35, 0)))
+	if duration > 0.0:
+		_auto_free(root, duration)
+	return root
+
+
+static func status_icon_label(kind: String, offset := Vector3(0, 2.35, 0)) -> Label3D:
+	var label := Label3D.new()
+	label.text = "%s %s" % [STATUS_ICONS.get(kind, "✦"), STATUS_NAMES.get(kind, kind)]
+	label.font_size = 64
+	label.pixel_size = 0.006
+	label.modulate = STATUS_COLORS.get(kind, Color.WHITE)
+	label.outline_size = 10
+	label.outline_modulate = Color(0, 0, 0, 0.85)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.position = offset
+	return label
+
+
+static func stop_status(node: Node) -> void:
+	if is_instance_valid(node):
+		node.queue_free()
+
+
+# -------------------------------------------------------------------- boss aura
+class BossAura:
+	extends Node3D
+	var ring: MeshInstance3D
+	var particles: CPUParticles3D
+	var light: OmniLight3D
+	var _t := 0.0
+	var base_energy := 1.6
+
+	func _process(delta: float) -> void:
+		_t += delta
+		if ring:
+			ring.rotation.y += delta * 0.9
+			var s := 1.0 + sin(_t * 2.4) * 0.05
+			ring.scale = Vector3(s, 1.0, s)
+		if light:
+			light.light_energy = base_energy * (0.85 + 0.3 * sin(_t * 3.1))
+
+	func set_enraged(on: bool) -> void:
+		base_energy = 2.8 if on else 1.6
+		if particles:
+			particles.amount = CombatFX._budget(64 if on else 40)
+
+
+## Persistent aura: rotating ground ring + rising particles + pulsing light.
+## Parent it to the boss node (pos = local offset). Free when boss dies.
+static func boss_aura(parent: Node, pos := Vector3.ZERO,
+		color := Color(1.0, 0.4, 0.25), radius := 2.2) -> BossAura:
+	var aura := BossAura.new()
+	aura.position = pos
+	parent.add_child(aura)
+	aura.ring = _ring(aura, Vector3(0, 0.1, 0), Color(color, 0.8), radius, 0.0, 1.0)
+	aura.particles = _burst(aura, Vector3(0, 0.4, 0), Color(color, 0.85), 40, 1.2,
+		2.2, 38.0, Vector3.UP, Vector3(0, 1.6, 0), 0.6,
+		"res://assets/vfx/flame_03.png", false)
+	aura.particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	aura.particles.emission_sphere_radius = radius * 0.7
+	aura.light = OmniLight3D.new()
+	aura.light.position = Vector3(0, 1.8, 0)
+	aura.light.light_color = color
+	aura.light.light_energy = aura.base_energy
+	aura.light.omni_range = radius * 4.5
+	aura.add_child(aura.light)
+	return aura
+
+
+# --------------------------------------------------------------- dash afterimage
+static func ghost_material(color := Color(0.55, 0.85, 1.0), alpha := 0.45) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.albedo_color = Color(color.r, color.g, color.b, alpha)
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+## Transparent duplicate of every MeshInstance3D under `source`, frozen at
+## its current pose/transform, fading out over ttl. Call every 0.03-0.05 s
+## during a dash for a trail of ghosts.
+static func spawn_afterimage(parent: Node, source: Node3D,
+		color := Color(0.55, 0.85, 1.0), ttl := 0.35) -> Node3D:
+	var root := Node3D.new()
+	root.global_transform = source.global_transform if source.is_inside_tree() else source.transform
+	parent.add_child(root)
+	var mat := ghost_material(color)
+	_copy_meshes(source, source, root, mat)
+	if root.is_inside_tree():
+		var tw := root.create_tween()
+		tw.tween_property(mat, "albedo_color:a", 0.0, ttl)
+		tw.tween_callback(root.queue_free)
+	return root
+
+
+static func _copy_meshes(node: Node, source_root: Node3D, into: Node3D,
+		mat: Material) -> void:
+	if node is MeshInstance3D:
+		var dup := MeshInstance3D.new()
+		dup.mesh = (node as MeshInstance3D).mesh
+		dup.material_override = mat
+		dup.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if node.is_inside_tree() and source_root.is_inside_tree():
+			dup.transform = source_root.global_transform.affine_inverse() \
+				* (node as Node3D).global_transform
+		else:
+			dup.transform = (node as Node3D).transform
+		into.add_child(dup)
+	for child in node.get_children():
+		_copy_meshes(child, source_root, into, mat)
+
+
+# ==================================================================== LOGIC ====
+## Style rank from combo hits + accumulated score. Thresholds tuned so a
+## 3-hit sword combo alone reaches C; sustained aggression reaches S.
+static func rank_for(hits: int, score: float) -> String:
+	var v := hits * 10.0 + score
+	if v >= 420.0: return "S"
+	if v >= 260.0: return "A"
+	if v >= 150.0: return "B"
+	if v >= 70.0: return "C"
+	return "D"
+
+
+static func rank_color(rank: String) -> Color:
+	return {"D": Color(0.75, 0.78, 0.85), "C": Color(0.55, 0.9, 0.6),
+		"B": Color(0.45, 0.75, 1.0), "A": Color(1.0, 0.75, 0.3),
+		"S": Color(1.0, 0.45, 0.35)}.get(rank, Color.WHITE)
+
+
+static func rank_multiplier(rank: String) -> float:
+	return {"D": 1.0, "C": 1.05, "B": 1.12, "A": 1.2, "S": 1.35}.get(rank, 1.0)
+
+
+## Stateful combo tracker (one per player). Feed hits with elapsed time;
+## call tick() each frame to decay. Pure logic, no nodes.
+class ComboTracker:
+	extends RefCounted
+	var hits := 0
+	var score := 0.0
+	var best_rank := "D"
+	var _last_hit := -999.0
+
+	func register_hit(now: float, damage: float, crit := false,
+			kill := false) -> Dictionary:
+		if now - _last_hit > CombatFX.COMBO_WINDOW:
+			hits = 0
+			score = 0.0
+		_last_hit = now
+		hits += 1
+		score += damage * (2.0 if crit else 1.0) + (40.0 if kill else 0.0)
+		var rank := CombatFX.rank_for(hits, score)
+		if "DCBAS".find(rank) > "DCBAS".find(best_rank):
+			best_rank = rank
+		return {"hits": hits, "score": score, "rank": rank,
+			"multiplier": CombatFX.rank_multiplier(rank)}
+
+	func tick(now: float) -> bool:  # returns true if combo just expired
+		if hits > 0 and now - _last_hit > CombatFX.COMBO_WINDOW:
+			hits = 0
+			score = 0.0
+			return true
+		return false
+
+	func time_left(now: float) -> float:
+		return clampf(CombatFX.COMBO_WINDOW - (now - _last_hit), 0.0,
+			CombatFX.COMBO_WINDOW)
+
+	func rank() -> String:
+		return CombatFX.rank_for(hits, score)
+
+
+## True if a hit landing at hit_time is parried by a block pressed at
+## block_press_time (fresh press only — holding block does not parry).
+static func is_parry(block_press_time: float, hit_time: float,
+		window := PARRY_WINDOW) -> bool:
+	var dt := hit_time - block_press_time
+	return dt >= 0.0 and dt <= window
+
+
+## Full block resolution: {result: parry|block|hit, damage_mult, stagger}
+static func resolve_block(blocking: bool, block_press_time: float,
+		hit_time: float, shield_reduction := 0.78) -> Dictionary:
+	if blocking and is_parry(block_press_time, hit_time):
+		return {"result": "parry", "damage_mult": 0.0, "stagger": PARRY_STAGGER}
+	if blocking:
+		return {"result": "block", "damage_mult": 1.0 - shield_reduction,
+			"stagger": 0.0}
+	return {"result": "hit", "damage_mult": 1.0, "stagger": 0.0}
+
+
+## Dodge-roll phase at elapsed seconds since roll start.
+static func dodge_phase(elapsed: float) -> Dictionary:
+	if elapsed < 0.0 or elapsed > DODGE_DURATION:
+		return {"phase": "none", "invulnerable": false, "speed_mult": 1.0}
+	var inv := elapsed >= DODGE_IFRAME_START and elapsed <= DODGE_IFRAME_END
+	var speed := 2.1 if elapsed < DODGE_DURATION * 0.55 else 1.15
+	return {"phase": "roll", "invulnerable": inv, "speed_mult": speed,
+		"progress": elapsed / DODGE_DURATION}
+
+
+static func dodge_invulnerable(elapsed: float) -> bool:
+	return bool(dodge_phase(elapsed).invulnerable)
+
+
+## Hit-stop seconds + camera shake (0..1) + knockback scale for a hit.
+static func impact_feel(damage: float, crit := false, kill := false,
+		boss_target := false) -> Dictionary:
+	var w := clampf(damage / 60.0, 0.0, 1.6)
+	if crit: w *= 1.5
+	if kill: w *= 1.4
+	return {
+		"hitstop": clampf(0.02 + w * 0.045, 0.0, 0.11) if damage >= 18.0 else 0.0,
+		"shake": clampf(0.08 + w * 0.4, 0.0, 0.85),
+		"knockback_mult": (0.3 if boss_target else 1.0) * clampf(0.7 + w * 0.6, 0.7, 1.9),
+	}
+
+
+## Pure enemy-AI decision. ctx keys (all optional except dist):
+##   dist, hp_frac, home_dist, aggro_range=17, leash_range=42, attack_range=1.7,
+##   attack_cd, ranged=false, preferred_range=11, telegraph_time=0.9,
+##   telegraph_elapsed=-1 (set while winding up), allies_near=0, pack_index=0,
+##   pack_size=1, flee_threshold=0.18, stunned=false, boss=false, enraged=false
+## Returns {state, speed_mult, face_player, slot_angle} where state is one of
+## stunned|flee|leash_return|patrol|chase|pack_flank|attack|
+## ranged_telegraph|ranged_fire|ranged_kite.
+static func decide_enemy_state(ctx: Dictionary) -> Dictionary:
+	var dist: float = ctx.get("dist", 999.0)
+	var hp_frac: float = ctx.get("hp_frac", 1.0)
+	var aggro: float = ctx.get("aggro_range", 26.0 if ctx.get("boss", false) else 17.0)
+	var leash: float = ctx.get("leash_range", 46.0)
+	var home_dist: float = ctx.get("home_dist", 0.0)
+	var out := {"state": "patrol", "speed_mult": 0.35, "face_player": false,
+		"slot_angle": 0.0}
+	if ctx.get("stunned", false):
+		out.state = "stunned"; out.speed_mult = 0.0; return out
+	if home_dist > leash and dist > aggro * 0.6:
+		out.state = "leash_return"; out.speed_mult = 1.15; return out
+	if dist > aggro:
+		return out  # patrol / idle around home
+	out.face_player = true
+	if hp_frac <= float(ctx.get("flee_threshold", 0.18)) and not ctx.get("boss", false):
+		out.state = "flee"; out.speed_mult = 1.35; return out
+	if ctx.get("ranged", false):
+		var pref: float = ctx.get("preferred_range", 11.0)
+		var tele: float = ctx.get("telegraph_elapsed", -1.0)
+		if tele >= 0.0:
+			out.state = "ranged_fire" if tele >= float(ctx.get("telegraph_time", 0.9)) \
+				else "ranged_telegraph"
+			out.speed_mult = 0.0
+			return out
+		if dist < pref * 0.55:
+			out.state = "ranged_kite"; out.speed_mult = 1.1; return out
+		if float(ctx.get("attack_cd", 0.0)) <= 0.0 and dist <= pref * 1.6:
+			out.state = "ranged_telegraph"; out.speed_mult = 0.0; return out
+		out.state = "chase"; out.speed_mult = 0.9; return out
+	var attack_range: float = ctx.get("attack_range", 2.9 if ctx.get("boss", false) else 1.7)
+	if dist <= attack_range and float(ctx.get("attack_cd", 0.0)) <= 0.0:
+		out.state = "attack"; out.speed_mult = 0.0; return out
+	var pack_size: int = ctx.get("pack_size", 1)
+	if pack_size > 1 and dist > attack_range and dist < aggro * 0.8:
+		out.state = "pack_flank"
+		out.speed_mult = 1.0
+		out.slot_angle = TAU * float(ctx.get("pack_index", 0)) / float(pack_size)
+		return out
+	out.state = "chase"
+	out.speed_mult = 1.3 if ctx.get("enraged", false) else 1.0
+	return out
+
+
+## World offset for pack member i of n around the player (flank slots).
+static func pack_slot_offset(index: int, count: int, radius: float,
+		player_facing_yaw: float) -> Vector3:
+	if count <= 1:
+		return Vector3(sin(player_facing_yaw), 0, cos(player_facing_yaw)) * radius
+	var a := player_facing_yaw + TAU * float(index) / float(count)
+	return Vector3(sin(a), 0, cos(a)) * radius
+
+
+static func flee_direction(enemy_pos: Vector3, player_pos: Vector3,
+		home_pos: Vector3) -> Vector3:
+	var away := enemy_pos - player_pos
+	away.y = 0
+	var home := home_pos - enemy_pos
+	home.y = 0
+	var dir := away.normalized() * 0.75 + home.normalized() * 0.45
+	return dir.normalized() if dir.length() > 0.01 else Vector3.FORWARD
+
+
+## 0..1 telegraph progress + whether the shot should release this frame.
+static func telegraph_progress(elapsed: float, duration := 0.9) -> Dictionary:
+	var p := clampf(elapsed / maxf(duration, 0.01), 0.0, 1.0)
+	return {"progress": p, "release": p >= 1.0,
+		"flash": p > 0.75 and fmod(elapsed * 10.0, 2.0) < 1.0}
