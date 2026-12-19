@@ -9,8 +9,8 @@ const WORLD_RADIUS := 46.0
 
 var camera: Camera3D
 var cam_yaw := 0.6
-var cam_pitch := 0.42
-var cam_distance := 13.0
+var cam_pitch := 0.32
+var cam_distance := 9.5
 var dragging := false
 
 var player: Node3D
@@ -216,8 +216,8 @@ func _build_world() -> void:
 		colliders.append({"pos": rock_pos, "radius": 1.1})
 	for i in 14:
 		var cloud := _model("res://assets/kaykit/nature/cloud_%s.gltf" % ("big" if i % 2 == 0 else "small"),
-			Vector3(randf_range(-80, 80), randf_range(-16, 14), randf_range(-80, 80)),
-			0.0, randf_range(2.5, 4.5))
+			Vector3(randf_range(-90, 90), randf_range(-14, 26), randf_range(-90, 90)),
+			0.0, randf_range(1.8, 3.2))
 		if cloud:
 			clouds.append(cloud)
 
@@ -235,8 +235,8 @@ func _build_player() -> void:
 	_box(player, Vector3(0, 1.52, 0), Vector3(0.66, 0.18, 0.44), coat.lightened(0.18))
 	_box(player, Vector3(0, 0.62, 0.21), Vector3(0.5, 0.12, 0.03), Color(0.55, 0.42, 0.2))
 	_sphere(player, Vector3(0, 1.85, 0), 0.27, skin)
-	_box(player, Vector3(0, 2.04, -0.04), Vector3(0.57, 0.24, 0.57), hair)
-	_box(player, Vector3(0, 1.9, -0.24), Vector3(0.57, 0.5, 0.12), hair)
+	_box(player, Vector3(0, 2.06, -0.06), Vector3(0.56, 0.2, 0.54), hair)
+	_box(player, Vector3(0, 1.88, -0.25), Vector3(0.54, 0.44, 0.1), hair)
 	_sphere(player, Vector3(-0.1, 1.87, 0.24), 0.035, Color(0.05, 0.05, 0.05))
 	_sphere(player, Vector3(0.1, 1.87, 0.24), 0.035, Color(0.05, 0.05, 0.05))
 	_box(player, Vector3(-0.18, 0.28, 0), Vector3(0.24, 0.56, 0.3), Color(0.16, 0.16, 0.22))
@@ -306,7 +306,7 @@ func _build_creator() -> void:
 	title.text = "BLADEBOUND"
 	var sub := _label(creator_layer, Vector2(340, 92), 21)
 	sub.text = "Floating Castle — Character Creation"
-	creator_info = _label(creator_layer, Vector2(440, 470), 22)
+	creator_info = _label(creator_layer, Vector2(440, 500), 20)
 	creator_info.size = Vector2(400, 110)
 	creator_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var rows := [["Hair", "hair"], ["Coat", "coat"], ["Skin", "skin"], ["Weapon", "weapon"]]
@@ -331,6 +331,8 @@ func _build_creator() -> void:
 	dive_label.size = Vector2(800, 80)
 	dive_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_refresh_creator_info()
+	hud_label.visible = false
+	boss_label.visible = false
 
 
 func _cycle_appearance(key: String) -> void:
@@ -341,6 +343,8 @@ func _cycle_appearance(key: String) -> void:
 	appearance[key] = (appearance[key] + 1) % count
 	_build_player()
 	_refresh_creator_info()
+	hud_label.visible = false
+	boss_label.visible = false
 	_play_sfx("metal_click")
 
 
@@ -365,14 +369,16 @@ func _update_dive(delta: float) -> void:
 		"LOADING FLOOR 1 — STARTER TOWN", "WELCOME TO BLADEBOUND"]
 	var idx := mini(int(dive_timer / 0.85), lines.size() - 1)
 	dive_label.text = lines[idx]
-	cam_distance = lerpf(9.0, 13.0, clampf(dive_timer / 3.4, 0.0, 1.0))
+	cam_distance = lerpf(7.0, 9.5, clampf(dive_timer / 3.4, 0.0, 1.0))
 	cam_yaw += delta * 0.7
 	if dive_timer > 3.4:
 		game_state = "playing"
 		creator_layer.visible = false
+		hud_label.visible = true
+		boss_label.visible = true
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		cam_yaw = 0.0
-		cam_pitch = 0.42
+		cam_pitch = 0.32
 		player.rotation.y = PI
 		_show_message("Floor 1 — defeat monsters to gain XP, level up, then face the Floor Boss at the gate!")
 		_burst(player.position + Vector3(0, 1.6, 0), Color(0.5, 0.85, 1.0))
