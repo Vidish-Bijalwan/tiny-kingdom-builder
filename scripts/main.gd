@@ -61,6 +61,9 @@ var resource_label: Label
 var objective_label: Label
 var message_label: Label
 var build_buttons := {}
+var animated_parts: Array = []  # {node, kind, phase} windmill fans, saws, tower tops
+var sway_trees: Array = []
+var drifting_clouds: Array = []
 
 
 func _ready() -> void:
@@ -148,6 +151,10 @@ func _tile_model(path: String, pos: Vector3, rot_y := 0.0, scale_factor := TILE,
 		for node in tile.find_children("*", "MeshInstance3D", true, false):
 			(node as MeshInstance3D).material_override = _mat(tint)
 	add_child(tile)
+	if "tree_single" in path:
+		sway_trees.append({"node": tile, "phase": randf() * TAU})
+	elif "cloud" in path:
+		drifting_clouds.append(tile)
 
 
 func _build_world() -> void:
@@ -382,6 +389,12 @@ func _place(type: String, cell: Vector2i, free := false) -> bool:
 	node.rotation.y = [0.0, PI / 2, PI, -PI / 2][randi() % 4] if type == "house" else 0.0
 	add_child(node)
 	occupied[cell] = {"type": type, "node": node}
+	if not free:
+		node.scale = Vector3.ONE * 0.05
+		var tween := create_tween()
+		tween.tween_property(node, "scale", Vector3.ONE, 0.45) \
+			.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_register_animated_parts(node, type)
 	if type == "house":
 		_spawn_villager()
 		_spawn_villager()
@@ -391,6 +404,83 @@ func _place(type: String, cell: Vector2i, free := false) -> bool:
 		_play_tone(520.0, 0.1)
 		_burst(node.position + Vector3(0, 0.6, 0), Color(0.85, 0.75, 0.5))
 	return true
+
+
+func _register_animated_parts(node: Node3D, type: String) -> void:
+	for child in node.find_children("*", "Node3D", true, false):
+		var n := child as Node3D
+		if "fan" in n.name:
+			animated_parts.append({"node": n, "kind": "fan", "phase": randf() * TAU})
+		elif "saw" in n.name:
+			animated_parts.append({"node": n, "kind": "saw", "phase": randf() * TAU})
+		elif "tower" in n.name and "top" in n.name:
+			animated_parts.append({"node": n, "kind": "tower_top", "phase": randf() * TAU})
+	# Chimney smoke for lived-in / working buildings.
+	match type:
+		"house":
+			_add_smoke(node, Vector3(0.35, 1.75, 0.1))
+		"keep":
+			_add_smoke(node, Vector3(0.6, 5.6, 0.2))
+		"lumber", "quarry":
+			_add_smoke(node, Vector3(-0.4, 1.6, -0.3))
+		"tavern", "blacksmith":
+			_add_smoke(node, Vector3(0.3, 2.0, 0.0))
+
+
+func _add_smoke(parent: Node3D, pos: Vector3) -> void:
+	var particles := CPUParticles3D.new()
+	particles.position = pos
+	particles.amount = 9
+	particles.lifetime = 2.4
+	particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	particles.emission_sphere_radius = 0.12
+	particles.direction = Vector3(0.25, 1, 0.05)
+	particles.spread = 14.0
+	particles.initial_velocity_min = 0.55
+	particles.initial_velocity_max = 0.85
+	particles.gravity = Vector3(0.18, 0.25, 0)
+	particles.scale_amount_min = 0.14
+	particles.scale_amount_max = 0.3
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(0.92, 0.92, 0.94, 0.5))
+	ramp.set_color(1, Color(0.92, 0.92, 0.94, 0.0))
+	particles.color_ramp = ramp
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.5
+	mesh.height = 1.0
+	mesh.radial_segments = 8
+	mesh.rings = 4
+	var mat := StandardMaterial3D.new()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(1, 1, 1, 0.55)
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mesh.material = mat
+	particles.mesh = mesh
+	parent.add_child(particles)
+	particles.emitting = true
+
+
+func _update_animations(delta: float) -> void:
+	for part in animated_parts:
+		var node: Node3D = part.node
+		if not is_instance_valid(node):
+			continue
+		match part.kind:
+			"fan":  # windmill blades
+				node.rotate_object_local(Vector3.FORWARD, delta * 1.6)
+			"saw":  # lumbermill saw blade
+				node.rotate_object_local(Vector3.RIGHT, delta * 7.0)
+			"tower_top":  # lookout slowly scanning
+				node.rotation.y = sin(_elapsed * 0.45 + part.phase) * 0.7
+	for tree in sway_trees:
+		var node: Node3D = tree.node
+		if is_instance_valid(node):
+			node.rotation.z = sin(_elapsed * 1.1 + tree.phase) * 0.022
+	for cloud in drifting_clouds:
+		if is_instance_valid(cloud):
+			cloud.position.x += delta * 0.55
+			if cloud.position.x > 55.0:
+				cloud.position.x = -55.0
 
 
 func _demolish(cell: Vector2i) -> void:
@@ -514,6 +604,7 @@ func _process(delta: float) -> void:
 		tick_timer = 0.0
 		_tick()
 	_update_villagers(delta, _elapsed)
+	_update_animations(delta)
 	_pan_camera(delta)
 	_update_ghost()
 
