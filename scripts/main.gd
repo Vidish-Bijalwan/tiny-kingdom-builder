@@ -578,7 +578,7 @@ func _burst(pos: Vector3, color: Color) -> void:
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = color
 	mesh.material = mat
-	particles.draw_pass_1 = mesh
+	particles.mesh = mesh
 	add_child(particles)
 	particles.emitting = true
 	get_tree().create_timer(0.9).timeout.connect(particles.queue_free)
