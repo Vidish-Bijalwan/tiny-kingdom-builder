@@ -104,7 +104,7 @@ const COL_WAX := Color(0.55, 0.12, 0.10)
 
 
 ## Outer screen panel: aged parchment, ornate bronze border.
-func _outer_panel_style() -> StyleBoxFlat:
+func _outer_panel_style() -> StyleBox:
 	return UiKit.panel_style(true, true)
 
 

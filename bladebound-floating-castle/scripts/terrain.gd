@@ -1065,7 +1065,7 @@ static func build_chunk(coord: Vector2i, lod: int) -> MeshInstance3D:
 	mi.position = Vector3(ox, 0.0, oz)
 	mi.set_meta("coord", coord)
 	mi.set_meta("lod", lod)
-	mi.set_meta("triangles", indices.size() / 3)
+	mi.set_meta("triangles", int(indices.size() / 3.0))
 	return mi
 
 

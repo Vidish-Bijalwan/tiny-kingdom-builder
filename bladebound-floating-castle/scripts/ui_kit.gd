@@ -301,7 +301,7 @@ static func _plaque_texture(state: String, accent: bool) -> Texture2D:
 				col = Color(0.07, 0.045, 0.03)
 			elif d < 7.0:
 				col = BRONZE_DARK.lerp(BRONZE_LIGHT,
-					0.35 + 0.65 * float(y < H / 2))
+					0.35 + 0.65 * float(y < int(H / 2.0)))
 				if state == "hover" or state == "focus":
 					col = col.lerp(GOLD_BRIGHT, 0.65)
 				elif state == "disabled":
@@ -351,7 +351,7 @@ static func _slot_texture() -> Texture2D:
 				col = Color(0.075, 0.06, 0.05).lerp(
 					Color(0.16, 0.125, 0.09), b)
 				var sh := clampf(1.0 - (d - 14.0) / 18.0, 0.0, 1.0)
-				if y < S / 2:
+				if y < int(S / 2.0):
 					col = col.darkened(sh * 0.5)
 				else:
 					col = col.lightened(sh * 0.12)

@@ -296,8 +296,8 @@ static func delete_slot(slot: int, base_dir: String = DEFAULT_DIR) -> Dictionary
 
 static func format_playtime(seconds: float) -> String:
 	var total := int(seconds)
-	var hours := total / 3600
-	var minutes := (total % 3600) / 60
+	var hours := int(total / 3600.0)
+	var minutes := int((total % 3600) / 60.0)
 	if hours > 0:
 		return "%dh %02dm" % [hours, minutes]
 	return "%dm %02ds" % [minutes, total % 60]

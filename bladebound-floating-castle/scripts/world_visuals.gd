@@ -180,7 +180,7 @@ static func _paint_grass(size: int) -> Image:
 		if shade > 0.93:
 			col = Color(0.55, 0.58, 0.26)  # dry seed-head fleck
 		for j in h:
-			_blend_px(data, size, x + (j / 3), y - j, col, 0.75)
+			_blend_px(data, size, x + int(j / 3.0), y - j, col, 0.75)
 	# Clover / tiny leaf dots.
 	for k in size * 2:
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
@@ -235,13 +235,13 @@ static func _paint_cobble(size: int) -> Image:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 909
 	var rows := 6
-	var rh := size / rows
+	var rh := int(size / float(rows))
 	for row in rows:
 		var cols := 5
-		var cw := size / cols
-		var off := (cw / 2) if row % 2 == 1 else 0
+		var cw := int(size / float(cols))
+		var off := int(cw / 2.0) if row % 2 == 1 else 0
 		for c in cols + 1:
-			var x0 := c * cw + off - cw / 2
+			var x0 := c * cw + off - int(cw / 2.0)
 			var y0 := row * rh
 			var inset := rng.randi_range(3, 6)
 			var warm := rng.randf_range(-0.03, 0.05)
@@ -315,13 +315,13 @@ static func _paint_stone_blocks(size: int) -> Image:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 222
 	var rows := 5
-	var rh := size / rows
+	var rh := int(size / float(rows))
 	for row in rows:
 		var cols := 3
-		var cw := size / cols
-		var off := (cw / 2) if row % 2 == 1 else 0
+		var cw := int(size / float(cols))
+		var off := int(cw / 2.0) if row % 2 == 1 else 0
 		for c in cols + 1:
-			var x0 := c * cw + off - cw / 2
+			var x0 := c * cw + off - int(cw / 2.0)
 			var y0 := row * rh
 			var warm := rng.randf_range(-0.02, 0.045)
 			var base := Color(0.52 + warm, 0.50 + warm * 0.5, 0.46) \
@@ -352,7 +352,7 @@ static func _paint_wood(size: int) -> Image:
 	var data := PackedByteArray()
 	data.resize(size * size * 3)
 	var planks := 5
-	var pw := size / planks
+	var pw := int(size / float(planks))
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 333
 	var tones: Array = []
@@ -360,7 +360,7 @@ static func _paint_wood(size: int) -> Image:
 		tones.append(rng.randf_range(0.82, 1.12))
 	for y in size:
 		for x in size:
-			var p := mini(x / pw, planks - 1)
+			var p := mini(int(x / float(pw)), planks - 1)
 			var i := y * size + x
 			# Long grain: sine rings warped by noise, running down the plank.
 			var ring := sin((float(x) * 0.55 + float(grain[i]) * 0.09)) * 0.5 + 0.5
@@ -386,7 +386,7 @@ static func _paint_wood(size: int) -> Image:
 						Color(0.22, 0.13, 0.07).lightened(d * 0.06), 0.85)
 	for p in planks:
 		for yy in [14, size - 14]:
-			_put(data, size, p * pw + pw / 2, yy, Color(0.12, 0.11, 0.11))
+			_put(data, size, p * pw + int(pw / 2.0), yy, Color(0.12, 0.11, 0.11))
 	return _img_from(data, size)
 
 
@@ -397,17 +397,17 @@ static func _paint_shingles(size: int) -> Image:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 444
 	var rows := 7
-	var rh := size / rows
+	var rh := int(size / float(rows))
 	for row in rows:
 		var cols := 6
-		var cw := size / cols
-		var off := (cw / 2) if row % 2 == 1 else 0
+		var cw := int(size / float(cols))
+		var off := int(cw / 2.0) if row % 2 == 1 else 0
 		for c in cols + 1:
-			var x0 := c * cw + off - cw / 2
+			var x0 := c * cw + off - int(cw / 2.0)
 			var y0 := row * rh
 			# Neutral warm grey-brown; roof colour comes from material tint.
 			var base := Color(0.62, 0.55, 0.50).darkened(rng.randf_range(0.0, 0.28))
-			for y in range(y0, y0 + rh + rh / 3):
+			for y in range(y0, y0 + rh + int(rh / 3.0)):
 				for x in range(x0 + 2, x0 + cw - 2):
 					var fy := float(y - y0) / float(rh)
 					var shade := lerpf(1.08, 0.62, clampf(fy, 0.0, 1.25))  # overlap shadow
@@ -567,7 +567,7 @@ static func _paint_thatch(size: int) -> Image:
 				+ sin(float(x) * 1.7) * 0.12 + 0.12, 0.0, 1.0)
 			var col := _lerp3(Color(0.34, 0.26, 0.13), Color(0.55, 0.44, 0.24),
 				Color(0.72, 0.60, 0.36), t)
-			if y % (size / 6) < 4:
+			if y % int(size / 6.0) < 4:
 				col = col.darkened(0.38)   # layer shadow line
 			data[i * 3] = int(col.r * 255.0)
 			data[i * 3 + 1] = int(col.g * 255.0)
@@ -577,7 +577,7 @@ static func _paint_thatch(size: int) -> Image:
 		var y := rng.randi_range(0, size - 1)
 		var col := Color(0.78, 0.66, 0.40) if rng.randf() > 0.5 else Color(0.28, 0.21, 0.10)
 		for j in rng.randi_range(6, 16):
-			_blend_px(data, size, x + j / 6, y + j, col, 0.6)
+			_blend_px(data, size, x + int(j / 6.0), y + j, col, 0.6)
 	return _img_from(data, size)
 
 
@@ -1026,7 +1026,7 @@ static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 	var target := clampi(int(PI * radius * radius / 55.0 * density), 0, 260)
 	# Cluster centres: real forests clump, with clearings between.
 	var clusters: Array = []
-	var cluster_count := maxi(3, target / 9)
+	var cluster_count := maxi(3, int(target / 9.0))
 	for i in cluster_count:
 		var a := rng.randf() * TAU
 		var r := sqrt(rng.randf()) * radius * 0.92
@@ -1274,7 +1274,7 @@ static func scatter_meadow_flowers(parent: Node, centre: Vector3, radius: float,
 	var hc: Array = []
 	# Drift centres so flowers grow in patches, not confetti.
 	var drifts: Array = []
-	for i in maxi(2, count / 40):
+	for i in maxi(2, int(count / 40.0)):
 		drifts.append(_disc_point(rng, centre, radius * 0.9, []))
 	for i in count:
 		var base: Vector3 = drifts[rng.randi_range(0, drifts.size() - 1)]
@@ -1748,7 +1748,7 @@ static func cloud_bank(parent: Node, count: int = 22, radius: float = 240.0,
 			mesh.surface_set_material(s, cloud_material())
 		var xf: Array = []
 		var cols: Array = []
-		for i in count / 2:
+		for i in int(count / 2.0):
 			var a := rng.randf() * TAU
 			var r := sqrt(rng.randf()) * radius
 			var y := height + rng.randf_range(-9.0, 16.0)

@@ -728,7 +728,7 @@ func _max_qty() -> void:
 	var unit := int(row.unit_price)
 	if unit <= 0:
 		return
-	var affordable := _gold / unit
+	var affordable := int(_gold / float(unit))
 	if affordable < 1:
 		set_quantity(1)
 		_set_feedback("Not enough gold: need %d, have %d." % [unit, _gold],

@@ -1305,8 +1305,8 @@ func _collect_loot(item: Dictionary) -> void:
 
 
 func _spawn_xp_orbs(pos: Vector3, total: int) -> void:
-	var orb_count := clampi(total / 4, 3, 9)
-	var per := total / orb_count
+	var orb_count := clampi(int(total / 4.0), 3, 9)
+	var per := int(total / float(orb_count))
 	var remainder := total - per * orb_count
 	for i in orb_count:
 		var node := Node3D.new()
@@ -2796,7 +2796,7 @@ func _update_minimap() -> void:
 	minimap_canvas.queue_redraw()
 	if minimap_frame_ui:
 		var mins := int(time_of_day * 1440.0)
-		minimap_frame_ui.set_clock(time_of_day, "%02d:%02d" % [mins / 60, mins % 60])
+		minimap_frame_ui.set_clock(time_of_day, "%02d:%02d" % [int(mins / 60.0), mins % 60])
 		minimap_frame_ui.set_heading(minimap_canvas.facing)
 
 
@@ -4444,7 +4444,7 @@ func _build_creator() -> void:
 	roster_title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.45))
 	for i in roster.size():
 		var rb := Button.new()
-		rb.position = Vector2(28 + (i % 2) * 152, 148 + (i / 2) * 42)
+		rb.position = Vector2(28 + (i % 2) * 152, 148 + int(i / 2.0) * 42)
 		rb.custom_minimum_size = Vector2(146, 36)
 		rb.size = Vector2(146, 36)
 		rb.add_theme_font_size_override("font_size", 12)
@@ -4470,7 +4470,7 @@ func _build_creator() -> void:
 		button.custom_minimum_size = Vector2(192, 40)
 		button.add_theme_font_size_override("font_size", 17)
 		button.text = "Change %s" % rows[i][0]
-		button.position = Vector2(348 + (i % 3) * 202, 548 + (i / 3) * 48)
+		button.position = Vector2(348 + (i % 3) * 202, 548 + int(i / 3.0) * 48)
 		var key: String = rows[i][1]
 		button.pressed.connect(func() -> void: _cycle_appearance(key))
 		creator_layer.add_child(button)
