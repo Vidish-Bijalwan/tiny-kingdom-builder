@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://cx65s246842uf"
+path="res://.godot/imported/Stucco_Doorway_Narrow_Tall.obj-d1263696bff5b21f22e6afea3f86f07c.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Stucco_Doorway_Narrow_Tall.obj-d1263696bff5b21f22e6afea3f86f07c.mesh"]
+
+source_file="res://assets/village-pack/Stucco_Doorway_Narrow_Tall.obj"
+dest_files=["res://.godot/imported/Stucco_Doorway_Narrow_Tall.obj-d1263696bff5b21f22e6afea3f86f07c.mesh", "res://.godot/imported/Stucco_Doorway_Narrow_Tall.obj-d1263696bff5b21f22e6afea3f86f07c.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

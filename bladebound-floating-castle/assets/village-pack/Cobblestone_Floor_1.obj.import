@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://bued2on3e7le0"
+path="res://.godot/imported/Cobblestone_Floor_1.obj-1f7191a932f091653b915ba4dbdfa653.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Cobblestone_Floor_1.obj-1f7191a932f091653b915ba4dbdfa653.mesh"]
+
+source_file="res://assets/village-pack/Cobblestone_Floor_1.obj"
+dest_files=["res://.godot/imported/Cobblestone_Floor_1.obj-1f7191a932f091653b915ba4dbdfa653.mesh", "res://.godot/imported/Cobblestone_Floor_1.obj-1f7191a932f091653b915ba4dbdfa653.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://dj8d1vjrsdedp"
+path="res://.godot/imported/Wall_Prop_Door_Ornate.obj-f8a060bf759a5af3c3919e3214b73307.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Wall_Prop_Door_Ornate.obj-f8a060bf759a5af3c3919e3214b73307.mesh"]
+
+source_file="res://assets/village-pack/Wall_Prop_Door_Ornate.obj"
+dest_files=["res://.godot/imported/Wall_Prop_Door_Ornate.obj-f8a060bf759a5af3c3919e3214b73307.mesh", "res://.godot/imported/Wall_Prop_Door_Ornate.obj-f8a060bf759a5af3c3919e3214b73307.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

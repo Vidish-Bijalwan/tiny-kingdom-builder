@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://be3mi566y3q2c"
+path="res://.godot/imported/Stone_Steps.obj-00a3d6e588e5dd40eba4a2af69b4cefb.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Stone_Steps.obj-00a3d6e588e5dd40eba4a2af69b4cefb.mesh"]
+
+source_file="res://assets/village-pack/Stone_Steps.obj"
+dest_files=["res://.godot/imported/Stone_Steps.obj-00a3d6e588e5dd40eba4a2af69b4cefb.mesh", "res://.godot/imported/Stone_Steps.obj-00a3d6e588e5dd40eba4a2af69b4cefb.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

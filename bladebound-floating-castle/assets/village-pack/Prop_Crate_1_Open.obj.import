@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://dgpf0u2qf4n2h"
+path="res://.godot/imported/Prop_Crate_1_Open.obj-20c4356adb0e6a7e6ed0ca0e6f2301db.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Prop_Crate_1_Open.obj-20c4356adb0e6a7e6ed0ca0e6f2301db.mesh"]
+
+source_file="res://assets/village-pack/Prop_Crate_1_Open.obj"
+dest_files=["res://.godot/imported/Prop_Crate_1_Open.obj-20c4356adb0e6a7e6ed0ca0e6f2301db.mesh", "res://.godot/imported/Prop_Crate_1_Open.obj-20c4356adb0e6a7e6ed0ca0e6f2301db.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

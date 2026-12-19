@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://0pnehvjlf0d5"
+path="res://.godot/imported/Wood_Post_Large.obj-82f1ff4b80d3be754b1e07571c6d5957.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Wood_Post_Large.obj-82f1ff4b80d3be754b1e07571c6d5957.mesh"]
+
+source_file="res://assets/village-pack/Wood_Post_Large.obj"
+dest_files=["res://.godot/imported/Wood_Post_Large.obj-82f1ff4b80d3be754b1e07571c6d5957.mesh", "res://.godot/imported/Wood_Post_Large.obj-82f1ff4b80d3be754b1e07571c6d5957.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

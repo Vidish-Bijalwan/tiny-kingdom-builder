@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://bpilc4o5vqws6"
+path="res://.godot/imported/Roof_Straight_Side.obj-d0dab9fe9ccaf3c255873bcf9a4defdf.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Roof_Straight_Side.obj-d0dab9fe9ccaf3c255873bcf9a4defdf.mesh"]
+
+source_file="res://assets/village-pack/Roof_Straight_Side.obj"
+dest_files=["res://.godot/imported/Roof_Straight_Side.obj-d0dab9fe9ccaf3c255873bcf9a4defdf.mesh", "res://.godot/imported/Roof_Straight_Side.obj-d0dab9fe9ccaf3c255873bcf9a4defdf.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

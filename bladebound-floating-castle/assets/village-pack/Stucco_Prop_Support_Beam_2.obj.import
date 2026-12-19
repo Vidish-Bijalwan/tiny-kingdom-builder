@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://cmj0qdqolojfm"
+path="res://.godot/imported/Stucco_Prop_Support_Beam_2.obj-36c8474a2e9676e81adb6957173dd184.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Stucco_Prop_Support_Beam_2.obj-36c8474a2e9676e81adb6957173dd184.mesh"]
+
+source_file="res://assets/village-pack/Stucco_Prop_Support_Beam_2.obj"
+dest_files=["res://.godot/imported/Stucco_Prop_Support_Beam_2.obj-36c8474a2e9676e81adb6957173dd184.mesh", "res://.godot/imported/Stucco_Prop_Support_Beam_2.obj-36c8474a2e9676e81adb6957173dd184.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

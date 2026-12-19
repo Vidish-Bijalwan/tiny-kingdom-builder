@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://pj8epmbj5a34"
+path="res://.godot/imported/Prop_Well_Cobblestone.obj-94ac72ffce9c2e991592b5fa69b22abc.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Prop_Well_Cobblestone.obj-94ac72ffce9c2e991592b5fa69b22abc.mesh"]
+
+source_file="res://assets/village-pack/Prop_Well_Cobblestone.obj"
+dest_files=["res://.godot/imported/Prop_Well_Cobblestone.obj-94ac72ffce9c2e991592b5fa69b22abc.mesh", "res://.godot/imported/Prop_Well_Cobblestone.obj-94ac72ffce9c2e991592b5fa69b22abc.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

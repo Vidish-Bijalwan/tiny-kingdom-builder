@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://u0pibtxq3sc"
+path="res://.godot/imported/Wall_Prop_Door_Simple.obj-78154aee2779208176eef24867676f91.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Wall_Prop_Door_Simple.obj-78154aee2779208176eef24867676f91.mesh"]
+
+source_file="res://assets/village-pack/Wall_Prop_Door_Simple.obj"
+dest_files=["res://.godot/imported/Wall_Prop_Door_Simple.obj-78154aee2779208176eef24867676f91.mesh", "res://.godot/imported/Wall_Prop_Door_Simple.obj-78154aee2779208176eef24867676f91.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://0yw5rb0xrs57"
+path="res://.godot/imported/Stucco_Arch_Half.obj-bbd86f04aebe8cf9239cc7562832683c.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Stucco_Arch_Half.obj-bbd86f04aebe8cf9239cc7562832683c.mesh"]
+
+source_file="res://assets/village-pack/Stucco_Arch_Half.obj"
+dest_files=["res://.godot/imported/Stucco_Arch_Half.obj-bbd86f04aebe8cf9239cc7562832683c.mesh", "res://.godot/imported/Stucco_Arch_Half.obj-bbd86f04aebe8cf9239cc7562832683c.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

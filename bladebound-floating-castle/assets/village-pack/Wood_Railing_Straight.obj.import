@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://be781ykl8ijr2"
+path="res://.godot/imported/Wood_Railing_Straight.obj-7719902786d6fe3638cf8be2e72e0a37.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Wood_Railing_Straight.obj-7719902786d6fe3638cf8be2e72e0a37.mesh"]
+
+source_file="res://assets/village-pack/Wood_Railing_Straight.obj"
+dest_files=["res://.godot/imported/Wood_Railing_Straight.obj-7719902786d6fe3638cf8be2e72e0a37.mesh", "res://.godot/imported/Wood_Railing_Straight.obj-7719902786d6fe3638cf8be2e72e0a37.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://mjxglwrqwsbr"
+path="res://.godot/imported/Roof_Accent_Rake_Straight.obj-caf5ae30949feeeb2a0e355f0a2ced2e.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Roof_Accent_Rake_Straight.obj-caf5ae30949feeeb2a0e355f0a2ced2e.mesh"]
+
+source_file="res://assets/village-pack/Roof_Accent_Rake_Straight.obj"
+dest_files=["res://.godot/imported/Roof_Accent_Rake_Straight.obj-caf5ae30949feeeb2a0e355f0a2ced2e.mesh", "res://.godot/imported/Roof_Accent_Rake_Straight.obj-caf5ae30949feeeb2a0e355f0a2ced2e.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

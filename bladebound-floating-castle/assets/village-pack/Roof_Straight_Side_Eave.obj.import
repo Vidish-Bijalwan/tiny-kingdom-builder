@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://dkpn63gc13j5"
+path="res://.godot/imported/Roof_Straight_Side_Eave.obj-ea3ba07ceacc561a1728aed24e932b52.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Roof_Straight_Side_Eave.obj-ea3ba07ceacc561a1728aed24e932b52.mesh"]
+
+source_file="res://assets/village-pack/Roof_Straight_Side_Eave.obj"
+dest_files=["res://.godot/imported/Roof_Straight_Side_Eave.obj-ea3ba07ceacc561a1728aed24e932b52.mesh", "res://.godot/imported/Roof_Straight_Side_Eave.obj-ea3ba07ceacc561a1728aed24e932b52.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

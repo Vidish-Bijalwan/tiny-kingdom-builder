@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://c6a6ntv2sj325"
+path="res://.godot/imported/Wood_Rope_Straight.obj-00213d2e84e042905674678c4502b499.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Wood_Rope_Straight.obj-00213d2e84e042905674678c4502b499.mesh"]
+
+source_file="res://assets/village-pack/Wood_Rope_Straight.obj"
+dest_files=["res://.godot/imported/Wood_Rope_Straight.obj-00213d2e84e042905674678c4502b499.mesh", "res://.godot/imported/Wood_Rope_Straight.obj-00213d2e84e042905674678c4502b499.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

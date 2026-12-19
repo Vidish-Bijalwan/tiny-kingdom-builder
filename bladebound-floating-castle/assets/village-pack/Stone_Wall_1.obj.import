@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://dojhag3gqsxh6"
+path="res://.godot/imported/Stone_Wall_1.obj-751d5a931df727276fe0da76dbce916c.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Stone_Wall_1.obj-751d5a931df727276fe0da76dbce916c.mesh"]
+
+source_file="res://assets/village-pack/Stone_Wall_1.obj"
+dest_files=["res://.godot/imported/Stone_Wall_1.obj-751d5a931df727276fe0da76dbce916c.mesh", "res://.godot/imported/Stone_Wall_1.obj-751d5a931df727276fe0da76dbce916c.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

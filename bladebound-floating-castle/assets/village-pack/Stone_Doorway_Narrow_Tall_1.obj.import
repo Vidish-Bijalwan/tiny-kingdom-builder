@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://ciqoadu4c8g85"
+path="res://.godot/imported/Stone_Doorway_Narrow_Tall_1.obj-9d8bc1d0187f0255a0e91102d165dce9.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Stone_Doorway_Narrow_Tall_1.obj-9d8bc1d0187f0255a0e91102d165dce9.mesh"]
+
+source_file="res://assets/village-pack/Stone_Doorway_Narrow_Tall_1.obj"
+dest_files=["res://.godot/imported/Stone_Doorway_Narrow_Tall_1.obj-9d8bc1d0187f0255a0e91102d165dce9.mesh", "res://.godot/imported/Stone_Doorway_Narrow_Tall_1.obj-9d8bc1d0187f0255a0e91102d165dce9.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

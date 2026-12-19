@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://3e5fdnu488nr"
+path="res://.godot/imported/Prop_Well_Inside.obj-8699f6316aba403d047c487ac34dacae.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Prop_Well_Inside.obj-8699f6316aba403d047c487ac34dacae.mesh"]
+
+source_file="res://assets/village-pack/Prop_Well_Inside.obj"
+dest_files=["res://.godot/imported/Prop_Well_Inside.obj-8699f6316aba403d047c487ac34dacae.mesh", "res://.godot/imported/Prop_Well_Inside.obj-8699f6316aba403d047c487ac34dacae.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

@@ -2,11 +2,17 @@ extends Node3D
 ## Bladebound: Floating Castle — Floor 1 prototype.
 ## Original floating-castle action RPG: clear the field, level up,
 ## defeat the Floor Boss to open the gate to Floor 2.
-## Controls: WASD move · Shift sprint (stamina) · Space jump · Left-click sword combo
-##           1 Fireball · 2 Frost Nova · 3 Lightning · F Dash Slash (mana)
-##           Mouse look (can look up at sky) · wheel zoom · Q/E rotate · R restart
+## Controls: WASD move · Shift sprint (tap toggles, hold sprints; stamina)
+##           Space jump · Left-click sword combo · E interact (doors/portal)
+##           1 Fireball · 2 Frost Nova · 3 Lightning · F Dash Slash (mana, crosshair-aimed)
+##           Mouse look (can look up at sky) · hold Right-mouse aim · wheel zoom · R restart
+## World: town hub on Floor 1, chunk-streamed open world beyond it (effectively
+##        infinite), enterable houses, boss -> portal -> next floor (repeatable).
 
-const WORLD_RADIUS := 85.0
+const WORLD_RADIUS := 85.0  # town island radius; open world streams beyond it
+const CHUNK_SIZE := 40.0
+const CHUNK_RADIUS := 3  # 7x7 chunks loaded around the player
+const FLOOR_OFFSET := 700.0  # each floor zone sits this far apart on +X
 
 var camera: Camera3D
 var cam_yaw := 0.6
@@ -27,6 +33,63 @@ var vertical_vel := 0.0
 var grounded := true
 var sprint_toggled := false
 var _shift_was_down := false
+var _shift_press_time := 0.0
+var _smoothed_speed := 0.0
+var _ninja := false
+var _cape_angle := 0.3
+var aiming := false
+var locked_target: Dictionary = {}
+var aim_point := Vector3.ZERO
+var gold := 0
+var floor_num := 1
+var portal_open := false
+var portal_node: MeshInstance3D
+var portal_pos := Vector3(0, 0, -66)
+var houses: Array = []  # {pos, rot_y, door_pos, door_node, door_open, roof_nodes, name, half}
+var inside_house: Dictionary = {}
+var chunks := {}  # Vector2i -> {node, colliders: Array}
+var _chunk_queue: Array = []
+var _chunk_timer := 0.0
+var wild_enemy_cap := 10
+var floor_zones := {}  # floor_num -> {center, portal_pos, return_pos}
+var loot: Array = []  # {node, kind, amount, vel, state, base_y}
+var xp_orbs: Array = []  # {node, amount, vel, delay}
+var xp_display := 0.0  # animated XP bar value (lags real xp, then catches up)
+var interact_label: Label
+var compass_label: Label
+var objective_label: Label
+var crosshair_parts: Array = []
+var lock_marker: MeshInstance3D
+var level_banner: Label
+var _banner_timer := 0.0
+var _objective_pos := Vector3(0, 0, -60)
+var _objective_text := "Defeat the Floor Boss"
+var roster: Array = []
+var blocking := false
+var speed_mult := 1.0
+var glow_mats: Array = []
+var villages: Array = []
+var villagers: Array = []
+var lamp_lights: Array = []
+var palace_built := false
+var map_open := false
+var lore_open := false
+var waypoint_pos := Vector3.INF
+var waypoint_marker: Node3D
+var minimap_markers: Array = []
+var minimap_arrow: Label
+var map_layer: CanvasLayer
+var map_markers: Array = []
+var map_center := Vector2.ZERO
+var map_scale := 0.55
+var map_dragging := false
+var map_drag_moved := false
+var lore_panel: Panel
+var lore_label: Label
+var arrival_banner: Label
+var _banner2_timer := 0.0
+var _windmill_blades: Node3D
+var _waterwheel: Node3D
 var player_hp := 100.0
 var player_max_hp := 100.0
 var level := 1
@@ -58,6 +121,23 @@ var damage_numbers: Array = []
 var knockback_vel := Vector3.ZERO
 var cam_dip := 0.0
 var cape_node: Node3D
+var gates: Array = []
+var plaques: Array = []
+var alchemy_spots: Array = []
+var animals: Array = []
+var enemy_projectiles: Array = []
+var player_projectiles: Array = []
+var hp_potions := 2
+var mp_potions := 2
+var snare_timer := 0.0
+var minimap_frame: Panel
+var map_panel: Panel
+var map_decor: Array = []
+var potion_label: Label
+var _message_timer := 0.0
+var hud_layer: CanvasLayer
+var creator_info: Label
+var creator_buttons: Array = []
 
 var enemies: Array = []  # {node, hp, max_hp, speed, damage, xp, boss, attack_cd, phase}
 var gems: Array = []
@@ -74,7 +154,7 @@ var cam_pos := Vector3.ZERO
 var elapsed := 0.0
 
 var game_state := "creator"  # creator -> dive -> playing
-var appearance := {"character": 0, "weapon": 0, "cape": 1}
+var appearance := {"character": 0, "weapon": 0, "shield": 1, "helmet": 0, "cape": 1, "pauldrons": 0}
 const CHARACTER_NAMES := ["Knight", "Rogue (Hooded)"]
 const CHARACTER_PATHS := ["res://assets/characters/Knight.glb",
 	"res://assets/characters/Rogue_Hooded.glb"]
@@ -83,7 +163,6 @@ const WEAPON_NAMES := [["1H Sword", "2H Sword", "Sword + Shield"],
 const ATTACK_ANIMS := ["1H_Melee_Attack_Chop", "1H_Melee_Attack_Slice_Diagonal",
 	"1H_Melee_Attack_Slice_Horizontal"]
 var creator_layer: CanvasLayer
-var creator_info: Label
 var dive_label: Label
 var respawn_button: Button
 var dive_overlay: ColorRect
@@ -105,9 +184,35 @@ var boss_label: Label
 
 func _ready() -> void:
 	randomize()
+	_build_roster()
+	_init_villages()
 	_build_world()
 	_build_player()
 	_build_hud()
+	_build_minimap(hud_layer)
+	_build_chat(hud_layer)
+	_build_alchemy(Vector3(-7, 0, 8))
+	_build_town_landmarks()
+	_build_panels()
+	_build_landmarks()
+	for i in 4:
+		_spawn_goblin(Vector3(-138 + i * 5.0, 0, -338 + (i % 2) * 6.0))
+	_spawn_adventurers()
+	for spec in [[1, Vector3(215, 0, 128)], [3, Vector3(-238, 0, -168)],
+			[9, Vector3(308, 0, -248)], [4, Vector3(-240, 0, -222)],
+			[2, Vector3(168, 0, 182)]]:
+		_spawn_villain(VILLAIN_DATA[spec[0]], spec[1])
+	_spawn_villain(VILLAIN_DATA[0], Vector3(-430, 0, 352))
+	for spec2 in [["kobold_lord", Vector3(24, 0, -52)], ["reaper", Vector3(-150, 0, 210)],
+			["skull_mask", Vector3(150, 0, -150)], ["golem", Vector3(-330, 0, 60)],
+			["arcane_lady", Vector3(520, 0, 96)], ["orc_brute", Vector3(-120, 0, -320)],
+			["ice_lich", Vector3(620, 0, -280)], ["tree_ent", Vector3(138, 0, -398)],
+			["gargoyle", Vector3(-398, 0, 300)]]:
+		for vd in VILLAIN_DATA:
+			if vd.id == spec2[0]:
+				_spawn_villain(vd, spec2[1])
+	_set_bars_visible(false)
+	_update_objective()
 	for i in 13:
 		_spawn_enemy(false)
 	_spawn_enemy(true)  # Floor Boss near the gate
@@ -118,8 +223,8 @@ func _ready() -> void:
 
 func _grass_ramp() -> Gradient:
 	var ramp := Gradient.new()
-	ramp.set_color(0, Color(0.16, 0.38, 0.14))
-	ramp.set_color(1, Color(0.42, 0.66, 0.3))
+	ramp.set_color(0, Color(0.09, 0.26, 0.09))
+	ramp.set_color(1, Color(0.26, 0.46, 0.19))
 	return ramp
 
 
@@ -179,19 +284,24 @@ func _build_world() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.9, 0.93, 0.97)
-	env.ambient_light_energy = 0.5
+	env.ambient_light_energy = 0.22
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.55, 0.74, 0.92)
-	env.fog_density = 0.0028
+	env.fog_light_color = Color(0.4, 0.55, 0.72)
+	env.fog_density = 0.0035
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 0.82
+	env.tonemap_exposure = 0.66
+	env.adjustment_enabled = true
+	env.adjustment_brightness = 0.94
+	env.adjustment_contrast = 1.06
+	env.adjustment_saturation = 1.14
 	env_node.environment = env
 	environment_ref = env
 	add_child(env_node)
 
 	sun_light = DirectionalLight3D.new()
-	sun_light.light_energy = 1.2
+	sun_light.light_energy = 0.62
 	sun_light.shadow_enabled = true
+	sun_light.directional_shadow_max_distance = 140.0
 	add_child(sun_light)
 	moon_light = DirectionalLight3D.new()
 	moon_light.light_color = Color(0.55, 0.65, 0.9)
@@ -227,17 +337,7 @@ func _build_world() -> void:
 	underside.position.y = -15.0
 	add_child(underside)
 
-	# Visible island boundary: pale stone rim ring at the edge.
-	var rim := MeshInstance3D.new()
-	var rim_mesh := TorusMesh.new()
-	rim_mesh.inner_radius = WORLD_RADIUS - 1.6
-	rim_mesh.outer_radius = WORLD_RADIUS - 0.2
-	rim_mesh.rings = 64
-	rim_mesh.ring_segments = 6
-	rim_mesh.material = _mat(Color(0.72, 0.68, 0.6))
-	rim.mesh = rim_mesh
-	rim.position.y = 0.12
-	add_child(rim)
+	# No boundary rim: the town island blends into the streamed open world.
 
 	# Grass texture on the ground disc (procedural noise, tiled).
 	var noise := FastNoiseLite.new()
@@ -290,38 +390,48 @@ func _build_world() -> void:
 	plaza.position = Vector3(0, 0.04, 16)
 	add_child(plaza)
 
-	# Starter town around the plaza (KayKit CC0 models, natural palette).
+	# Starter town: big enterable houses (door 1.2 x 2.3 m vs ~1.95 m character).
+	# [name, pos, rot_y facing plaza, wall colour, roof colour, sign]
 	var town := [
-		["building_tavern_blue", Vector3(-17, 0, 22), 0.7],
-		["building_blacksmith_blue", Vector3(17, 0, 22), -0.7],
-		["building_market_blue", Vector3(-19, 0, 6), 1.2],
-		["building_home_A_blue", Vector3(19, 0, 5), -1.2],
-		["building_home_B_blue", Vector3(-15, 0, 36), 0.3],
-		["building_home_A_blue", Vector3(15, 0, 36), -0.3],
-		["building_home_B_blue", Vector3(-26, 0, -8), 0.9],
-		["building_home_A_blue", Vector3(26, 0, -10), -0.9],
+		["Tavern", Vector3(-19, 0, 24), 0.75, Color(0.78, 0.68, 0.52), Color(0.45, 0.22, 0.16)],
+		["Blacksmith", Vector3(19, 0, 24), -0.75, Color(0.62, 0.58, 0.55), Color(0.25, 0.25, 0.3)],
+		["General Store", Vector3(-21, 0, 4), 1.35, Color(0.72, 0.62, 0.45), Color(0.2, 0.35, 0.3)],
+		["House", Vector3(21, 0, 3), -1.35, Color(0.8, 0.72, 0.58), Color(0.5, 0.28, 0.18)],
+		["House", Vector3(-16, 0, 40), 0.35, Color(0.75, 0.66, 0.5), Color(0.3, 0.3, 0.45)],
+		["House", Vector3(16, 0, 40), -0.35, Color(0.82, 0.7, 0.55), Color(0.42, 0.2, 0.2)],
+		["House", Vector3(-30, 0, -12), 1.0, Color(0.7, 0.64, 0.52), Color(0.25, 0.4, 0.28)],
+		["House", Vector3(30, 0, -14), -1.0, Color(0.78, 0.7, 0.6), Color(0.48, 0.3, 0.16)],
 	]
 	for entry in town:
-		_model("res://assets/kaykit/buildings/%s.gltf" % entry[0], entry[1], entry[2], 6.5)
-		colliders.append({"pos": entry[1], "radius": 4.2})
+		_build_house(entry[0], entry[1], entry[2], entry[3], entry[4])
 
 	_build_props()
 
 	# The gate to Floor 2, guarded by the boss.
 	_model("res://assets/kaykit/buildings/building_castle_blue.gltf",
-		Vector3(0, 0, -74), 0.0, 7.0)
-	colliders.append({"pos": Vector3(0, 0, -74), "radius": 9.0})
+		Vector3(0, 0, -78), 0.0, 10.0)
+	colliders.append({"pos": Vector3(0, 0, -78), "radius": 12.0})
 	colliders.append({"pos": Vector3(-3.4, 0, -66), "radius": 0.8})
 	colliders.append({"pos": Vector3(3.4, 0, -66), "radius": 0.8})
 	_box(self, Vector3(-3.4, 3.2, -66), Vector3(1.2, 6.4, 1.2), Color(0.45, 0.45, 0.5))
 	_box(self, Vector3(3.4, 3.2, -66), Vector3(1.2, 6.4, 1.2), Color(0.45, 0.45, 0.5))
 	_box(self, Vector3(0, 6.8, -66), Vector3(8.0, 1.0, 1.2), Color(0.4, 0.4, 0.46))
-	var portal := _box(self, Vector3(0, 3.0, -66), Vector3(5.6, 6.0, 0.25),
-		Color(0.35, 0.65, 0.95, 0.45))
-	(portal.mesh.material as StandardMaterial3D).transparency = \
+	portal_node = _box(self, Vector3(0, 3.0, -66), Vector3(5.6, 6.0, 0.25),
+		Color(0.5, 0.18, 0.16, 0.4))
+	(portal_node.mesh.material as StandardMaterial3D).transparency = \
 		BaseMaterial3D.TRANSPARENCY_ALPHA
-	(portal.mesh.material as StandardMaterial3D).shading_mode = \
+	(portal_node.mesh.material as StandardMaterial3D).shading_mode = \
 		BaseMaterial3D.SHADING_MODE_UNSHADED
+	var gate_sign := Label3D.new()
+	gate_sign.text = "GATE TO FLOOR 2\nDefeat the Floor Boss to open"
+	gate_sign.font_size = 64
+	gate_sign.pixel_size = 0.01
+	gate_sign.modulate = Color(1.0, 0.92, 0.75)
+	gate_sign.outline_size = 10
+	gate_sign.outline_modulate = Color(0, 0, 0, 0.75)
+	gate_sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	gate_sign.position = Vector3(0, 8.6, -66)
+	add_child(gate_sign)
 
 	# Trees, rocks, clouds below and around the island.
 	for i in 110:
@@ -347,6 +457,3608 @@ func _build_world() -> void:
 			0.0, randf_range(2.5, 4.5))
 		if cloud:
 			clouds.append(cloud)
+
+
+# ---- Enterable houses -------------------------------------------------------
+# Footprint 9 x 8 m, walls 3.6 m, roof peak ~6.2 m, door 1.25 x 2.3 m.
+# Character is ~1.95 m tall, so the door clears him with headroom to spare.
+
+func _house_world(house: Dictionary, local: Vector3) -> Vector3:
+	return house.pos + Basis(Vector3.UP, house.rot_y) * local
+
+
+func _build_house(house_name: String, pos: Vector3, rot_y: float,
+		wall_color: Color, roof_color: Color) -> Dictionary:
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation.y = rot_y
+	add_child(root)
+	var house := {"name": house_name, "pos": pos, "rot_y": rot_y, "root": root,
+		"door_open": 0.0, "door_target": 0.0, "roof_mats": []}
+	var wall_mat := _mat(wall_color)
+	var stone_mat := _mat(Color(0.42, 0.4, 0.38))
+	var timber_mat := _mat(Color(0.32, 0.2, 0.12))
+	# Stone foundation + wooden interior floor.
+	var found := _box(root, Vector3(0, 0.18, 0), Vector3(9.6, 0.36, 8.6), Color.WHITE)
+	found.mesh.material = stone_mat
+	var floor_mi := _box(root, Vector3(0, 0.38, 0), Vector3(8.7, 0.08, 7.7),
+		Color(0.45, 0.32, 0.2))
+	floor_mi.mesh.material = _mat(Color(0.45, 0.32, 0.2))
+	# Walls (front wall has a real 1.3 m door gap).
+	var walls := [
+		[Vector3(0, 2.16, -4.0), Vector3(9.0, 3.6, 0.35)],          # back
+		[Vector3(-4.5, 2.16, 0), Vector3(0.35, 3.6, 8.35)],         # left
+		[Vector3(4.5, 2.16, 0), Vector3(0.35, 3.6, 8.35)],          # right
+		[Vector3(-2.575, 2.16, 4.0), Vector3(3.85, 3.6, 0.35)],     # front L
+		[Vector3(2.575, 2.16, 4.0), Vector3(3.85, 3.6, 0.35)],      # front R
+		[Vector3(0, 3.32, 4.0), Vector3(1.3, 1.28, 0.35)],          # lintel
+		[Vector3(0, 4.55, 3.95), Vector3(7.6, 1.5, 0.3)],           # gable F
+		[Vector3(0, 4.55, -3.95), Vector3(7.6, 1.5, 0.3)],          # gable B
+	]
+	for w in walls:
+		var mi := _box(root, w[0], w[1], Color.WHITE)
+		mi.mesh.material = wall_mat
+	# Timber framing: corner posts + front beams.
+	for sx in [-4.5, 4.5]:
+		for sz in [-4.0, 4.0]:
+			var post := _box(root, Vector3(sx, 2.16, sz), Vector3(0.42, 3.7, 0.42), Color.WHITE)
+			post.mesh.material = timber_mat
+	for beam_y in [0.55, 3.85]:
+		var beam := _box(root, Vector3(0, beam_y, 4.22), Vector3(9.2, 0.3, 0.18), Color.WHITE)
+		beam.mesh.material = timber_mat
+	# Windows: warm emissive panes with timber frames (front + sides).
+	var win_mat := _emissive(Color(1.0, 0.78, 0.45), 1.1)
+	for win in [[Vector3(-2.7, 2.3, 4.2), 0.0], [Vector3(2.7, 2.3, 4.2), 0.0],
+			[Vector3(-4.72, 2.3, 0), PI / 2.0], [Vector3(4.72, 2.3, 0), PI / 2.0],
+			[Vector3(0, 4.6, 4.14), 0.0]]:
+		var frame := _box(root, win[0], Vector3(1.15, 1.35, 0.14), Color.WHITE)
+		frame.mesh.material = timber_mat
+		frame.rotation.y = win[1]
+		var pane := _box(root, win[0] + Basis(Vector3.UP, win[1]) * Vector3(0, 0, 0.05),
+			Vector3(0.95, 1.15, 0.1), Color.WHITE)
+		pane.mesh.material = win_mat
+		pane.rotation.y = win[1]
+	# Roof: two big sloped slabs + ridge beam + chimney.
+	var roof_mat := StandardMaterial3D.new()
+	roof_mat.albedo_color = roof_color
+	roof_mat.roughness = 0.9
+	roof_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	house.roof_mats.append(roof_mat)
+	for side in [1.0, -1.0]:
+		var slab := _box(root, Vector3(0, 5.05, side * 2.35),
+			Vector3(10.2, 0.28, 5.6), Color.WHITE)
+		slab.mesh.material = roof_mat
+		slab.rotation.x = side * 0.514
+	var ridge := _box(root, Vector3(0, 6.35, 0), Vector3(10.3, 0.35, 0.5), Color.WHITE)
+	ridge.mesh.material = timber_mat
+	house.roof_mats.append(ridge.mesh.material)
+	var chimney := _box(root, Vector3(3.1, 6.1, -1.4), Vector3(0.9, 2.2, 0.9), Color.WHITE)
+	chimney.mesh.material = stone_mat
+	# Door on a hinge pivot: 1.25 m wide, 2.3 m tall.
+	var pivot := Node3D.new()
+	pivot.position = Vector3(-0.65, 0.36, 4.0)
+	root.add_child(pivot)
+	var door_panel := _box(pivot, Vector3(0.625, 1.15, 0), Vector3(1.25, 2.3, 0.14),
+		Color(0.38, 0.24, 0.14))
+	door_panel.mesh.material = _mat(Color(0.38, 0.24, 0.14))
+	for strap_y in [0.45, 1.85]:
+		var strap := _box(pivot, Vector3(0.625, strap_y, 0.1), Vector3(1.15, 0.14, 0.05),
+			Color(0.2, 0.2, 0.22))
+		strap.mesh.material = _mat(Color(0.2, 0.2, 0.22))
+	var knob := _sphere(pivot, Vector3(1.08, 1.15, 0.16), 0.09, Color(0.85, 0.65, 0.25))
+	knob.mesh.material = _mat(Color(0.85, 0.65, 0.25))
+	house.door_pivot = pivot
+	house.door_pos = _house_world(house, Vector3(0, 0, 4.6))
+	# Sign above the door.
+	var sign := Label3D.new()
+	sign.text = house_name.to_upper()
+	sign.font_size = 72
+	sign.pixel_size = 0.0075
+	sign.modulate = Color(1.0, 0.93, 0.78)
+	sign.outline_size = 10
+	sign.outline_modulate = Color(0.15, 0.08, 0.04, 0.9)
+	sign.position = Vector3(0, 3.15, 4.45)
+	root.add_child(sign)
+	_build_house_interior(root, house, house_name)
+	# Wall colliders sampled along each wall; door gap left open, the closed
+	# door itself blocks via a door collider that deactivates when open.
+	var samples: Array = []
+	for t in range(-4, 5):
+		samples.append(Vector3(t * 1.05, 0, -4.0))
+		samples.append(Vector3(-4.5, 0, t * 0.95))
+		samples.append(Vector3(4.5, 0, t * 0.95))
+		if absf(t * 1.05) > 1.15:
+			samples.append(Vector3(t * 1.05, 0, 4.0))
+	for s in samples:
+		colliders.append({"pos": _house_world(house, s), "radius": 0.52})
+	colliders.append({"pos": _house_world(house, Vector3(0, 0, 4.0)),
+		"radius": 0.72, "door_house": house})
+	houses.append(house)
+	return house
+
+
+func _build_house_interior(root: Node3D, house: Dictionary, house_name: String) -> void:
+	# Rug, table + chairs, bed, bookshelf, fireplace with real light, chest.
+	_box(root, Vector3(0, 0.44, 0.6), Vector3(4.2, 0.05, 3.2), Color(0.55, 0.18, 0.2))
+	var wood := Color(0.42, 0.29, 0.17)
+	var dark_wood := Color(0.3, 0.19, 0.11)
+	_box(root, Vector3(-1.6, 1.18, 0.4), Vector3(2.4, 0.14, 1.3), wood)
+	for lx in [-2.6, -0.6]:
+		for lz in [-0.1, 0.9]:
+			_box(root, Vector3(lx, 0.78, lz), Vector3(0.16, 0.8, 0.16), dark_wood)
+	for chair_pos in [Vector3(-1.6, 0, 1.55), Vector3(-1.6, 0, -0.75),
+			Vector3(-3.15, 0, 0.4)]:
+		_box(root, chair_pos + Vector3(0, 0.85, 0), Vector3(0.62, 0.1, 0.62), wood)
+		_box(root, chair_pos + Vector3(0, 1.35, -0.28), Vector3(0.62, 1.0, 0.1), dark_wood)
+		for lx in [-0.24, 0.24]:
+			for lz in [-0.24, 0.24]:
+				_box(root, chair_pos + Vector3(lx, 0.62, lz), Vector3(0.1, 0.5, 0.1), dark_wood)
+	# Bed with blanket + pillow.
+	_box(root, Vector3(3.2, 0.75, -2.6), Vector3(1.7, 0.55, 3.1), dark_wood)
+	_box(root, Vector3(3.2, 1.1, -2.6), Vector3(1.55, 0.22, 2.95), Color(0.85, 0.82, 0.75))
+	_box(root, Vector3(3.2, 1.18, -2.0), Vector3(1.55, 0.16, 1.9), Color(0.25, 0.4, 0.65))
+	_box(root, Vector3(3.2, 1.24, -3.75), Vector3(1.1, 0.2, 0.6), Color(0.95, 0.93, 0.88))
+	_box(root, Vector3(3.2, 1.5, -4.05), Vector3(1.7, 1.6, 0.18), dark_wood)
+	# Bookshelf with coloured books.
+	_box(root, Vector3(-4.05, 1.85, -2.2), Vector3(0.55, 2.9, 2.2), dark_wood)
+	var book_colors := [Color(0.7, 0.2, 0.2), Color(0.2, 0.4, 0.7), Color(0.25, 0.6, 0.3),
+		Color(0.8, 0.6, 0.2), Color(0.5, 0.3, 0.65)]
+	for shelf in 3:
+		for b in 6:
+			_box(root, Vector3(-3.72, 1.05 + shelf * 0.85, -3.05 + b * 0.34),
+				Vector3(0.34, 0.62, 0.24), book_colors[(shelf * 6 + b) % 5])
+	# Fireplace: stone surround, glowing fire, warm light, mantel.
+	_box(root, Vector3(1.8, 1.5, -3.75), Vector3(2.2, 2.6, 0.7), Color(0.45, 0.43, 0.42))
+	var fire := _box(root, Vector3(1.8, 0.95, -3.45), Vector3(1.2, 1.0, 0.4), Color.WHITE)
+	fire.mesh.material = _emissive(Color(1.0, 0.45, 0.12), 2.6)
+	_box(root, Vector3(1.8, 2.15, -3.6), Vector3(2.5, 0.22, 0.95), wood)
+	var fire_light := OmniLight3D.new()
+	fire_light.position = Vector3(1.8, 1.5, -2.9)
+	fire_light.light_color = Color(1.0, 0.6, 0.3)
+	fire_light.light_energy = 1.5
+	fire_light.omni_range = 9.0
+	root.add_child(fire_light)
+	# Chest + sacks + a counter for shops.
+	_box(root, Vector3(-3.6, 0.85, 2.9), Vector3(1.3, 0.8, 0.85), dark_wood)
+	_box(root, Vector3(-3.6, 1.32, 2.9), Vector3(1.35, 0.22, 0.9), wood)
+	_sphere(root, Vector3(3.7, 0.85, 3.0), 0.55, Color(0.62, 0.52, 0.38))
+	_sphere(root, Vector3(2.9, 0.75, 3.3), 0.45, Color(0.55, 0.46, 0.34))
+	if house_name in ["Tavern", "Blacksmith", "General Store"]:
+		_box(root, Vector3(2.2, 1.15, 1.6), Vector3(3.2, 0.16, 1.1), wood)
+		_box(root, Vector3(2.2, 0.75, 1.6), Vector3(3.0, 0.7, 0.9), dark_wood)
+		for i in 4:
+			_sphere(root, Vector3(1.1 + i * 0.75, 1.42, 1.6), 0.19,
+				book_colors[i % 5])
+	# Interior furniture colliders (world space).
+	for local in [Vector3(-1.6, 0, 0.4), Vector3(3.2, 0, -2.6), Vector3(-4.0, 0, -2.2),
+			Vector3(1.8, 0, -3.6), Vector3(-3.6, 0, 2.9), Vector3(2.2, 0, 1.6)]:
+		colliders.append({"pos": _house_world(house, local), "radius": 0.85})
+
+
+func _update_houses(delta: float) -> void:
+	inside_house = {}
+	for house in houses:
+		house.door_open = move_toward(house.door_open, house.door_target, delta * 2.2)
+		if house.has("door_pivot"):
+			house.door_pivot.rotation.y = -house.door_open * 1.85
+		var local: Vector3 = Basis(Vector3.UP, -house.rot_y) * (player.position - house.pos)
+		var inside: bool = absf(local.x) < 4.3 and absf(local.z) < 3.85
+		if inside:
+			inside_house = house
+		# Fade the roof while the player is inside so the camera can see in.
+		var target_alpha := 0.13 if inside else 1.0
+		for mat in house.roof_mats:
+			var m := mat as StandardMaterial3D
+			if m.transparency != BaseMaterial3D.TRANSPARENCY_ALPHA:
+				m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			m.albedo_color.a = lerpf(m.albedo_color.a, target_alpha,
+				1.0 - exp(-7.0 * delta))
+
+
+# ---- Chunk-streamed open world ----------------------------------------------
+# 40 m chunks, radius 3 (7x7 loaded). Deterministic per-chunk RNG so the
+# world is effectively infinite and consistent when revisited.
+
+func _chunk_of(pos: Vector3) -> Vector2i:
+	return Vector2i(floori(pos.x / CHUNK_SIZE), floori(pos.z / CHUNK_SIZE))
+
+
+func _biome_at(world_pos: Vector3) -> Dictionary:
+	var n := FastNoiseLite.new()
+	n.seed = 1337
+	n.frequency = 0.0016
+	var v := n.get_noise_2d(world_pos.x, world_pos.z)
+	if v > 0.42:
+		return {"ground": Color(0.62, 0.58, 0.52), "tree": Color(0.75, 0.8, 0.85),
+			"name": "snow"}
+	if v > 0.14:
+		return {"ground": Color(0.4, 0.3, 0.16), "tree": Color(0.72, 0.36, 0.14),
+			"name": "autumn"}
+	if v < -0.45:
+		return {"ground": Color(0.3, 0.26, 0.38), "tree": Color(0.4, 0.3, 0.62),
+			"name": "arcane"}
+	return {"ground": Color(0.13, 0.32, 0.13), "tree": Color(0.16, 0.42, 0.2),
+		"name": "grass"}
+
+
+func _update_chunks(delta: float) -> void:
+	_chunk_timer -= delta
+	if _chunk_timer <= 0.0:
+		_chunk_timer = 0.35
+		var centre := _chunk_of(player.position)
+		_chunk_queue.clear()
+		for dx in range(-CHUNK_RADIUS, CHUNK_RADIUS + 1):
+			for dz in range(-CHUNK_RADIUS, CHUNK_RADIUS + 1):
+				var coord := centre + Vector2i(dx, dz)
+				if not chunks.has(coord):
+					_chunk_queue.append(coord)
+		_chunk_queue.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+			return a.distance_squared_to(centre) < b.distance_squared_to(centre))
+		for coord in chunks.keys():
+			if maxi(absi(coord.x - centre.x), absi(coord.y - centre.y)) > CHUNK_RADIUS + 1:
+				chunks[coord].node.queue_free()
+				chunks.erase(coord)
+	var budget := 2
+	while budget > 0 and not _chunk_queue.is_empty():
+		var coord: Vector2i = _chunk_queue.pop_front()
+		if not chunks.has(coord):
+			_generate_chunk(coord)
+			budget -= 1
+
+
+func _multimesh(parent: Node, mesh: Mesh, transforms: Array) -> void:
+	if transforms.is_empty():
+		return
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = transforms.size()
+	for i in transforms.size():
+		mm.set_instance_transform(i, transforms[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	parent.add_child(mmi)
+
+
+func _generate_chunk(coord: Vector2i) -> void:
+	var centre := Vector3((coord.x + 0.5) * CHUNK_SIZE, 0, (coord.y + 0.5) * CHUNK_SIZE)
+	var root := Node3D.new()
+	root.position = centre
+	add_child(root)
+	var chunk := {"node": root, "colliders": []}
+	chunks[coord] = chunk
+	# Skip terrain under the town island and under floor-zone plateaus.
+	var under_town: bool = centre.length() + CHUNK_SIZE * 0.72 < WORLD_RADIUS - 2.0
+	var under_floor := false
+	for f in floor_zones:
+		if centre.distance_to(floor_zones[f].center) + CHUNK_SIZE * 0.72 < 60.0:
+			under_floor = true
+	if under_town or under_floor or _village_anchor_near(centre, -18.0):
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(coord) * 2654435761 % 2147483647
+	var biome := _biome_at(centre)
+	var ground := _box(root, Vector3(0, -1.03, 0), Vector3(CHUNK_SIZE, 2.0, CHUNK_SIZE),
+		Color.WHITE)
+	ground.mesh.material = _mat(biome.ground)
+	# Floating-island underside tapering into the sky.
+	var cone := MeshInstance3D.new()
+	var cone_mesh := CylinderMesh.new()
+	cone_mesh.top_radius = CHUNK_SIZE * 0.62
+	cone_mesh.bottom_radius = 1.5
+	cone_mesh.height = 17.0
+	cone_mesh.radial_segments = 7
+	cone_mesh.material = _mat(Color(0.36, 0.3, 0.27))
+	cone.mesh = cone_mesh
+	cone.position.y = -10.5
+	root.add_child(cone)
+	var dist_town := centre.length()
+	var tree_count := rng.randi_range(7, 14)
+	var trunk_tf: Array = []
+	var canopy_tf: Array = []
+	var rock_tf: Array = []
+	var tuft_tf: Array = []
+	var flower_tf: Array = []
+	for i in tree_count:
+		var lp := Vector3(rng.randf_range(-18, 18), 0, rng.randf_range(-18, 18))
+		var s := rng.randf_range(0.85, 1.5)
+		trunk_tf.append(Transform3D(Basis.IDENTITY.scaled(Vector3(s, s, s)),
+			lp + Vector3(0, 1.1 * s, 0)))
+		canopy_tf.append(Transform3D(
+			Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s * 1.25, s)),
+			lp + Vector3(0, (2.2 + 1.1) * s, 0)))
+		chunk.colliders.append({"pos": centre + lp, "radius": 0.55})
+	for i in rng.randi_range(3, 7):
+		var lp := Vector3(rng.randf_range(-18, 18), 0.25, rng.randf_range(-18, 18))
+		var s := rng.randf_range(0.5, 1.6)
+		rock_tf.append(Transform3D(
+			Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s * 0.7, s)), lp))
+		if s > 0.9:
+			chunk.colliders.append({"pos": centre + lp, "radius": 0.8 * s})
+	for i in 130:
+		var lp := Vector3(rng.randf_range(-19.5, 19.5), 0.32, rng.randf_range(-19.5, 19.5))
+		var s := rng.randf_range(0.7, 1.6)
+		tuft_tf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU)
+			.scaled(Vector3.ONE * s), lp))
+	for i in 18:
+		var lp := Vector3(rng.randf_range(-19, 19), 0.42, rng.randf_range(-19, 19))
+		flower_tf.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.16), lp))
+	var trunk_mesh := CylinderMesh.new()
+	trunk_mesh.top_radius = 0.16
+	trunk_mesh.bottom_radius = 0.26
+	trunk_mesh.height = 2.2
+	trunk_mesh.radial_segments = 6
+	trunk_mesh.material = _mat(Color(0.32, 0.21, 0.13))
+	_multimesh(root, trunk_mesh, trunk_tf)
+	var canopy_mesh := SphereMesh.new()
+	canopy_mesh.radius = 1.55
+	canopy_mesh.height = 3.1
+	canopy_mesh.radial_segments = 8
+	canopy_mesh.rings = 5
+	canopy_mesh.material = _mat(biome.tree)
+	_multimesh(root, canopy_mesh, canopy_tf)
+	var rock_mesh := SphereMesh.new()
+	rock_mesh.radius = 0.9
+	rock_mesh.height = 1.8
+	rock_mesh.radial_segments = 7
+	rock_mesh.rings = 4
+	rock_mesh.material = _mat(Color(0.45, 0.44, 0.46))
+	_multimesh(root, rock_mesh, rock_tf)
+	var tuft_mesh := CylinderMesh.new()
+	tuft_mesh.top_radius = 0.02
+	tuft_mesh.bottom_radius = 0.3
+	tuft_mesh.height = 0.8
+	tuft_mesh.radial_segments = 5
+	tuft_mesh.material = _mat(biome.tree.lightened(0.08))
+	_multimesh(root, tuft_mesh, tuft_tf)
+	var flower_mesh := SphereMesh.new()
+	flower_mesh.radius = 1.0
+	flower_mesh.height = 2.0
+	flower_mesh.radial_segments = 6
+	flower_mesh.rings = 3
+	flower_mesh.material = _emissive(Color(0.95, 0.6, 0.8), 0.7)
+	_multimesh(root, flower_mesh, flower_tf)
+	# Occasional ruins / crystal landmark.
+	var roll := rng.randf()
+	if roll < 0.14:
+		for i in rng.randi_range(2, 4):
+			var lp := Vector3(rng.randf_range(-12, 12), 0, rng.randf_range(-12, 12))
+			var h := rng.randf_range(2.5, 5.5)
+			_box(root, lp + Vector3(0, h / 2.0, 0), Vector3(1.1, h, 1.1),
+				Color(0.55, 0.53, 0.5))
+			chunk.colliders.append({"pos": centre + lp, "radius": 0.85})
+	elif roll < 0.26:
+		var lp := Vector3(rng.randf_range(-12, 12), 1.3, rng.randf_range(-12, 12))
+		var crystal := _sphere(root, lp, 1.0, Color.WHITE)
+		crystal.scale = Vector3(0.55, 1.7, 0.55)
+		crystal.rotation.z = 0.35
+		crystal.mesh.material = _emissive(Color(0.4, 0.85, 1.0), 1.8)
+		chunk.colliders.append({"pos": centre + Vector3(lp.x, 0, lp.z), "radius": 0.8})
+	if dist_town > 90.0 and rng.randf() < 0.22 and not _village_anchor_near(centre, 30.0):
+		for gi in rng.randi_range(2, 3):
+			_spawn_goblin(centre + Vector3(rng.randf_range(-9, 9), 0,
+				rng.randf_range(-9, 9)))
+	# Animals roam the wilds (capped; despawn when far).
+	if dist_town > 70.0 and animals.size() < 14 and rng.randf() < 0.5:
+		var data: Dictionary = ANIMAL_DATA[rng.randi_range(0, ANIMAL_DATA.size() - 1)]
+		_spawn_animal(data, centre + Vector3(rng.randf_range(-12, 12),
+			9.0 if data.get("bird", false) else 0.0, rng.randf_range(-12, 12)))
+	# Wild enemies in the open world (capped, despawn when far; villages safe).
+	if dist_town > 105.0 and not _village_anchor_near(centre, 25.0) and rng.randf() < 0.6:
+		var wild := 0
+		for e in enemies:
+			if e.get("wild", false):
+				wild += 1
+		if wild < wild_enemy_cap:
+			var stat_mult := 1.0 + dist_town / 900.0 + float(floor_num - 1) * 0.35
+			_spawn_enemy(false, centre + Vector3(rng.randf_range(-10, 10), 0,
+				rng.randf_range(-10, 10)), stat_mult, true)
+
+# ---- Floors / progression ---------------------------------------------------
+var bosses_defeated := {}
+
+func _floor_palette(n: int) -> Dictionary:
+	var palettes := [
+		{"ground": Color(0.13, 0.32, 0.13), "tree": Color(0.16, 0.42, 0.2), "name": "Verdant Town"},
+		{"ground": Color(0.38, 0.27, 0.14), "tree": Color(0.72, 0.36, 0.14), "name": "Amber Wilds"},
+		{"ground": Color(0.55, 0.58, 0.62), "tree": Color(0.8, 0.85, 0.9), "name": "Frostreach"},
+		{"ground": Color(0.5, 0.4, 0.24), "tree": Color(0.35, 0.5, 0.25), "name": "Sunscar Dunes"},
+		{"ground": Color(0.28, 0.22, 0.4), "tree": Color(0.45, 0.32, 0.68), "name": "Arcane Heights"},
+	]
+	return palettes[(n - 1) % palettes.size()]
+
+
+func _build_floor_zone(n: int) -> Dictionary:
+	if floor_zones.has(n):
+		return floor_zones[n]
+	var centre := Vector3(FLOOR_OFFSET * float(n - 1), 0, 0)
+	var palette := _floor_palette(n)
+	var root := Node3D.new()
+	root.position = centre
+	add_child(root)
+	var disc := MeshInstance3D.new()
+	var disc_mesh := CylinderMesh.new()
+	disc_mesh.top_radius = 62.0
+	disc_mesh.bottom_radius = 58.0
+	disc_mesh.height = 2.0
+	disc_mesh.radial_segments = 40
+	disc_mesh.material = _mat(palette.ground)
+	disc.mesh = disc_mesh
+	disc.position.y = -1.0
+	root.add_child(disc)
+	var cone := MeshInstance3D.new()
+	var cone_mesh := CylinderMesh.new()
+	cone_mesh.top_radius = 56.0
+	cone_mesh.bottom_radius = 3.0
+	cone_mesh.height = 24.0
+	cone_mesh.radial_segments = 24
+	cone_mesh.material = _mat(Color(0.36, 0.3, 0.27))
+	cone.mesh = cone_mesh
+	cone.position.y = -14.0
+	root.add_child(cone)
+	_box(root, Vector3(0, 0.03, -8), Vector3(5, 0.06, 92), Color(0.42, 0.34, 0.23))
+	# Trees / rocks / crystals dressing.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9000 + n * 777
+	var trunk_tf: Array = []
+	var canopy_tf: Array = []
+	for i in 46:
+		var a := rng.randf() * TAU
+		var r := rng.randf_range(14.0, 56.0)
+		var lp := Vector3(cos(a) * r, 0, sin(a) * r)
+		if absf(lp.x) < 6.0:
+			continue
+		var s := rng.randf_range(0.9, 1.7)
+		trunk_tf.append(Transform3D(Basis.IDENTITY.scaled(Vector3(s, s, s)),
+			lp + Vector3(0, 1.1 * s, 0)))
+		canopy_tf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU)
+			.scaled(Vector3(s, s * 1.25, s)), lp + Vector3(0, 3.3 * s, 0)))
+		colliders.append({"pos": centre + lp, "radius": 0.55})
+	var trunk_mesh := CylinderMesh.new()
+	trunk_mesh.top_radius = 0.16
+	trunk_mesh.bottom_radius = 0.26
+	trunk_mesh.height = 2.2
+	trunk_mesh.radial_segments = 6
+	trunk_mesh.material = _mat(Color(0.3, 0.2, 0.13))
+	_multimesh(root, trunk_mesh, trunk_tf)
+	var canopy_mesh := SphereMesh.new()
+	canopy_mesh.radius = 1.55
+	canopy_mesh.height = 3.1
+	canopy_mesh.radial_segments = 8
+	canopy_mesh.rings = 5
+	canopy_mesh.material = _mat(palette.tree)
+	_multimesh(root, canopy_mesh, canopy_tf)
+	for i in 8:
+		var a := rng.randf() * TAU
+		var lp := Vector3(cos(a) * rng.randf_range(18, 52), 1.2, sin(a) * rng.randf_range(18, 52))
+		var crystal := _sphere(root, lp, 1.0, Color.WHITE)
+		crystal.scale = Vector3(0.5, 1.8, 0.5)
+		crystal.rotation.z = rng.randf_range(-0.4, 0.4)
+		crystal.mesh.material = _emissive(Color(0.45, 0.8, 1.0), 1.6)
+	# Two enterable houses + gate + return portal.
+	_build_house("House", centre + Vector3(-18, 0, 26), 0.6,
+		Color(0.78, 0.68, 0.54), palette.tree.darkened(0.25))
+	_build_house("Rest House", centre + Vector3(18, 0, 26), -0.6,
+		Color(0.72, 0.64, 0.5), Color(0.4, 0.22, 0.18))
+	var gate_pos := centre + Vector3(0, 0, -50)
+	_box(root, Vector3(-3.4, 3.2, -50), Vector3(1.2, 6.4, 1.2), Color(0.42, 0.42, 0.48))
+	_box(root, Vector3(3.4, 3.2, -50), Vector3(1.2, 6.4, 1.2), Color(0.42, 0.42, 0.48))
+	_box(root, Vector3(0, 6.8, -50), Vector3(8.0, 1.0, 1.2), Color(0.38, 0.38, 0.44))
+	colliders.append({"pos": gate_pos + Vector3(-3.4, 0, 0), "radius": 0.8})
+	colliders.append({"pos": gate_pos + Vector3(3.4, 0, 0), "radius": 0.8})
+	var portal := _box(root, Vector3(0, 3.0, -50), Vector3(5.6, 6.0, 0.25),
+		Color(0.5, 0.18, 0.16, 0.4))
+	(portal.mesh.material as StandardMaterial3D).transparency = \
+		BaseMaterial3D.TRANSPARENCY_ALPHA
+	(portal.mesh.material as StandardMaterial3D).shading_mode = \
+		BaseMaterial3D.SHADING_MODE_UNSHADED
+	var sign := Label3D.new()
+	sign.text = "GATE TO FLOOR %d\nDefeat the Floor Boss to open" % (n + 1)
+	sign.font_size = 64
+	sign.pixel_size = 0.01
+	sign.modulate = Color(1.0, 0.92, 0.75)
+	sign.outline_size = 10
+	sign.outline_modulate = Color(0, 0, 0, 0.75)
+	sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sign.position = Vector3(0, 8.6, -50)
+	root.add_child(sign)
+	# Return portal to town.
+	var ret := _box(root, Vector3(10, 2.2, 38), Vector3(3.2, 4.4, 0.25),
+		Color(0.3, 0.8, 0.55, 0.45))
+	(ret.mesh.material as StandardMaterial3D).transparency = \
+		BaseMaterial3D.TRANSPARENCY_ALPHA
+	(ret.mesh.material as StandardMaterial3D).shading_mode = \
+		BaseMaterial3D.SHADING_MODE_UNSHADED
+	var ret_sign := Label3D.new()
+	ret_sign.text = "RETURN TO TOWN"
+	ret_sign.font_size = 56
+	ret_sign.pixel_size = 0.009
+	ret_sign.modulate = Color(0.85, 1.0, 0.9)
+	ret_sign.outline_size = 8
+	ret_sign.outline_modulate = Color(0, 0, 0, 0.75)
+	ret_sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	ret_sign.position = Vector3(10, 5.2, 38)
+	root.add_child(ret_sign)
+	var zone := {"center": centre, "portal_pos": gate_pos, "portal_node": portal,
+		"return_pos": centre + Vector3(10, 0, 38), "spawn_pos": centre + Vector3(0, 0, 34)}
+	floor_zones[n] = zone
+	return zone
+
+
+func _clear_enemies() -> void:
+	var keep: Array = []
+	for e in enemies:
+		if e.has("villain"):
+			keep.append(e)
+			continue
+		if is_instance_valid(e.node):
+			e.node.queue_free()
+		if e.has("bar_root") and is_instance_valid(e.bar_root):
+			e.bar_root.queue_free()
+	enemies = keep
+	locked_target = {}
+
+
+func _enter_floor(n: int) -> void:
+	floor_num = n
+	_clear_enemies()
+	var zone := _build_floor_zone(n) if n > 1 else {}
+	var spawn: Vector3 = Vector3(0, 0, 27) if n == 1 else zone.spawn_pos
+	player.position = spawn
+	player.rotation.y = PI
+	cam_yaw = 0.0
+	cam_pitch = 0.32
+	cam_pos = Vector3.ZERO
+	move_velocity = Vector3.ZERO
+	portal_open = bosses_defeated.get(n, false)
+	if n == 1:
+		portal_pos = Vector3(0, 0, -66)
+		if portal_node:
+			_set_portal_visual(portal_node, portal_open)
+		for i in 10:
+			_spawn_enemy(false)
+	else:
+		portal_pos = zone.portal_pos
+		_set_portal_visual(zone.portal_node, portal_open)
+		var mult := 1.0 + float(n - 1) * 0.55
+		for i in 9:
+			var a := randf() * TAU
+			_spawn_enemy(false, zone.center + Vector3(cos(a) * randf_range(16, 44), 0,
+				sin(a) * randf_range(16, 44) - 8.0), mult, false)
+	if not portal_open:
+		var boss_pos: Vector3 = Vector3(0, 0, -60) if n == 1 else zone.center + Vector3(0, 0, -42)
+		_spawn_enemy(true, boss_pos, 1.0 + float(n - 1) * 0.6, false)
+	_update_objective()
+	_update_hud()
+	_show_message("Floor %d — %s. %s" % [n, _floor_palette(n).name,
+		"Gate is open: press E at the portal to advance." if portal_open
+		else "Defeat the Floor Boss at the gate to open the way up."])
+	_burst(player.position + Vector3(0, 1.6, 0), Color(0.5, 0.85, 1.0))
+
+
+func _set_portal_visual(node: MeshInstance3D, open: bool) -> void:
+	if node and node.mesh and node.mesh.material:
+		(node.mesh.material as StandardMaterial3D).albedo_color = \
+			Color(0.35, 0.85, 1.0, 0.55) if open else Color(0.5, 0.18, 0.16, 0.4)
+
+
+func _update_objective() -> void:
+	if portal_open:
+		_objective_text = "Enter the gate to Floor %d [E]" % (floor_num + 1)
+		_objective_pos = portal_pos
+	else:
+		_objective_text = "Defeat the Floor %d Boss at the gate" % floor_num
+		_objective_pos = portal_pos + Vector3(0, 0, 6)
+
+
+# ---- Loot + XP orbs ----------------------------------------------------------
+
+func _drop_loot(pos: Vector3, enemy: Dictionary) -> void:
+	var gold_amount := randi_range(4, 11) + (40 if enemy.boss else 0)
+	_spawn_loot(pos, "gold", gold_amount)
+	if enemy.boss or randf() < 0.4:
+		_spawn_loot(pos + Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)), "gem", 22)
+	if enemy.boss or randf() < 0.16:
+		_spawn_loot(pos + Vector3(randf_range(-1.4, 1.4), 0, randf_range(-1.4, 1.4)),
+			"potion", 55)
+	_play_sfx("loot_drop")
+
+
+func _spawn_loot(pos: Vector3, kind: String, amount: int) -> void:
+	var node := Node3D.new()
+	node.position = pos + Vector3(0, 0.75, 0)
+	add_child(node)
+	if kind == "gold":
+		for i in 4:
+			var coin := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			cm.top_radius = 0.24
+			cm.bottom_radius = 0.24
+			cm.height = 0.07
+			cm.radial_segments = 14
+			cm.material = _emissive(Color(1.0, 0.78, 0.22), 0.85)
+			coin.mesh = cm
+			coin.position = Vector3(randf_range(-0.3, 0.3), i * 0.09,
+				randf_range(-0.3, 0.3))
+			coin.rotation = Vector3(PI / 2.0 + randf_range(-0.4, 0.4), randf() * TAU, 0)
+			node.add_child(coin)
+	elif kind == "gem":
+		var gem := _sphere(node, Vector3.ZERO, 0.34, Color.WHITE)
+		gem.scale = Vector3(0.72, 1.55, 0.72)
+		gem.mesh.material = _emissive(Color(0.25, 0.95, 0.55), 1.9)
+		_glow_sprite(node, Vector3.ZERO, Color(0.4, 1.0, 0.65, 0.75),
+			"res://assets/vfx/light_01.png", 1.7)
+	elif kind == "meat":
+		var haunch := _sphere(node, Vector3.ZERO, 0.36, Color(0.72, 0.32, 0.28))
+		haunch.scale = Vector3(0.85, 0.8, 1.3)
+		_box(node, Vector3(0, 0.1, 0.55), Vector3(0.13, 0.13, 0.45), Color(0.92, 0.88, 0.78))
+		_glow_sprite(node, Vector3.ZERO, Color(1.0, 0.6, 0.45, 0.7),
+			"res://assets/vfx/light_01.png", 1.4)
+	else:  # potion: bottle + neck + cork + light beam (rare drop)
+		var body := MeshInstance3D.new()
+		var bm := CylinderMesh.new()
+		bm.top_radius = 0.2
+		bm.bottom_radius = 0.34
+		bm.height = 0.62
+		bm.radial_segments = 12
+		bm.material = _emissive(Color(0.92, 0.22, 0.3), 1.3)
+		body.mesh = bm
+		node.add_child(body)
+		var neck := MeshInstance3D.new()
+		var nm := CylinderMesh.new()
+		nm.top_radius = 0.11
+		nm.bottom_radius = 0.15
+		nm.height = 0.3
+		nm.radial_segments = 10
+		nm.material = _mat(Color(0.75, 0.85, 0.9))
+		neck.mesh = nm
+		neck.position.y = 0.45
+		node.add_child(neck)
+		_box(node, Vector3(0, 0.66, 0), Vector3(0.18, 0.16, 0.18), Color(0.6, 0.45, 0.28))
+		var beam := MeshInstance3D.new()
+		var beam_mesh := CylinderMesh.new()
+		beam_mesh.top_radius = 0.3
+		beam_mesh.bottom_radius = 0.55
+		beam_mesh.height = 3.4
+		beam_mesh.radial_segments = 12
+		var beam_mat := StandardMaterial3D.new()
+		beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		beam_mat.albedo_color = Color(1.0, 0.45, 0.5, 0.28)
+		beam_mesh.material = beam_mat
+		beam.mesh = beam_mesh
+		beam.position.y = 1.7
+		node.add_child(beam)
+		_glow_sprite(node, Vector3.ZERO, Color(1.0, 0.55, 0.6, 0.8),
+			"res://assets/vfx/light_01.png", 2.1)
+	loot.append({"node": node, "kind": kind, "amount": amount,
+		"vel": Vector3(randf_range(-1.4, 1.4), randf_range(2.2, 3.4),
+			randf_range(-1.4, 1.4)),
+		"base_y": 0.75, "phase": randf() * TAU, "settled": false})
+
+
+func _update_loot(delta: float) -> void:
+	for item in loot.duplicate():
+		var node: Node3D = item.node
+		if not item.settled:
+			item.vel.y -= 14.0 * delta
+			node.position += item.vel * delta
+			if node.position.y <= item.base_y:
+				node.position.y = item.base_y
+				item.settled = true
+			continue
+		node.rotation.y += delta * 2.4
+		var to_player: Vector3 = player.position + Vector3(0, 1.0, 0) - node.position
+		var dist := to_player.length()
+		if dist < 4.6:
+			# Magnet: accelerate into the player.
+			node.position += to_player.normalized() * delta * lerpf(9.0, 3.0, dist / 4.6)
+		else:
+			node.position.y = item.base_y + sin(elapsed * 2.6 + item.phase) * 0.14
+		if dist < 1.15:
+			_collect_loot(item)
+			loot.erase(item)
+			node.queue_free()
+
+
+func _collect_loot(item: Dictionary) -> void:
+	match item.kind:
+		"gold":
+			gold += item.amount
+			_damage_number(player.position + Vector3(0, 2.6, 0), item.amount,
+				Color(1.0, 0.85, 0.3))
+			_play_sfx("loot_coin")
+		"gem":
+			player_hp = minf(player_max_hp, player_hp + item.amount)
+			_damage_number(player.position + Vector3(0, 2.6, 0), item.amount,
+				Color(0.4, 1.0, 0.6))
+			_play_sfx("loot_gem")
+		"potion":
+			if randf() < 0.55:
+				hp_potions += 1
+				_show_message("Picked up HP potion (press 4). Carrying %d." % hp_potions)
+			else:
+				mp_potions += 1
+				_show_message("Picked up MP potion (press 5). Carrying %d." % mp_potions)
+			_play_sfx("loot_potion")
+		"meat":
+			gold += item.amount
+			player_hp = minf(player_max_hp, player_hp + 6.0)
+			_show_message("Meat & hide sold for %d gold. (+6 HP snack)" % item.amount)
+			_play_sfx("loot_coin", 0.9)
+	_burst(player.position + Vector3(0, 1.2, 0), Color(1.0, 0.9, 0.5))
+	_update_hud()
+
+
+func _spawn_xp_orbs(pos: Vector3, total: int) -> void:
+	var orb_count := clampi(total / 4, 3, 9)
+	var per := total / orb_count
+	var remainder := total - per * orb_count
+	for i in orb_count:
+		var node := Node3D.new()
+		node.position = pos + Vector3(randf_range(-0.7, 0.7), 1.1, randf_range(-0.7, 0.7))
+		add_child(node)
+		var orb := _sphere(node, Vector3.ZERO, 0.17, Color.WHITE)
+		orb.scale = Vector3(0.8, 1.35, 0.8)
+		orb.mesh.material = _emissive(Color(0.55, 0.9, 1.0), 2.2)
+		_glow_sprite(node, Vector3.ZERO, Color(0.6, 0.9, 1.0, 0.8),
+			"res://assets/vfx/light_01.png", 1.15)
+		xp_orbs.append({"node": node, "amount": per + (remainder if i == 0 else 0),
+			"vel": Vector3(randf_range(-2.4, 2.4), randf_range(2.6, 4.2),
+				randf_range(-2.4, 2.4)),
+			"delay": 0.28 + i * 0.09})
+	_damage_number(pos + Vector3(0, 3.1, 0), total, Color(0.6, 0.9, 1.0))
+
+
+func _update_xp_orbs(delta: float) -> void:
+	for orb in xp_orbs.duplicate():
+		var node: Node3D = orb.node
+		if orb.delay > 0.0:
+			orb.delay -= delta
+			orb.vel.y -= 9.0 * delta
+			node.position += orb.vel * delta
+			continue
+		var target: Vector3 = player.position + Vector3(0, 1.35, 0)
+		var to_target := target - node.position
+		orb.vel = orb.vel.lerp(to_target.normalized() * 15.0, 1.0 - exp(-6.0 * delta))
+		node.position += orb.vel * delta
+		if to_target.length() < 0.85:
+			_add_xp(orb.amount)
+			xp_orbs.erase(orb)
+			node.queue_free()
+
+
+func _add_xp(amount: int) -> void:
+	xp += amount
+	while xp >= xp_next:
+		xp -= xp_next
+		level += 1
+		xp_next = int(xp_next * 1.45)
+		player_max_hp += 18.0
+		player_hp = player_max_hp
+		mana = mana_max
+		_level_up_moment()
+	_update_hud()
+
+
+func _level_up_moment() -> void:
+	_banner_timer = 2.6
+	if level_banner:
+		level_banner.text = "LEVEL UP!\nLevel %d" % level
+		level_banner.visible = true
+		level_banner.modulate.a = 1.0
+	_burst(player.position + Vector3(0, 1.6, 0), Color(1.0, 0.9, 0.4))
+	_vfx_particles(player.position + Vector3(0, 0.4, 0), Color(1.0, 0.88, 0.45),
+		"res://assets/vfx/star_01.png", 52, 6.5, 0.95, 24.0, Vector3.UP,
+		Vector3(0, 2.5, 0), 0.8)
+	_flash_light(player.position + Vector3(0, 2.2, 0), Color(1.0, 0.88, 0.45),
+		3.6, 13.0, 0.7)
+	_play_sfx("levelup")
+
+
+# ---- Aiming / soft lock-on ----------------------------------------------------
+
+func _update_aim() -> void:
+	locked_target = {}
+	if game_state != "playing" or not camera:
+		return
+	var forward := -camera.global_transform.basis.z.normalized()
+	var best_score := 0.30
+	for enemy in enemies:
+		var chest: Vector3 = enemy.node.position + Vector3(0, 1.35, 0)
+		var to_enemy := chest - camera.global_position
+		var dist := to_enemy.length()
+		if dist > 46.0 or dist < 0.5:
+			continue
+		var angle := forward.angle_to(to_enemy.normalized())
+		var score := angle - dist * 0.0012
+		if angle < 0.30 and score < best_score:
+			best_score = score
+			locked_target = enemy
+	if not locked_target.is_empty():
+		aim_point = locked_target.node.position + Vector3(0, 1.35, 0)
+	else:
+		aim_point = camera.global_position + forward * 42.0
+		if forward.y < -0.02:
+			var t := (0.45 - camera.global_position.y) / forward.y
+			if t > 0.0 and t < 42.0:
+				aim_point = camera.global_position + forward * t
+		aim_point.y = maxf(aim_point.y, 0.4)
+	if lock_marker:
+		lock_marker.visible = not locked_target.is_empty()
+		if lock_marker.visible:
+			lock_marker.position = locked_target.node.position + Vector3(0, 3.15, 0)
+			lock_marker.rotation.y += 0.06
+			lock_marker.rotation.x = PI / 4.0
+	for part in crosshair_parts:
+		part.color = Color(1.0, 0.82, 0.3, 0.95) if not locked_target.is_empty() \
+			else Color(1.0, 1.0, 1.0, 0.85)
+
+
+func _face_aim() -> void:
+	var dir := aim_point - player.position
+	dir.y = 0
+	if dir.length() > 0.4:
+		player.rotation.y = atan2(dir.x, dir.z)
+
+
+func _aim_direction() -> Vector3:
+	var dir := aim_point - player.position
+	dir.y = 0
+	if dir.length() < 0.1:
+		return Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	return dir.normalized()
+
+
+# ---- Interaction ---------------------------------------------------------------
+
+func _nearest_interact() -> Dictionary:
+	var best: Dictionary = {}
+	var best_dist := 3.6
+	for house in houses:
+		var d: float = player.position.distance_to(house.door_pos)
+		if d < best_dist:
+			best_dist = d
+			best = {"kind": "door", "house": house,
+				"prompt": "[E] %s %s door" % [
+					"Close" if house.door_target > 0.5 else "Open", house.name]}
+	var d_portal: float = player.position.distance_to(portal_pos)
+	if d_portal < 4.2 and d_portal < best_dist + 0.6:
+		best = {"kind": "portal",
+			"prompt": "[E] Enter the gate to Floor %d" % (floor_num + 1) if portal_open
+				else "Gate sealed — defeat the Floor Boss first"}
+	for plaque in plaques:
+		var d_plaque: float = player.position.distance_to(plaque.pos)
+		if d_plaque < 3.4 and d_plaque < best_dist:
+			best_dist = d_plaque
+			best = {"kind": "plaque", "plaque": plaque,
+				"prompt": "[E] Read about %s" % plaque.name}
+	for spot in alchemy_spots:
+		var d_spot: float = player.position.distance_to(spot.pos)
+		if d_spot < 3.6 and d_spot < best_dist:
+			best_dist = d_spot
+			best = {"kind": "alchemy", "spot": spot,
+				"prompt": "[E] Brew at the alchemy set"}
+	for gate in gates:
+		var d_gate: float = player.position.distance_to(gate.pos)
+		if d_gate < 4.6 and d_gate < best_dist:
+			best_dist = d_gate
+			best = {"kind": "gate", "gate": gate,
+				"prompt": "[E] %s the %s gate" % [
+					"Close" if gate.target > 0.5 else "Open", gate.name]}
+	for animal in animals:
+		if animal.data.hostile:
+			continue
+		var d_animal: float = player.position.distance_to(animal.node.position)
+		if d_animal < 3.2 and d_animal < best_dist:
+			best_dist = d_animal
+			best = {"kind": "animal", "animal": animal,
+				"prompt": "[E] Pet the %s" % animal.data.species}
+	if floor_num > 1 and floor_zones.has(floor_num):
+		var d_ret: float = player.position.distance_to(floor_zones[floor_num].return_pos)
+		if d_ret < 3.6:
+			best = {"kind": "return", "prompt": "[E] Return to Floor 1 town"}
+	return best
+
+
+func _interact() -> void:
+	var target := _nearest_interact()
+	if target.is_empty():
+		return
+	match target.kind:
+		"door":
+			var house: Dictionary = target.house
+			house.door_target = 0.0 if house.door_target > 0.5 else 1.0
+			_play_sfx("door_open_1")
+		"portal":
+			if portal_open:
+				_play_sfx("levelup", 0.65)
+				_enter_floor(floor_num + 1)
+			else:
+				_show_message("The gate is sealed. Defeat the Floor %d Boss to open it." % floor_num)
+		"return":
+			_play_sfx("levelup", 0.65)
+			_enter_floor(1)
+		"plaque":
+			lore_open = true
+			lore_label.text = "%s\n\n%s\n\n[E] Close" % [
+				target.plaque.name.to_upper(), target.plaque.lore]
+			lore_panel.visible = true
+			lore_label.visible = true
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			_play_sfx("ui_click")
+		"alchemy":
+			var spot: Dictionary = target.spot
+			if elapsed < spot.cooldown:
+				_show_message("The brew needs time to bubble again...")
+			else:
+				spot.cooldown = elapsed + 45.0
+				if randf() < 0.5:
+					hp_potions += 1
+					_show_message("Brewed an HP potion! Press 4 to drink. (%d carried)" % hp_potions)
+				else:
+					mp_potions += 1
+					_show_message("Brewed an MP potion! Press 5 to drink. (%d carried)" % mp_potions)
+				_play_sfx("loot_potion")
+				_burst(spot.pos + Vector3(0, 1.6, 0), Color(0.45, 0.95, 0.5))
+				_spawn_xp_orbs(spot.pos, 6)
+				_update_hud()
+		"gate":
+			var gate: Dictionary = target.gate
+			gate.target = 0.0 if gate.target > 0.5 else 1.0
+			_play_sfx("door_open_1", 0.8)
+		"animal":
+			var animal: Dictionary = target.animal
+			if animal.pet_cooldown > 0.0:
+				_show_message("The %s is happy already." % animal.data.species)
+			else:
+				animal.pet_cooldown = 20.0
+				animal.state = "graze"
+				_burst(animal.node.position + Vector3(0, 1.6, 0), Color(1.0, 0.55, 0.7))
+				_play_sfx("loot_gem", 1.2)
+				_spawn_xp_orbs(animal.node.position, 5)
+				_show_message("You pet the %s. +5 XP" % animal.data.species)
+
+
+# ---- Character / weapon / shield / helmet registries -------------------------
+# Modular: add an entry here (and drop the .glb in assets/) to add content.
+# User-provided source files should be .glb with animations named like the
+# KayKit set (Idle, Running_A/B, Walking_A, Jump_Idle, Jump_Land,
+# 1H_Melee_Attack_*, Spellcast_Shoot/Raise, Hit_A, Death_A, Blocking) and
+# attachment nodes handslot.r / handslot.l / head for gear.
+
+const CHARACTER_REGISTRY := [
+	{"name": "Knight", "class": "Balanced swordsman of Emberfall", "hp": 110.0, "mana": 100.0, "speed": 1.0,
+		"path": "res://assets/characters/Knight.glb"},
+	{"name": "Barbarian", "class": "Huge HP, raw power, little mana", "hp": 150.0, "mana": 65.0, "speed": 0.96,
+		"path": "res://assets/characters/Barbarian.glb"},
+	{"name": "Mage", "class": "Fragile, enormous mana pool", "hp": 85.0, "mana": 160.0, "speed": 1.0,
+		"path": "res://assets/characters/Mage.glb"},
+	{"name": "Ranger", "class": "Fast feet, sharp eyes", "hp": 98.0, "mana": 112.0, "speed": 1.07,
+		"path": "res://assets/characters/Ranger.glb"},
+	{"name": "Rogue", "class": "Quick blades, quicker exits", "hp": 92.0, "mana": 105.0, "speed": 1.09,
+		"path": "res://assets/characters/Rogue.glb"},
+	{"name": "Hooded Rogue", "class": "Shadow of the starter town", "hp": 95.0, "mana": 108.0, "speed": 1.06,
+		"path": "res://assets/characters/Rogue_Hooded.glb"},
+	{"name": "Scarlet Ronin", "class": "Katana duelist, red-streaked ponytail", "hp": 100.0, "mana": 118.0, "speed": 1.08,
+		"path": "res://assets/characters/Rogue_Hooded.glb", "ronin": true},
+	{"name": "Silver Knight", "class": "Palace guard of Aurelion, gleaming plate", "hp": 118.0, "mana": 92.0, "speed": 0.99,
+		"path": "res://assets/characters/Knight.glb", "silver": true},
+	{"name": "Teal Gunner", "class": "Teal-haired sharpshooter of the wilds", "hp": 94.0, "mana": 110.0, "speed": 1.1,
+		"path": "res://assets/characters/Rogue.glb", "style": "teal_gunner"},
+	{"name": "White-Coat Swordsman", "class": "Long white coat, twin-blade stance", "hp": 108.0, "mana": 104.0, "speed": 1.05,
+		"path": "res://assets/characters/Knight.glb", "style": "white_coat"},
+	{"name": "Crimson Rapier", "class": "White-and-red duelist, fastest blade on Floor 1", "hp": 96.0, "mana": 112.0, "speed": 1.13,
+		"path": "res://assets/characters/Rogue_Hooded.glb", "style": "rapier"},
+	{"name": "Raven Mage", "class": "Feather-cloaked staff mage of the spires", "hp": 88.0, "mana": 150.0, "speed": 1.0,
+		"path": "res://assets/characters/Mage.glb", "style": "raven"},
+	{"name": "Catfolk Warrior", "class": "Tree-shield guardian of Pinehollow", "hp": 104.0, "mana": 96.0, "speed": 1.08,
+		"path": "res://assets/characters/Rogue.glb", "style": "catfolk"},
+	{"name": "Blond Mercenary", "class": "Spiky-haired sellsword, buster greatsword", "hp": 116.0, "mana": 88.0, "speed": 1.04,
+		"path": "res://assets/characters/Knight.glb", "style": "mercenary"},
+	{"name": "Elf Rogue", "class": "Silent twin-blade of the forest temple", "hp": 92.0, "mana": 108.0, "speed": 1.14,
+		"path": "res://assets/characters/Rogue.glb", "style": "elf"},
+	{"name": "Dwarf Fighter", "class": "Short, broad, utterly immovable", "hp": 138.0, "mana": 72.0, "speed": 0.92,
+		"path": "res://assets/characters/Barbarian.glb", "style": "dwarf", "scale": 0.78},
+	{"name": "Sorceress", "class": "Arcane prodigy, floating weapon familiar", "hp": 86.0, "mana": 158.0, "speed": 1.02,
+		"path": "res://assets/characters/Mage.glb", "style": "sorceress"},
+	{"name": "White Elf", "class": "Moon-pale ranger of the world-tree", "hp": 98.0, "mana": 118.0, "speed": 1.09,
+		"path": "res://assets/characters/Rogue_Hooded.glb", "style": "white_elf"},
+	{"name": "Blond Paladin", "class": "Golden oath-knight of Aurelion", "hp": 122.0, "mana": 98.0, "speed": 0.98,
+		"path": "res://assets/characters/Knight.glb", "style": "paladin"},
+]
+
+const WEAPON_REGISTRY := [
+	{"name": "Longsword", "kind": "sword", "node": "1H_Sword"},
+	{"name": "Greatsword", "kind": "greatsword", "node": "2H_Sword"},
+	{"name": "Ember Katana", "kind": "katana", "code": "ember_katana"},
+	{"name": "Ornate Greatsword", "kind": "greatsword", "code": "ornate_greatsword"},
+	{"name": "Rune Shortsword", "kind": "sword", "code": "rune_shortsword"},
+	{"name": "Battle Axe", "kind": "axe", "code": "battle_axe"},
+	{"name": "Dual Knives", "kind": "dual", "nodes": ["Knife", "Knife_Offhand"]},
+	{"name": "Crossbow", "kind": "crossbow", "node": "1H_Crossbow"},
+	{"name": "Rune Dagger", "kind": "dagger", "code": "rune_dagger"},
+	{"name": "Amethyst Battleaxe", "kind": "axe", "code": "amethyst_axe"},
+	{"name": "Dark Rune Sword", "kind": "sword", "code": "dark_rune_sword"},
+	{"name": "Ember Lance", "kind": "spear", "code": "ember_lance"},
+	{"name": "Leaf Spear", "kind": "spear", "code": "leaf_spear"},
+	{"name": "Tide Repulsor", "kind": "sword", "code": "tide_repulsor"},
+	{"name": "Umbral Elucidator", "kind": "sword", "code": "umbral_sword"},
+	{"name": "Night-Sky Blade", "kind": "sword", "code": "night_sky"},
+	{"name": "Crystal Sword", "kind": "sword", "code": "crystal_sword"},
+	{"name": "War Hammer", "kind": "axe", "code": "war_hammer"},
+	{"name": "Ornate Bow", "kind": "bow", "code": "ornate_bow"},
+]
+
+const SHIELD_REGISTRY := [
+	{"name": "No Shield", "kind": "none"},
+	{"name": "Round Shield", "kind": "node", "node": "Round_Shield"},
+	{"name": "Teal Heater Shield", "kind": "code", "code": "heater_shield"},
+	{"name": "Viking Round Shield", "kind": "code", "code": "viking_shield"},
+	{"name": "Spike Shield", "kind": "node", "node": "Spike_Shield"},
+]
+
+const HELMET_REGISTRY := [
+	{"name": "No Helmet", "kind": "none"},
+	{"name": "Knight Great Helm", "kind": "code", "code": "great_helm"},
+	{"name": "Travel Hood", "kind": "code", "code": "hood"},
+	{"name": "Gold Circlet", "kind": "code", "code": "circlet"},
+	{"name": "Horned Helm", "kind": "code", "code": "horned_helm"},
+	{"name": "Wizard Hat", "kind": "code", "code": "wizard_hat"},
+]
+
+
+func _build_roster() -> void:
+	roster.clear()
+	for entry in CHARACTER_REGISTRY:
+		if ResourceLoader.exists(entry.path):
+			roster.append(entry)
+	if roster.is_empty():
+		roster.append(CHARACTER_REGISTRY[0])
+
+
+func _current_character() -> Dictionary:
+	if roster.is_empty():
+		_build_roster()
+	return roster[clampi(appearance.character, 0, roster.size() - 1)]
+
+
+func _apply_character_stats() -> void:
+	var c := _current_character()
+	player_max_hp = c.hp + float(level - 1) * 18.0
+	player_hp = minf(player_hp, player_max_hp)
+	if game_state == "creator":
+		player_hp = player_max_hp
+	mana_max = c.mana
+	mana = minf(mana, mana_max)
+	speed_mult = c.speed
+
+
+func _code_weapon(code: String) -> Node3D:
+	var root := Node3D.new()
+	root.rotation.y = PI  # match KayKit sword orientation in handslot.r
+	var steel := Color(0.78, 0.82, 0.88)
+	var gold := Color(0.85, 0.62, 0.22)
+	var dark := Color(0.14, 0.12, 0.14)
+	match code:
+		"ember_katana":
+			# Glowing red-orange blade, black/red handle, gold fittings.
+			var blade := _box(root, Vector3(0, 0.92, 0), Vector3(0.055, 1.18, 0.13), Color.WHITE)
+			var bm := _emissive(Color(1.0, 0.32, 0.1), 2.4)
+			blade.mesh.material = bm
+			glow_mats.append(bm)
+			var tip := _box(root, Vector3(0, 1.56, 0.02), Vector3(0.05, 0.16, 0.11), Color.WHITE)
+			tip.mesh.material = bm
+			tip.rotation.x = 0.35
+			_box(root, Vector3(0, 0.3, 0), Vector3(0.2, 0.06, 0.2), gold)
+			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.3, 0.09), dark)
+			for i in 3:
+				_box(root, Vector3(0, 0.05 + i * 0.1, 0.05), Vector3(0.1, 0.05, 0.02),
+					Color(0.8, 0.16, 0.18))
+		"ornate_greatsword":
+			var blade := _box(root, Vector3(0, 1.05, 0), Vector3(0.07, 1.45, 0.2), Color.WHITE)
+			var bm := _emissive(Color(0.9, 0.95, 1.0), 1.7)
+			blade.mesh.material = bm
+			glow_mats.append(bm)
+			for side in [-1.0, 1.0]:
+				var wing := _box(root, Vector3(side * 0.24, 0.36, 0),
+					Vector3(0.42, 0.09, 0.12), gold)
+				wing.rotation.z = side * 0.45
+			var gem := _sphere(root, Vector3(0, 0.34, 0.1), 0.09, Color.WHITE)
+			gem.mesh.material = _emissive(Color(0.25, 0.55, 1.0), 2.2)
+			_box(root, Vector3(0, 0.14, 0), Vector3(0.1, 0.34, 0.1), Color(0.3, 0.2, 0.12))
+			_sphere(root, Vector3(0, -0.06, 0), 0.09, gold)
+		"rune_shortsword":
+			var blade := _box(root, Vector3(0, 0.78, 0), Vector3(0.06, 0.92, 0.17), Color.WHITE)
+			var bm := _emissive(Color(0.2, 0.85, 0.8), 1.5)
+			blade.mesh.material = bm
+			glow_mats.append(bm)
+			for i in 3:
+				var rune := _box(root, Vector3(0, 0.55 + i * 0.26, 0.09),
+					Vector3(0.05, 0.12, 0.02), Color.WHITE)
+				rune.mesh.material = _emissive(Color(0.7, 1.0, 0.95), 2.6)
+				rune.rotation.z = 0.5 if i % 2 == 0 else -0.5
+			_box(root, Vector3(0, 0.3, 0), Vector3(0.34, 0.07, 0.12), gold)
+			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.28, 0.09), Color(0.35, 0.22, 0.12))
+			var pommel := _sphere(root, Vector3(0, -0.05, 0), 0.08, Color.WHITE)
+			pommel.mesh.material = _emissive(Color(0.2, 0.9, 0.85), 2.0)
+		"battle_axe":
+			_box(root, Vector3(0, 0.55, 0), Vector3(0.09, 1.25, 0.09), Color(0.4, 0.27, 0.15))
+			for i in 3:
+				_box(root, Vector3(0, 0.08 + i * 0.13, 0), Vector3(0.12, 0.07, 0.12),
+					Color(0.25, 0.16, 0.1))
+			var head := _box(root, Vector3(0, 1.08, 0.24), Vector3(0.07, 0.62, 0.52), steel)
+			head.rotation.x = 0.18
+			var edge := _box(root, Vector3(0, 1.08, 0.52), Vector3(0.05, 0.7, 0.1),
+				Color(0.9, 0.93, 0.97))
+			edge.rotation.x = 0.18
+			_box(root, Vector3(0, 1.08, -0.2), Vector3(0.07, 0.34, 0.22), steel)
+			var rune := _box(root, Vector3(0.05, 1.08, 0.26), Vector3(0.02, 0.3, 0.08),
+				Color.WHITE)
+			rune.mesh.material = _emissive(Color(0.55, 0.85, 1.0), 1.8)
+		"rune_dagger":
+			var blade := _box(root, Vector3(0, 0.62, 0), Vector3(0.05, 0.62, 0.13), Color(0.16, 0.15, 0.2))
+			blade.rotation.x = 0.16
+			var rune := _box(root, Vector3(0, 0.62, 0.075), Vector3(0.03, 0.42, 0.02), Color.WHITE)
+			rune.mesh.material = _emissive(Color(1.0, 0.25, 0.2), 2.4)
+			glow_mats.append(rune.mesh.material)
+			_box(root, Vector3(0, 0.28, 0), Vector3(0.3, 0.06, 0.1), gold)
+			_box(root, Vector3(0, 0.13, 0), Vector3(0.08, 0.26, 0.08), dark)
+		"amethyst_axe":
+			_box(root, Vector3(0, 0.6, 0), Vector3(0.09, 1.4, 0.09), Color(0.3, 0.2, 0.14))
+			var head := _box(root, Vector3(0, 1.18, 0.3), Vector3(0.09, 0.78, 0.62), Color.WHITE)
+			var hm := _emissive(Color(0.62, 0.35, 0.95), 1.5)
+			head.mesh.material = hm
+			glow_mats.append(hm)
+			_box(root, Vector3(0, 1.18, -0.3), Vector3(0.09, 0.6, 0.45), Color.WHITE).mesh.material = hm
+			_sphere(root, Vector3(0, 1.18, 0), 0.13, gold)
+		"dark_rune_sword":
+			_box(root, Vector3(0, 0.95, 0), Vector3(0.06, 1.3, 0.17), Color(0.13, 0.13, 0.18))
+			for i in 4:
+				var rune := _box(root, Vector3(0, 0.55 + i * 0.3, 0.095),
+					Vector3(0.045, 0.15, 0.02), Color.WHITE)
+				rune.mesh.material = _emissive(Color(0.35, 0.7, 1.0), 2.6)
+				rune.rotation.z = 0.45 if i % 2 == 0 else -0.45
+				if i == 0:
+					glow_mats.append(rune.mesh.material)
+			_box(root, Vector3(0, 0.28, 0), Vector3(0.4, 0.07, 0.12), Color(0.25, 0.25, 0.32))
+			_box(root, Vector3(0, 0.12, 0), Vector3(0.09, 0.3, 0.09), dark)
+		"ember_lance":
+			_box(root, Vector3(0, 0.85, 0), Vector3(0.08, 2.1, 0.08), Color(0.16, 0.12, 0.14))
+			var blade := _box(root, Vector3(0, 2.05, 0), Vector3(0.06, 0.75, 0.22), Color(0.2, 0.16, 0.2))
+			var core := _sphere(root, Vector3(0, 1.72, 0), 0.14, Color.WHITE)
+			core.mesh.material = _emissive(Color(1.0, 0.35, 0.12), 2.8)
+			glow_mats.append(core.mesh.material)
+			for side in [-1.0, 1.0]:
+				var fin := _box(root, Vector3(0, 1.8, side * 0.2), Vector3(0.05, 0.5, 0.2),
+					Color(0.7, 0.18, 0.16))
+				fin.rotation.x = side * 0.5
+		"leaf_spear":
+			_box(root, Vector3(0, 0.85, 0), Vector3(0.07, 2.0, 0.07), Color(0.42, 0.3, 0.17))
+			var blade := _box(root, Vector3(0, 2.1, 0), Vector3(0.05, 0.7, 0.2), steel)
+			blade.rotation.x = 0.1
+			var gem := _sphere(root, Vector3(0, 1.78, 0), 0.1, Color.WHITE)
+			gem.mesh.material = _emissive(Color(0.45, 0.95, 0.5), 2.0)
+			glow_mats.append(gem.mesh.material)
+		"tide_repulsor", "umbral_sword", "night_sky", "crystal_sword":
+			var blade_color: Color = {"tide_repulsor": Color(0.35, 0.9, 0.88),
+				"umbral_sword": Color(0.1, 0.1, 0.14),
+				"night_sky": Color(0.45, 0.3, 0.85),
+				"crystal_sword": Color(0.75, 0.95, 1.0)}[code]
+			var blade := _box(root, Vector3(0, 0.98, 0), Vector3(0.06, 1.35, 0.19), Color.WHITE)
+			var bm := _emissive(blade_color, 1.15 if code == "umbral_sword" else 1.9)
+			blade.mesh.material = bm
+			glow_mats.append(bm)
+			var tip := _box(root, Vector3(0, 1.72, 0), Vector3(0.05, 0.18, 0.15), Color.WHITE)
+			tip.mesh.material = bm
+			tip.rotation.x = 0.3
+			_box(root, Vector3(0, 0.3, 0), Vector3(0.42, 0.08, 0.13), gold)
+			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.3, 0.09), dark)
+			var gem := _sphere(root, Vector3(0, 0.3, 0.09), 0.07, Color.WHITE)
+			gem.mesh.material = _emissive(blade_color.lightened(0.3), 2.4)
+		"war_hammer":
+			_box(root, Vector3(0, 0.62, 0), Vector3(0.09, 1.45, 0.09), Color(0.4, 0.27, 0.15))
+			_box(root, Vector3(0, 1.32, 0), Vector3(0.34, 0.42, 0.72), steel)
+			for side in [-1.0, 1.0]:
+				_box(root, Vector3(0, 1.32, side * 0.4), Vector3(0.38, 0.46, 0.1), gold)
+			var rune := _sphere(root, Vector3(0.19, 1.32, 0), 0.09, Color.WHITE)
+			rune.mesh.material = _emissive(Color(1.0, 0.6, 0.25), 2.0)
+			glow_mats.append(rune.mesh.material)
+		"ornate_bow":
+			for i in 7:
+				var t := (float(i) / 6.0 - 0.5) * 2.0
+				var seg := _box(root, Vector3(0, 0.75 + t * 0.78, -absf(t) * 0.34 + 0.1),
+					Vector3(0.06, 0.3, 0.09), Color(0.85, 0.78, 0.62))
+				seg.rotation.x = t * 0.55
+			_box(root, Vector3(0, 0.75, -0.22), Vector3(0.025, 1.62, 0.025),
+				Color(0.92, 0.9, 0.85))
+			var gem := _sphere(root, Vector3(0, 0.75, 0.14), 0.09, Color.WHITE)
+			gem.mesh.material = _emissive(Color(0.4, 0.9, 0.95), 2.2)
+			glow_mats.append(gem.mesh.material)
+	return root
+
+
+func _code_shield(code: String) -> Node3D:
+	var root := Node3D.new()
+	match code:
+		"heater_shield":
+			# Warm wood centre, teal riveted border (tapered heater shape).
+			_box(root, Vector3(0, 0.08, 0), Vector3(0.78, 0.72, 0.09), Color(0.55, 0.38, 0.22))
+			var taper := _box(root, Vector3(0, -0.42, 0), Vector3(0.52, 0.42, 0.09),
+				Color(0.55, 0.38, 0.22))
+			taper.rotation.z = 0.0
+			var tip := _box(root, Vector3(0, -0.68, 0), Vector3(0.3, 0.3, 0.09),
+				Color(0.55, 0.38, 0.22))
+			tip.rotation.z = PI / 4.0
+			var teal := Color(0.12, 0.55, 0.58)
+			_box(root, Vector3(0, 0.46, 0.03), Vector3(0.86, 0.13, 0.1), teal)
+			_box(root, Vector3(-0.4, 0.05, 0.03), Vector3(0.13, 0.85, 0.1), teal)
+			_box(root, Vector3(0.4, 0.05, 0.03), Vector3(0.13, 0.85, 0.1), teal)
+			for rx in [-0.4, -0.2, 0.0, 0.2, 0.4]:
+				_sphere(root, Vector3(rx, 0.46, 0.1), 0.035, Color(0.85, 0.8, 0.6))
+			for ry in [-0.25, 0.05, 0.35]:
+				_sphere(root, Vector3(-0.4, ry, 0.1), 0.035, Color(0.85, 0.8, 0.6))
+				_sphere(root, Vector3(0.4, ry, 0.1), 0.035, Color(0.85, 0.8, 0.6))
+			_box(root, Vector3(0, 0.05, 0.07), Vector3(0.16, 0.6, 0.05), teal)
+		"viking_shield":
+			var disc := MeshInstance3D.new()
+			var dm := CylinderMesh.new()
+			dm.top_radius = 0.52
+			dm.bottom_radius = 0.52
+			dm.height = 0.09
+			dm.radial_segments = 24
+			dm.material = _mat(Color(0.52, 0.36, 0.2))
+			disc.mesh = dm
+			disc.rotation.x = PI / 2.0
+			root.add_child(disc)
+			for i in 4:
+				_box(root, Vector3(-0.36 + i * 0.24, 0, 0.055), Vector3(0.03, 0.95, 0.02),
+					Color(0.38, 0.25, 0.14))
+			var rim := MeshInstance3D.new()
+			var rm := TorusMesh.new()
+			rm.inner_radius = 0.47
+			rm.outer_radius = 0.56
+			rm.rings = 28
+			rm.ring_segments = 8
+			rm.material = _mat(Color(0.62, 0.66, 0.72))
+			rim.mesh = rm
+			root.add_child(rim)
+			var boss := _sphere(root, Vector3(0, 0, 0.1), 0.17, Color(0.7, 0.74, 0.8))
+			boss.scale = Vector3(1, 1, 0.65)
+	return root
+
+
+func _code_helmet(code: String) -> Node3D:
+	var root := Node3D.new()
+	var steel := Color(0.72, 0.76, 0.82)
+	var gold := Color(0.85, 0.62, 0.22)
+	match code:
+		"great_helm":
+			var helm := MeshInstance3D.new()
+			var hm := CylinderMesh.new()
+			hm.top_radius = 0.3
+			hm.bottom_radius = 0.34
+			hm.height = 0.62
+			hm.radial_segments = 14
+			hm.material = _mat(steel)
+			helm.mesh = hm
+			helm.position.y = 0.32
+			root.add_child(helm)
+			_box(root, Vector3(0, 0.42, 0.32), Vector3(0.42, 0.07, 0.05), Color(0.05, 0.05, 0.07))
+			_box(root, Vector3(0, 0.2, 0.34), Vector3(0.07, 0.36, 0.05), Color(0.05, 0.05, 0.07))
+			var band := MeshInstance3D.new()
+			var bm2 := TorusMesh.new()
+			bm2.inner_radius = 0.3
+			bm2.outer_radius = 0.36
+			bm2.rings = 18
+			bm2.ring_segments = 6
+			bm2.material = _mat(gold)
+			band.mesh = bm2
+			band.rotation.x = PI / 2.0
+			band.position.y = 0.6
+			root.add_child(band)
+			_box(root, Vector3(0, 0.68, 0), Vector3(0.1, 0.12, 0.55), gold)
+		"hood":
+			var hood := _sphere(root, Vector3(0, 0.36, -0.05), 0.4, Color(0.24, 0.32, 0.28))
+			hood.scale = Vector3(1.0, 1.12, 1.05)
+			var peak := MeshInstance3D.new()
+			var pm := CylinderMesh.new()
+			pm.top_radius = 0.02
+			pm.bottom_radius = 0.3
+			pm.height = 0.55
+			pm.radial_segments = 10
+			pm.material = _mat(Color(0.24, 0.32, 0.28))
+			peak.mesh = pm
+			peak.position = Vector3(0, 0.62, -0.22)
+			peak.rotation.x = 0.65
+			root.add_child(peak)
+		"circlet":
+			var band := MeshInstance3D.new()
+			var bm2 := TorusMesh.new()
+			bm2.inner_radius = 0.27
+			bm2.outer_radius = 0.33
+			bm2.rings = 20
+			bm2.ring_segments = 6
+			bm2.material = _mat(gold)
+			band.mesh = bm2
+			band.rotation.x = PI / 2.0 - 0.18
+			band.position.y = 0.52
+			root.add_child(band)
+			var gem := _sphere(root, Vector3(0, 0.46, 0.31), 0.08, Color.WHITE)
+			gem.mesh.material = _emissive(Color(0.9, 0.25, 0.35), 2.0)
+		"horned_helm":
+			var helm := _sphere(root, Vector3(0, 0.38, 0), 0.36, steel)
+			helm.scale = Vector3(1, 0.92, 1)
+			for side in [-1.0, 1.0]:
+				var horn := MeshInstance3D.new()
+				var hm := CylinderMesh.new()
+				hm.top_radius = 0.015
+				hm.bottom_radius = 0.09
+				hm.height = 0.55
+				hm.radial_segments = 8
+				hm.material = _mat(Color(0.88, 0.82, 0.7))
+				horn.mesh = hm
+				horn.position = Vector3(side * 0.42, 0.52, 0)
+				horn.rotation.z = side * -1.15
+				root.add_child(horn)
+			_box(root, Vector3(0, 0.34, 0.34), Vector3(0.09, 0.34, 0.05), steel)
+		"wizard_hat":
+			var brim := MeshInstance3D.new()
+			var bm3 := CylinderMesh.new()
+			bm3.top_radius = 0.52
+			bm3.bottom_radius = 0.56
+			bm3.height = 0.07
+			bm3.radial_segments = 18
+			bm3.material = _mat(Color(0.42, 0.3, 0.18))
+			brim.mesh = bm3
+			brim.position.y = 0.52
+			root.add_child(brim)
+			var cone := MeshInstance3D.new()
+			var cm2 := CylinderMesh.new()
+			cm2.top_radius = 0.03
+			cm2.bottom_radius = 0.34
+			cm2.height = 0.95
+			cm2.radial_segments = 14
+			cm2.material = _mat(Color(0.47, 0.34, 0.2))
+			cone.mesh = cm2
+			cone.position = Vector3(0.05, 1.0, -0.05)
+			cone.rotation.z = -0.16
+			root.add_child(cone)
+			var band2 := MeshInstance3D.new()
+			var tm2 := TorusMesh.new()
+			tm2.inner_radius = 0.3
+			tm2.outer_radius = 0.37
+			tm2.rings = 18
+			tm2.ring_segments = 6
+			tm2.material = _mat(Color(0.25, 0.16, 0.1))
+			band2.mesh = tm2
+			band2.rotation.x = PI / 2.0
+			band2.position.y = 0.6
+			root.add_child(band2)
+	return root
+
+
+func _apply_gear() -> void:
+	if not player_model:
+		return
+	glow_mats.clear()
+	var weapon: Dictionary = WEAPON_REGISTRY[clampi(appearance.weapon, 0, WEAPON_REGISTRY.size() - 1)]
+	var shield: Dictionary = SHIELD_REGISTRY[clampi(appearance.shield, 0, SHIELD_REGISTRY.size() - 1)]
+	var helmet: Dictionary = HELMET_REGISTRY[clampi(appearance.helmet, 0, HELMET_REGISTRY.size() - 1)]
+	var show := {}
+	if weapon.has("node"):
+		show[weapon.node] = true
+	if weapon.has("nodes"):
+		for n in weapon.nodes:
+			show[n] = true
+	if shield.get("kind", "") == "node":
+		show[shield.node] = true
+	var attachments := ["1H_Sword", "1H_Sword_Offhand", "2H_Sword", "Round_Shield",
+		"Badge_Shield", "Rectangle_Shield", "Spike_Shield", "Knife", "Knife_Offhand",
+		"1H_Crossbow", "2H_Crossbow", "Throwable", "1H_Axe", "2H_Axe", "Staff", "Wand",
+		"Bow", "1H_Wand"]
+	for node_name in attachments:
+		var node := player_model.find_child(node_name, true, false)
+		if node:
+			node.visible = show.has(node_name)
+	# Remove previously attached code gear.
+	for gear_name in ["CodeWeapon", "CodeShield", "CodeHelmet", "PauldronL", "PauldronR", "RoninHair"]:
+		var old := player_model.find_child(gear_name, true, false)
+		if old:
+			old.queue_free()
+	if weapon.has("code"):
+		var slot := player_model.find_child("handslot.r", true, false)
+		if slot:
+			var w := _code_weapon(weapon.code)
+			w.name = "CodeWeapon"
+			slot.add_child(w)
+	if shield.get("kind", "") == "code":
+		var slot_l := player_model.find_child("handslot.l", true, false)
+		if slot_l:
+			var sh := _code_shield(shield.code)
+			sh.name = "CodeShield"
+			sh.position = Vector3(0, 0.02, 0.16)
+			slot_l.add_child(sh)
+	if helmet.get("kind", "") == "code":
+		var head := player_model.find_child("head", true, false)
+		if head:
+			var h := _code_helmet(helmet.code)
+			h.name = "CodeHelmet"
+			head.add_child(h)
+	if appearance.pauldrons == 1:
+		for side_name in ["upperarm.l", "upperarm.r"]:
+			var arm := player_model.find_child(side_name, true, false)
+			if arm:
+				var p := _sphere(arm, Vector3(0, 0.05, 0), 0.24, Color(0.68, 0.72, 0.78))
+				p.name = "PauldronL" if side_name.ends_with(".l") else "PauldronR"
+				p.scale = Vector3(1.15, 0.8, 1.15)
+	# Scarlet Ronin styling: outfit recolour + black ponytail, red streak.
+	if _current_character().get("ronin", false):
+		var recolour := {"Body": Color(0.94, 0.93, 0.9), "Arm": Color(0.12, 0.11, 0.13),
+			"Leg": Color(0.1, 0.1, 0.12), "Head": Color(0.96, 0.8, 0.68)}
+		for key in recolour:
+			for child in player_model.find_children("*" + key + "*", "MeshInstance3D", true, false):
+				(child as MeshInstance3D).material_override = _mat(recolour[key])
+		var head2 := player_model.find_child("head", true, false)
+		if head2:
+			var hair := Node3D.new()
+			hair.name = "RoninHair"
+			head2.add_child(hair)
+			var cap := _sphere(hair, Vector3(0, 0.42, -0.06), 0.35, Color(0.07, 0.06, 0.09))
+			cap.scale = Vector3(1, 1.05, 1)
+			var tail := MeshInstance3D.new()
+			var tm := CylinderMesh.new()
+			tm.top_radius = 0.13
+			tm.bottom_radius = 0.045
+			tm.height = 0.95
+			tm.radial_segments = 8
+			tm.material = _mat(Color(0.07, 0.06, 0.09))
+			tail.mesh = tm
+			tail.position = Vector3(0.08, 0.05, -0.42)
+			tail.rotation.x = 0.5
+			hair.add_child(tail)
+			_box(hair, Vector3(0.2, 0.42, 0.18), Vector3(0.09, 0.42, 0.06),
+				Color(0.85, 0.16, 0.2))
+	if _current_character().get("silver", false):
+		for child in player_model.find_children("*", "MeshInstance3D", true, false):
+			var n := String(child.name)
+			if not n.contains("Cape") and not n.contains("Sword") and not n.contains("Shield"):
+				(child as MeshInstance3D).material_override = _mat(Color(0.82, 0.85, 0.9))
+	var style: String = _current_character().get("style", "")
+	if style != "":
+		var palettes := {
+			"teal_gunner": [Color(0.16, 0.55, 0.55), Color(0.12, 0.35, 0.4), Color(0.2, 0.75, 0.72)],
+			"white_coat": [Color(0.95, 0.94, 0.92), Color(0.88, 0.86, 0.84), Color(0.25, 0.25, 0.3)],
+			"rapier": [Color(0.95, 0.93, 0.9), Color(0.8, 0.18, 0.22), Color(0.55, 0.35, 0.2)],
+			"raven": [Color(0.16, 0.15, 0.24), Color(0.3, 0.22, 0.45), Color(0.08, 0.07, 0.12)],
+			"catfolk": [Color(0.55, 0.42, 0.3), Color(0.35, 0.5, 0.3), Color(0.75, 0.55, 0.35)],
+			"mercenary": [Color(0.25, 0.28, 0.38), Color(0.16, 0.16, 0.2), Color(0.95, 0.8, 0.35)],
+			"elf": [Color(0.25, 0.45, 0.32), Color(0.18, 0.3, 0.24), Color(0.85, 0.8, 0.6)],
+			"dwarf": [Color(0.5, 0.32, 0.2), Color(0.4, 0.26, 0.16), Color(0.7, 0.35, 0.18)],
+			"sorceress": [Color(0.45, 0.25, 0.65), Color(0.6, 0.35, 0.8), Color(0.2, 0.12, 0.3)],
+			"white_elf": [Color(0.92, 0.93, 0.95), Color(0.7, 0.78, 0.88), Color(0.96, 0.95, 0.92)],
+			"paladin": [Color(0.9, 0.82, 0.6), Color(0.98, 0.94, 0.85), Color(0.95, 0.8, 0.4)],
+		}
+		var palette: Array = palettes[style]
+		var idx := 0
+		for child in player_model.find_children("*", "MeshInstance3D", true, false):
+			var n := String(child.name)
+			if n.contains("Cape") or n.contains("Sword") or n.contains("Shield") \
+					or n.contains("Knife") or n.contains("Head"):
+				continue
+			(child as MeshInstance3D).material_override = _mat(palette[idx % 2])
+			idx += 1
+		var head3 := player_model.find_child("head", true, false)
+		if head3:
+			var hair2 := Node3D.new()
+			hair2.name = "RoninHair"
+			head3.add_child(hair2)
+			var cap2 := _sphere(hair2, Vector3(0, 0.42, -0.06), 0.35, palette[2])
+			cap2.scale = Vector3(1, 1.08, 1)
+			var tail2 := MeshInstance3D.new()
+			var tm3 := CylinderMesh.new()
+			tm3.top_radius = 0.15
+			tm3.bottom_radius = 0.05
+			tm3.height = 1.05
+			tm3.radial_segments = 8
+			tm3.material = _mat(palette[2])
+			tail2.mesh = tm3
+			tail2.position = Vector3(0, -0.05, -0.4)
+			tail2.rotation.x = 0.45
+			hair2.add_child(tail2)
+	for cape_name in ["Knight_Cape", "Rogue_Cape", "Barbarian_Cape", "Mage_Cape", "Ranger_Cape"]:
+		var cape := player_model.find_child(cape_name, true, false)
+		if cape:
+			cape.visible = appearance.cape == 1
+
+
+# ---- Villages, kingdom, lore -------------------------------------------------
+# Data-driven anchors: restyle/replace entries here when new inspiration
+# arrives. Villages build lazily on approach (once, no duplication).
+
+const VILLAGE_DATA := [
+	{"name": "Emberfall Town", "epithet": "Where every climber takes their first step",
+		"pos": Vector3(0, 0, 16), "kind": "town", "radius": 85.0,
+		"lore": "Emberfall was named for the night the castle's first gate opened and a rain of harmless embers fell over the plaza, settling on the rooftops like fireflies. The first climbers swore the embers were the castle welcoming them. Every new swordsman still begins here, under the same warm roofs, before the wilds test them."},
+	{"name": "Wheatmere", "epithet": "The village that feeds the floating fields",
+		"pos": Vector3(195, 0, 155), "kind": "farm", "radius": 52.0,
+		"lore": "Wheatmere takes its name from the golden mere — not a lake of water, but the sea of wheat that ripples around the village when the sky-wind blows. Its great windmill, Old Mother Grain, has ground flour for the whole floor since before anyone can remember, and her sails have never once stopped turning."},
+	{"name": "Pinehollow", "epithet": "Homes carved in the shadow of the Hollow Pine",
+		"pos": Vector3(-265, 0, -195), "kind": "forest", "radius": 52.0,
+		"lore": "Pinehollow is named for the Hollow Pine at its heart, a tree so old and so wide that the first woodcutters lived inside its trunk through a whole winter. They left the tree standing in gratitude. To this day no Pinehollow axe may touch it, and travellers swear something tall and bark-skinned watches from its branches."},
+	{"name": "Millbrook", "epithet": "Where the river turns the wheel that never sleeps",
+		"pos": Vector3(335, 0, -275), "kind": "mill", "radius": 54.0,
+		"lore": "Millbrook grew where a sky-river spills over the island's edge in a silver ribbon. The millers built their wheel into the current and named the village for the brook that powers it. The arched bridge is older than the houses: legend says a lava knight once tried to burn it, and the river itself rose to stop him."},
+	{"name": "Aurelion", "epithet": "Capital of the Sky Kingdom, seat of the Gilded Throne",
+		"pos": Vector3(-430, 0, 330), "kind": "palace", "radius": 78.0,
+		"lore": "Aurelion, the Golden Lion, was raised by Queen Aurelia the First, who united the floating villages under one banner and built her palace facing the sunrise so the whole kingdom would wake in light. The Gilded Throne still stands in the grand hall. The throne is empty — the Queen climbed to a higher floor a century ago, and the kingdom waits for a climber worthy to follow her."},
+]
+
+
+func _village_anchor_near(pos: Vector3, extra: float) -> bool:
+	for v in VILLAGE_DATA:
+		if pos.distance_to(v.pos) < v.radius + extra:
+			return true
+	return false
+
+
+func _init_villages() -> void:
+	villages.clear()
+	for data in VILLAGE_DATA:
+		var v: Dictionary = data.duplicate()
+		v.built = data.kind == "town"
+		v.discovered = data.kind == "town"
+		v.announced = data.kind == "town"
+		villages.append(v)
+
+
+func _update_villages(delta: float) -> void:
+	for v in villages:
+		var dist: float = player.position.distance_to(v.pos)
+		if not v.built and dist < 300.0:
+			_build_village(v)
+		if dist < v.radius and not v.announced:
+			v.announced = true
+			v.discovered = true
+			_show_arrival_banner(v)
+		elif dist < v.radius:
+			v.discovered = true
+	for villager in villagers:
+		_update_villager(villager, delta)
+	# Lamp lights only burn at night and near the player (perf cap).
+	var night := clampf(-sin((time_of_day - 0.25) * TAU) * 2.0 + 0.3, 0.0, 1.0)
+	for entry in lamp_lights:
+		var on: bool = night > 0.35 and entry.pos.distance_to(player.position) < 65.0
+		entry.light.visible = on
+		if on:
+			entry.light.light_energy = 1.25 * night
+	if _windmill_blades:
+		_windmill_blades.rotation.z += delta * 0.55
+	if _waterwheel:
+		_waterwheel.rotation.x += delta * 0.8
+	if _banner2_timer > 0.0:
+		_banner2_timer -= delta
+		if arrival_banner:
+			arrival_banner.modulate.a = clampf(_banner2_timer / 0.9, 0.0, 1.0)
+			if _banner2_timer <= 0.0:
+				arrival_banner.visible = false
+	# Glow pulse for ember/rune weapons.
+	var pulse := 2.1 + sin(elapsed * 4.2) * 0.65
+	for m in glow_mats:
+		if is_instance_valid(m):
+			m.emission_energy_multiplier = pulse
+
+
+func _show_arrival_banner(v: Dictionary) -> void:
+	_banner2_timer = 4.2
+	if arrival_banner:
+		arrival_banner.text = "%s\n%s" % [v.name.to_upper(), v.epithet]
+		arrival_banner.visible = true
+		arrival_banner.modulate.a = 1.0
+	_play_sfx("levelup", 0.8)
+
+
+func _lamp(parent: Node, pos: Vector3) -> void:
+	var model_path := "res://assets/town/kaykit-halloween-bits/post_lantern.gltf"
+	if ResourceLoader.exists(model_path):
+		var scene: PackedScene = load(model_path)
+		var node := scene.instantiate()
+		node.position = pos
+		parent.add_child(node)
+	else:
+		_box(parent, pos + Vector3(0, 1.6, 0), Vector3(0.18, 3.2, 0.18), Color(0.25, 0.2, 0.16))
+		var bulb := _sphere(parent, pos + Vector3(0, 3.3, 0), 0.3, Color.WHITE)
+		bulb.mesh.material = _emissive(Color(1.0, 0.78, 0.45), 1.8)
+	var light := OmniLight3D.new()
+	light.position = pos + Vector3(0, 3.1, 0)
+	light.light_color = Color(1.0, 0.72, 0.42)
+	light.light_energy = 0.0
+	light.omni_range = 13.0
+	light.visible = false
+	parent.add_child(light)
+	lamp_lights.append({"light": light, "pos": pos})
+	colliders.append({"pos": pos, "radius": 0.4})
+
+
+func _stone_gate(parent: Node, pos: Vector3, rot_y: float, gate_name: String) -> Dictionary:
+	# Arched stone gate with iron-banded wooden doors + emblem pillars.
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation.y = rot_y
+	parent.add_child(root)
+	var stone := Color(0.5, 0.49, 0.47)
+	for side in [-1.0, 1.0]:
+		_box(root, Vector3(side * 3.1, 2.6, 0), Vector3(1.5, 5.2, 1.5), stone)
+		_box(root, Vector3(side * 3.1, 5.5, 0), Vector3(1.9, 0.6, 1.9), stone)
+		var emblem := _sphere(root, Vector3(side * 3.1, 4.1, 0.82), 0.42, Color.WHITE)
+		emblem.scale = Vector3(1, 1, 0.35)
+		emblem.mesh.material = _emissive(Color(0.9, 0.68, 0.3), 0.9)
+		colliders.append({"pos": pos + Basis(Vector3.UP, rot_y) * Vector3(side * 3.1, 0, 0),
+			"radius": 1.0})
+	_box(root, Vector3(0, 5.6, 0), Vector3(7.8, 1.1, 1.6), stone)
+	var sign := Label3D.new()
+	sign.text = gate_name
+	sign.font_size = 64
+	sign.pixel_size = 0.009
+	sign.modulate = Color(1.0, 0.93, 0.78)
+	sign.outline_size = 9
+	sign.outline_modulate = Color(0.12, 0.08, 0.04, 0.9)
+	sign.position = Vector3(0, 6.7, 0)
+	root.add_child(sign)
+	var doors: Array = []
+	for side in [-1.0, 1.0]:
+		var pivot := Node3D.new()
+		pivot.position = Vector3(side * 2.35, 0, 0)
+		root.add_child(pivot)
+		_box(pivot, Vector3(-side * 1.15, 2.1, 0), Vector3(2.3, 4.2, 0.22),
+			Color(0.4, 0.27, 0.16))
+		for band_y in [0.8, 2.1, 3.4]:
+			_box(pivot, Vector3(-side * 1.15, band_y, 0.15), Vector3(2.3, 0.22, 0.06),
+				Color(0.22, 0.22, 0.26))
+		doors.append(pivot)
+	var gate := {"pos": pos, "doors": doors, "open": 0.0, "target": 0.0, "name": gate_name}
+	gates.append(gate)
+	return gate
+
+
+func _build_village(v: Dictionary) -> void:
+	v.built = true
+	var centre: Vector3 = v.pos
+	var root := Node3D.new()
+	root.position = centre
+	add_child(root)
+	# Plateau + cobblestone centre + paths.
+	var disc := MeshInstance3D.new()
+	var dm := CylinderMesh.new()
+	dm.top_radius = v.radius
+	dm.bottom_radius = v.radius * 0.92
+	dm.height = 2.0
+	dm.radial_segments = 36
+	dm.material = _mat(Color(0.14, 0.33, 0.14))
+	disc.mesh = dm
+	disc.position.y = -1.02
+	root.add_child(disc)
+	var cone := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = v.radius * 0.9
+	cm.bottom_radius = 3.0
+	cm.height = 22.0
+	cm.radial_segments = 20
+	cm.material = _mat(Color(0.36, 0.3, 0.27))
+	cone.mesh = cm
+	cone.position.y = -13.0
+	root.add_child(cone)
+	var cobble := MeshInstance3D.new()
+	var cobble_mesh := CylinderMesh.new()
+	cobble_mesh.top_radius = 15.0
+	cobble_mesh.bottom_radius = 15.0
+	cobble_mesh.height = 0.12
+	cobble_mesh.radial_segments = 28
+	cobble_mesh.material = _mat(Color(0.52, 0.5, 0.47))
+	cobble.mesh = cobble_mesh
+	cobble.position.y = 0.02
+	root.add_child(cobble)
+	_box(root, Vector3(0, 0.04, 0), Vector3(5, 0.08, v.radius * 1.7), Color(0.48, 0.47, 0.44))
+	_box(root, Vector3(0, 0.04, 0), Vector3(v.radius * 1.7, 0.08, 5), Color(0.48, 0.47, 0.44))
+	# Enterable half-timbered houses around the centre (inspiration style).
+	var house_specs := [
+		[Vector3(-17, 0, -13), 0.8, "House"], [Vector3(17, 0, -13), -0.8, "House"],
+		[Vector3(-19, 0, 12), 1.9, "House"], [Vector3(19, 0, 12), -1.9, "Inn"],
+		[Vector3(0, 0, -26), 0.0, "House"], [Vector3(-30, 0, -2), 1.57, "House"],
+	]
+	if v.kind == "palace":
+		house_specs = [[Vector3(-24, 0, 30), 0.5, "House"], [Vector3(24, 0, 30), -0.5, "House"]]
+	var wall := Color(0.88, 0.82, 0.7)
+	var roofs := [Color(0.55, 0.26, 0.18), Color(0.48, 0.22, 0.16), Color(0.4, 0.3, 0.2)]
+	for i in house_specs.size():
+		var spec: Array = house_specs[i]
+		_build_house(spec[2], centre + spec[0], spec[1], wall, roofs[i % 3])
+	# Market stalls, well, crates, barrels, cart, lamps, fences.
+	for spec in [["stall-red", Vector3(-9, 0, 6), 0.7], ["stall-green", Vector3(9, 0, 7), -0.7]]:
+		var path := "res://assets/town/kenney-fantasy-town-kit/%s.glb" % spec[0]
+		if ResourceLoader.exists(path):
+			var node := (load(path) as PackedScene).instantiate()
+			node.position = centre + spec[1]
+			node.rotation.y = spec[2]
+			node.scale = Vector3.ONE * 2.6
+			add_child(node)
+			colliders.append({"pos": centre + spec[1], "radius": 1.8})
+	_model("res://assets/props/building_well_blue.gltf", centre + Vector3(0, 0, 4), 0.3, 3.4)
+	colliders.append({"pos": centre + Vector3(0, 0, 4), "radius": 1.7})
+	for lp in [Vector3(-7, 0, -6), Vector3(7, 0, -6), Vector3(-13, 0, 16),
+			Vector3(13, 0, 16), Vector3(0, 0, -18)]:
+		_lamp(root, lp)
+	for lp in [Vector3(-11, 0, 2), Vector3(11.5, 0, 3), Vector3(-5, 0, 12)]:
+		_model("res://assets/props/crate_A_big.gltf", centre + lp, randf() * TAU, 2.6)
+		_model("res://assets/props/barrel.gltf", centre + lp + Vector3(1.4, 0, 0.6), 0.0, 2.4)
+		colliders.append({"pos": centre + lp, "radius": 0.9})
+	# Entrance stone gate + lore plaque.
+	var gate_pos := centre + Vector3(0, 0, v.radius * 0.62)
+	_stone_gate(self, gate_pos, 0.0, v.name.to_upper())
+	_build_plaque(centre + Vector3(5.5, 0, v.radius * 0.62), v)
+	_build_alchemy(centre + Vector3(-6, 0, -11))
+	# Villagers wandering the centre.
+	for i in 3:
+		_spawn_villager(centre + Vector3(randf_range(-10, 10), 0, randf_range(-8, 14)), centre)
+	match v.kind:
+		"farm":
+			_build_windmill(root, Vector3(26, 0, -24))
+			for row in 5:
+				for i in 7:
+					_box(root, Vector3(-38 + i * 2.2, 0.55, 18 + row * 3.0),
+						Vector3(1.4, 1.1, 1.4), Color(0.82, 0.66, 0.28))
+			for lp in [Vector3(14, 0, 22), Vector3(-14, 0, 26)]:
+				var hay := MeshInstance3D.new()
+				var hm := CylinderMesh.new()
+				hm.top_radius = 1.1
+				hm.bottom_radius = 1.1
+				hm.height = 1.6
+				hm.radial_segments = 12
+				hm.material = _mat(Color(0.85, 0.7, 0.35))
+				hay.mesh = hm
+				hay.rotation.z = PI / 2.0
+				hay.position = lp + Vector3(0, 1.1, 0)
+				root.add_child(hay)
+		"forest":
+			# The Hollow Pine landmark.
+			_box(root, Vector3(0, 4.5, -34), Vector3(4.6, 9, 4.6), Color(0.34, 0.23, 0.15))
+			for i in 5:
+				var canopy := _sphere(root, Vector3(randf_range(-4, 4), 11 + i * 1.6,
+					-34 + randf_range(-4, 4)), randf_range(4.5, 6.5), Color(0.14, 0.38, 0.2))
+				canopy.scale.y = 0.75
+			colliders.append({"pos": centre + Vector3(0, 0, -34), "radius": 3.2})
+			for i in 16:
+				var a := randf() * TAU
+				var lp := Vector3(cos(a) * randf_range(28, 48), 0, sin(a) * randf_range(28, 48))
+				_model("res://assets/kaykit/nature/tree_single_A.gltf", centre + lp,
+					randf() * TAU, randf_range(6.0, 8.5))
+				colliders.append({"pos": centre + lp, "radius": 0.7})
+		"mill":
+			# River strip + arched bridge + waterwheel mill house.
+			var river := _box(root, Vector3(0, 0.06, -38), Vector3(110, 0.12, 13),
+				Color.WHITE)
+			river.mesh.material = _emissive(Color(0.2, 0.45, 0.75), 0.55)
+			for i in 7:
+				var t := float(i) / 6.0
+				var arc_y := sin(t * PI) * 2.6
+				_box(root, Vector3(0, 0.5 + arc_y, -44.5 + t * 13.0),
+					Vector3(6.5, 0.5, 2.4), Color(0.52, 0.5, 0.47))
+				for side in [-3.0, 3.0]:
+					_box(root, Vector3(side, 1.4 + arc_y, -44.5 + t * 13.0),
+						Vector3(0.3, 1.1, 0.3), Color(0.35, 0.23, 0.14))
+			_build_house("Mill House", centre + Vector3(16, 0, -30), -0.5,
+				Color(0.88, 0.82, 0.7), Color(0.55, 0.26, 0.18))
+			_waterwheel = Node3D.new()
+			_waterwheel.position = centre + Vector3(10.5, 2.6, -38)
+			add_child(_waterwheel)
+			for i in 8:
+				var paddle := _box(_waterwheel, Vector3(0, 0, 0), Vector3(0.5, 5.6, 0.35),
+					Color(0.42, 0.29, 0.17))
+				paddle.rotation.x = i * PI / 4.0
+			var hub := _sphere(_waterwheel, Vector3.ZERO, 0.55, Color(0.3, 0.2, 0.12))
+			hub.scale = Vector3(1.6, 1, 1)
+		"palace":
+			_build_palace(root, centre)
+
+
+func _build_windmill(parent: Node, pos: Vector3) -> void:
+	var tower := MeshInstance3D.new()
+	var tm := CylinderMesh.new()
+	tm.top_radius = 2.6
+	tm.bottom_radius = 3.6
+	tm.height = 13.0
+	tm.radial_segments = 10
+	tm.material = _mat(Color(0.85, 0.79, 0.66))
+	tower.mesh = tm
+	tower.position = pos + Vector3(0, 6.5, 0)
+	parent.add_child(tower)
+	var cap := MeshInstance3D.new()
+	var cap_mesh := CylinderMesh.new()
+	cap_mesh.top_radius = 0.4
+	cap_mesh.bottom_radius = 3.2
+	cap_mesh.height = 3.4
+	cap_mesh.radial_segments = 10
+	cap_mesh.material = _mat(Color(0.5, 0.25, 0.17))
+	cap.mesh = cap_mesh
+	cap.position = pos + Vector3(0, 14.6, 0)
+	parent.add_child(cap)
+	_windmill_blades = Node3D.new()
+	_windmill_blades.position = pos + Vector3(0, 12.4, 3.4)
+	parent.add_child(_windmill_blades)
+	for i in 4:
+		var blade := _box(_windmill_blades, Vector3(0, 3.4, 0), Vector3(1.5, 6.4, 0.14),
+			Color(0.92, 0.88, 0.78))
+		var holder := Node3D.new()
+		holder.rotation.z = i * PI / 2.0
+		_windmill_blades.add_child(holder)
+		blade.reparent(holder)
+	colliders.append({"pos": pos + Vector3(0, 0, 0) + Vector3(195, 0, 155) - Vector3(195, 0, 155),
+		"radius": 0.1})  # placeholder removed below
+	colliders.pop_back()
+	colliders.append({"pos": Vector3(195, 0, 155) + pos, "radius": 4.0})
+
+
+func _build_palace(root: Node3D, centre: Vector3) -> void:
+	palace_built = true
+	var stone := Color(0.78, 0.74, 0.68)
+	var stone_dark := Color(0.55, 0.52, 0.48)
+	var gold := Color(0.85, 0.62, 0.22)
+	var roof := Color(0.32, 0.28, 0.55)
+	# Courtyard + grand staircase up to the palace terrace (palace at z=-34).
+	_box(root, Vector3(0, 0.06, 8), Vector3(46, 0.12, 52), Color(0.6, 0.57, 0.52))
+	for i in 8:
+		_box(root, Vector3(0, 0.3 + i * 0.42, -8 - i * 1.15), Vector3(16, 0.42, 1.2),
+			stone_dark)
+	_box(root, Vector3(0, 3.55, -24), Vector3(52, 0.5, 26), stone)
+	# Facade: 44 m wide, 17 m tall, with a real 5 x 7 m doorway.
+	_box(root, Vector3(-12.5, 12.3, -34), Vector3(19, 17, 2), stone)
+	_box(root, Vector3(12.5, 12.3, -34), Vector3(19, 17, 2), stone)
+	_box(root, Vector3(0, 17.3, -34), Vector3(6, 7, 2), stone)
+	_box(root, Vector3(0, 21.6, -34), Vector3(48, 1.6, 3), stone_dark)
+	# Side + back walls of the grand hall, roof slabs (fade when inside).
+	var hall := {"name": "Grand Hall", "pos": centre + Vector3(0, 0, -44), "rot_y": 0.0,
+		"door_open": 1.0, "door_target": 1.0, "roof_mats": [], "door_pos": centre + Vector3(0, 0, -30)}
+	_box(root, Vector3(-22, 12.3, -44), Vector3(2, 17, 22), stone)
+	_box(root, Vector3(22, 12.3, -44), Vector3(2, 17, 22), stone)
+	_box(root, Vector3(0, 12.3, -55), Vector3(46, 17, 2), stone)
+	_box(root, Vector3(0, 3.85, -44), Vector3(44, 0.15, 22), Color(0.62, 0.58, 0.52))
+	_box(root, Vector3(0, 3.95, -44), Vector3(6, 0.1, 21), Color(0.62, 0.16, 0.2))
+	var roof_mat := StandardMaterial3D.new()
+	roof_mat.albedo_color = roof
+	roof_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	hall.roof_mats.append(roof_mat)
+	for side in [1.0, -1.0]:
+		var slab := _box(root, Vector3(side * 11.5, 24.6, -44), Vector3(26, 0.5, 26),
+			Color.WHITE)
+		slab.mesh.material = roof_mat
+		slab.rotation.z = -side * 0.42
+	houses.append(hall)
+	# Towers with spires + pennants.
+	for tx in [-24.0, 24.0, -13.0, 13.0]:
+		var tower_h := 30.0 if absf(tx) > 20.0 else 24.0
+		var tower := MeshInstance3D.new()
+		var tm := CylinderMesh.new()
+		tm.top_radius = 3.4
+		tm.bottom_radius = 4.0
+		tm.height = tower_h
+		tm.radial_segments = 12
+		tm.material = _mat(stone)
+		tower.mesh = tm
+		tower.position = Vector3(tx, tower_h / 2.0 + 3.6, -34)
+		root.add_child(tower)
+		var spire := MeshInstance3D.new()
+		var sm := CylinderMesh.new()
+		sm.top_radius = 0.15
+		sm.bottom_radius = 4.1
+		sm.height = 7.5
+		sm.radial_segments = 12
+		sm.material = _mat(roof)
+		spire.mesh = sm
+		spire.position = Vector3(tx, tower_h + 7.3, -34)
+		root.add_child(spire)
+		_sphere(root, Vector3(tx, tower_h + 11.2, -34), 0.5, gold)
+		colliders.append({"pos": centre + Vector3(tx, 0, -34), "radius": 4.4})
+	# Windows (emissive), banners, pillars inside, throne, chandeliers.
+	for wx in [-18, -13, -8, 8, 13, 18]:
+		for wy in [9.0, 15.0]:
+			var win := _box(root, Vector3(wx, wy, -32.9), Vector3(1.7, 3.2, 0.2), Color.WHITE)
+			win.mesh.material = _emissive(Color(1.0, 0.8, 0.5), 1.15)
+	for bx in [-6.5, 6.5]:
+		_box(root, Vector3(bx, 13.5, -32.8), Vector3(2.4, 8.5, 0.18), Color(0.55, 0.16, 0.2))
+		_sphere(root, Vector3(bx, 15.5, -32.6), 0.75, gold)
+	for px in [-15.0, -7.5, 7.5, 15.0]:
+		for pz in [-50.0, -42.0, -36.0]:
+			var pillar := MeshInstance3D.new()
+			var pm := CylinderMesh.new()
+			pm.top_radius = 0.85
+			pm.bottom_radius = 0.95
+			pm.height = 15.0
+			pm.radial_segments = 12
+			pm.material = _mat(stone)
+			pillar.mesh = pm
+			pillar.position = Vector3(px, 11.3, pz)
+			root.add_child(pillar)
+			colliders.append({"pos": centre + Vector3(px, 0, pz), "radius": 1.25})
+	# Throne on a dais + lore plaque + chandeliers.
+	_box(root, Vector3(0, 4.4, -52), Vector3(10, 1.0, 5), stone_dark)
+	_box(root, Vector3(0, 5.6, -52.5), Vector3(2.6, 1.4, 2.2), Color(0.55, 0.16, 0.2))
+	_box(root, Vector3(0, 8.6, -53.4), Vector3(2.8, 5.2, 0.6), gold)
+	_sphere(root, Vector3(0, 11.6, -53.4), 0.65, gold)
+	for cz in [-48.0, -40.0]:
+		var ring := MeshInstance3D.new()
+		var rm := TorusMesh.new()
+		rm.inner_radius = 1.7
+		rm.outer_radius = 2.0
+		rm.rings = 20
+		rm.ring_segments = 8
+		rm.material = _mat(gold)
+		ring.mesh = rm
+		ring.rotation.x = PI / 2.0
+		ring.position = Vector3(0, 15.5, cz)
+		root.add_child(ring)
+		for i in 8:
+			var a := i * TAU / 8.0
+			var candle := _sphere(root, Vector3(cos(a) * 1.85, 15.9, cz + sin(a) * 1.85),
+				0.16, Color.WHITE)
+			candle.mesh.material = _emissive(Color(1.0, 0.82, 0.5), 2.2)
+		var light := OmniLight3D.new()
+		light.position = Vector3(0, 14.8, cz)
+		light.light_color = Color(1.0, 0.8, 0.55)
+		light.light_energy = 1.6
+		light.omni_range = 26.0
+		root.add_child(light)
+	# Wall colliders for hall (door gap at centre front).
+	for t in range(-20, 21, 4):
+		if absf(t) > 3.5:
+			colliders.append({"pos": centre + Vector3(t, 0, -34), "radius": 1.6})
+		colliders.append({"pos": centre + Vector3(t, 0, -55), "radius": 1.6})
+	for t in range(-52, -35, 4):
+		colliders.append({"pos": centre + Vector3(-22, 0, t), "radius": 1.6})
+		colliders.append({"pos": centre + Vector3(22, 0, t), "radius": 1.6})
+	# Crystal spire rising over the capital.
+	var spire_crystal := _sphere(root, Vector3(0, 40, -44), 3.2, Color.WHITE)
+	spire_crystal.scale = Vector3(0.55, 2.6, 0.55)
+	spire_crystal.mesh.material = _emissive(Color(0.55, 0.85, 1.0), 1.8)
+	glow_mats.append(spire_crystal.mesh.material)
+	# Silver palace guards flanking the stairs.
+	for gx in [-9.5, 9.5]:
+		_spawn_guard(centre + Vector3(gx, 3.8, -14))
+	_build_plaque(centre + Vector3(7, 3.8, -12),
+		{"name": "The Gilded Throne", "lore": villages[4].lore})
+
+
+func _spawn_guard(pos: Vector3) -> void:
+	var path := "res://assets/characters/Knight.glb"
+	if not ResourceLoader.exists(path):
+		return
+	var node := Node3D.new()
+	node.position = pos
+	node.rotation.y = PI
+	add_child(node)
+	var model: Node3D = (load(path) as PackedScene).instantiate()
+	model.scale = Vector3.ONE * 1.18
+	node.add_child(model)
+	for child in model.find_children("*", "MeshInstance3D", true, false):
+		(child as MeshInstance3D).material_override = _mat(Color(0.8, 0.83, 0.88))
+	var anim := _find_anim(model)
+	if anim and anim.has_animation("Idle"):
+		anim.get_animation("Idle").loop_mode = Animation.LOOP_LINEAR
+		anim.play("Idle")
+	colliders.append({"pos": pos, "radius": 0.65})
+
+
+func _spawn_villager(pos: Vector3, home: Vector3) -> void:
+	var paths := ["res://assets/characters/Rogue.glb", "res://assets/characters/Mage.glb",
+		"res://assets/characters/Ranger.glb", "res://assets/characters/Rogue_Hooded.glb"]
+	var path := ""
+	for candidate in paths:
+		if ResourceLoader.exists(candidate):
+			path = candidate
+			break
+	if path == "":
+		return
+	var node := Node3D.new()
+	node.position = pos
+	add_child(node)
+	var model: Node3D = (load(path) as PackedScene).instantiate()
+	model.scale = Vector3.ONE * 1.1
+	node.add_child(model)
+	var anim := _find_anim(model)
+	if anim:
+		for loop_name in ["Idle", "Walking_A"]:
+			if anim.has_animation(loop_name):
+				anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
+		anim.play("Idle")
+	villagers.append({"node": node, "anim": anim, "home": home,
+		"target": pos, "wait": randf_range(1.0, 4.0)})
+
+
+func _update_villager(villager: Dictionary, delta: float) -> void:
+	var node: Node3D = villager.node
+	if node.position.distance_to(player.position) > 130.0:
+		return
+	villager.wait -= delta
+	var to_target: Vector3 = villager.target - node.position
+	to_target.y = 0
+	if to_target.length() < 0.6:
+		if villager.wait <= 0.0:
+			villager.target = villager.home + Vector3(randf_range(-13, 13), 0,
+				randf_range(-10, 16))
+			villager.wait = randf_range(2.0, 6.0)
+		_play_anim(villager.anim, "Idle")
+	else:
+		node.position += to_target.normalized() * 1.7 * delta
+		node.rotation.y = lerp_angle(node.rotation.y, atan2(to_target.x, to_target.z),
+			1.0 - exp(-5.0 * delta))
+		_play_anim(villager.anim, "Walking_A", 0.9)
+
+
+func _build_plaque(pos: Vector3, data: Dictionary) -> void:
+	_box(self, pos + Vector3(0, 0.8, 0), Vector3(0.35, 1.6, 0.35), Color(0.35, 0.23, 0.14))
+	var board := _box(self, pos + Vector3(0, 1.85, 0), Vector3(1.9, 1.25, 0.16),
+		Color(0.48, 0.34, 0.2))
+	board.rotation.x = -0.18
+	var label := Label3D.new()
+	label.text = data.name
+	label.font_size = 64
+	label.pixel_size = 0.006
+	label.modulate = Color(1.0, 0.93, 0.78)
+	label.outline_size = 8
+	label.outline_modulate = Color(0, 0, 0, 0.8)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.position = pos + Vector3(0, 2.9, 0)
+	add_child(label)
+	plaques.append({"pos": pos, "name": data.name, "lore": data.lore})
+	colliders.append({"pos": pos, "radius": 0.5})
+
+
+func _build_alchemy(pos: Vector3) -> void:
+	# Cauldron with bubbling green brew + potion table + crystal ball.
+	var root := Node3D.new()
+	root.position = pos
+	add_child(root)
+	var pot := _sphere(root, Vector3(0, 0.75, 0), 0.85, Color(0.16, 0.15, 0.18))
+	pot.scale = Vector3(1, 0.82, 1)
+	var brew := MeshInstance3D.new()
+	var bm := CylinderMesh.new()
+	bm.top_radius = 0.68
+	bm.bottom_radius = 0.68
+	bm.height = 0.1
+	bm.radial_segments = 18
+	bm.material = _emissive(Color(0.35, 0.95, 0.4), 1.9)
+	brew.mesh = bm
+	brew.position.y = 1.28
+	root.add_child(brew)
+	glow_mats.append(bm.material)
+	_box(root, Vector3(2.3, 0.95, 0), Vector3(2.4, 0.14, 1.1), Color(0.42, 0.29, 0.17))
+	for i in 4:
+		var bottle := _sphere(root, Vector3(1.5 + i * 0.55, 1.25, randf_range(-0.25, 0.25)),
+			0.17, Color.WHITE)
+		bottle.mesh.material = _emissive(
+			Color(0.9, 0.25, 0.3) if i % 2 == 0 else Color(0.25, 0.55, 1.0), 1.5)
+	_box(root, Vector3(2.3, 1.12, 0.42), Vector3(0.7, 0.12, 0.5), Color(0.45, 0.2, 0.35))
+	var ball := _sphere(root, Vector3(-2.1, 1.35, 0), 0.42, Color.WHITE)
+	ball.mesh.material = _emissive(Color(0.65, 0.8, 1.0), 1.6)
+	_box(root, Vector3(-2.1, 0.6, 0), Vector3(0.7, 1.1, 0.7), Color(0.3, 0.2, 0.12))
+	alchemy_spots.append({"pos": pos, "cooldown": 0.0})
+	colliders.append({"pos": pos, "radius": 1.1})
+	colliders.append({"pos": pos + Vector3(2.3, 0, 0), "radius": 0.9})
+
+
+# ---- Minimap + full map + waypoint ------------------------------------------
+
+func _build_minimap(layer: CanvasLayer) -> void:
+	var frame := Panel.new()
+	frame.position = Vector2(1064, 14)
+	frame.size = Vector2(200, 200)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.1, 0.16, 0.12, 0.96)
+	style.border_color = Color(0.85, 0.68, 0.35)
+	style.set_border_width_all(4)
+	style.set_corner_radius_all(100)
+	frame.add_theme_stylebox_override("panel", style)
+	frame.clip_contents = true
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(frame)
+	minimap_frame = frame
+	var click_area := Button.new()
+	click_area.position = Vector2(1064, 14)
+	click_area.size = Vector2(200, 200)
+	click_area.modulate.a = 0.0
+	click_area.tooltip_text = "Open world map [M]"
+	click_area.pressed.connect(func() -> void:
+		if game_state == "playing" and not map_open:
+			_toggle_map(true))
+	layer.add_child(click_area)
+	var north := _label(layer, Vector2(1156, 20), 17)
+	north.text = "N"
+	north.add_theme_color_override("font_color", Color(1.0, 0.9, 0.65))
+	minimap_arrow = _label(layer, Vector2(1152, 98), 26)
+	minimap_arrow.text = "▲"
+	minimap_arrow.add_theme_color_override("font_color", Color(1.0, 0.95, 0.8))
+	var hint := _label(layer, Vector2(1112, 214), 12)
+	hint.text = "Click / [M] map"
+	hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
+	for i in 48:
+		var dot := ColorRect.new()
+		dot.size = Vector2(7, 7)
+		dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(dot)
+		minimap_markers.append(dot)
+	# Full-screen map (hidden until M).
+	map_layer = CanvasLayer.new()
+	map_layer.layer = 5
+	add_child(map_layer)
+	var bg := ColorRect.new()
+	bg.color = Color(0.16, 0.11, 0.07, 0.97)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	map_layer.add_child(bg)
+	var title := _label(map_layer, Vector2(440, 22), 34)
+	title.text = "✦  FLOOR 1 — THE FLOATING KINGDOM  ✦"
+	title.add_theme_color_override("font_color", Color(0.98, 0.88, 0.62))
+	title.size = Vector2(560, 44)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var help := _label(map_layer, Vector2(240, 664), 18)
+	help.text = "Drag to pan · Wheel to zoom · Click to set waypoint · Right-click clears · M / Esc closes"
+	help.size = Vector2(800, 30)
+	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	map_panel = Panel.new()
+	map_panel.position = Vector2(140, 78)
+	map_panel.size = Vector2(1000, 570)
+	var map_style := StyleBoxFlat.new()
+	map_style.bg_color = Color(0.87, 0.76, 0.56, 1.0)  # parchment
+	map_style.border_color = Color(0.45, 0.3, 0.16)
+	map_style.set_border_width_all(6)
+	map_style.set_corner_radius_all(18)
+	map_panel.add_theme_stylebox_override("panel", map_style)
+	map_panel.clip_contents = true
+	map_layer.add_child(map_panel)
+	# Hand-drawn feel: parchment stains, compass rose, close button.
+	for stain in [[Vector2(220, 150), 90.0], [Vector2(900, 480), 120.0],
+			[Vector2(560, 560), 70.0]]:
+		var blot := Panel.new()
+		blot.position = stain[0]
+		blot.size = Vector2(stain[1], stain[1] * 0.7)
+		var bs := StyleBoxFlat.new()
+		bs.bg_color = Color(0.78, 0.64, 0.42, 0.5)
+		bs.set_corner_radius_all(int(stain[1] / 2.0))
+		blot.add_theme_stylebox_override("panel", bs)
+		blot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		map_layer.add_child(blot)
+	var rose := _label(map_layer, Vector2(1046, 96), 30)
+	rose.text = "✦\nN"
+	rose.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rose.add_theme_color_override("font_color", Color(0.4, 0.26, 0.13))
+	var close_button := Button.new()
+	close_button.position = Vector2(1152, 84)
+	close_button.custom_minimum_size = Vector2(44, 40)
+	close_button.text = "✕"
+	close_button.add_theme_font_size_override("font_size", 22)
+	close_button.pressed.connect(func() -> void: _toggle_map(false))
+	map_layer.add_child(close_button)
+	for i in 140:
+		var decor := _label(map_layer, Vector2.ZERO, 15)
+		decor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		map_decor.append(decor)
+	for i in 64:
+		var marker := _label(map_layer, Vector2.ZERO, 17)
+		marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		map_markers.append(marker)
+	for biome in [[Vector2(180, 110), Vector2(430, 240), Color(0.62, 0.72, 0.45, 0.4)],
+			[Vector2(640, 300), Vector2(460, 300), Color(0.8, 0.7, 0.45, 0.4)],
+			[Vector2(240, 400), Vector2(380, 220), Color(0.55, 0.68, 0.42, 0.38)]]:
+		var blob := Panel.new()
+		blob.position = biome[0]
+		blob.size = biome[1]
+		var bs2 := StyleBoxFlat.new()
+		bs2.bg_color = biome[2]
+		bs2.set_corner_radius_all(90)
+		blob.add_theme_stylebox_override("panel", bs2)
+		blob.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		map_layer.add_child(blob)
+	for region in [["THE VERDANT FIELDS", Vector2(300, 180)],
+			["EMBERFALL HEARTLAND", Vector2(520, 420)],
+			["THE AMBER WILDS", Vector2(820, 520)]]:
+		var rl := _label(map_layer, region[1], 17)
+		rl.text = region[0]
+		rl.add_theme_color_override("font_color", Color(0.45, 0.34, 0.18, 0.75))
+	var scale_bar := _label(map_layer, Vector2(920, 606), 14)
+	scale_bar.text = "0 |———| 100m |———| 200m"
+	scale_bar.add_theme_color_override("font_color", Color(0.35, 0.22, 0.1))
+	var doodle := _label(map_layer, Vector2(158, 96), 30)
+	doodle.text = "⚔ ~"
+	var legend := _label(map_layer, Vector2(158, 548), 14)
+	legend.size = Vector2(300, 92)
+	legend.text = "◆ Settlement   ◈ Boss Gate\n♣ World-Tree   ⌂ Temple\n▲ Forest   ⛰ Mountains   〜 River"
+	legend.add_theme_color_override("font_color", Color(0.35, 0.22, 0.1))
+	map_layer.visible = false
+	# Lore panel + arrival banner.
+	var lore_layer := CanvasLayer.new()
+	lore_layer.layer = 6
+	add_child(lore_layer)
+	lore_panel = Panel.new()
+	lore_panel.position = Vector2(340, 190)
+	lore_panel.size = Vector2(600, 330)
+	var lore_style := StyleBoxFlat.new()
+	lore_style.bg_color = Color(0.1, 0.08, 0.06, 0.96)
+	lore_style.border_color = Color(0.85, 0.68, 0.35)
+	lore_style.set_border_width_all(3)
+	lore_style.set_corner_radius_all(12)
+	lore_panel.add_theme_stylebox_override("panel", lore_style)
+	lore_layer.add_child(lore_panel)
+	lore_label = _label(lore_layer, Vector2(375, 215), 20)
+	lore_label.size = Vector2(530, 280)
+	lore_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lore_panel.visible = false
+	lore_label.visible = false
+	arrival_banner = _label(lore_layer, Vector2(240, 120), 40)
+	arrival_banner.size = Vector2(800, 110)
+	arrival_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	arrival_banner.add_theme_color_override("font_color", Color(1.0, 0.92, 0.7))
+	arrival_banner.visible = false
+
+
+func _map_points() -> Array:
+	# {pos, color, label, big}
+	var points: Array = []
+	for v in villages:
+		var icon := "♜" if v.kind == "palace" else "⌂"
+		points.append({"pos": v.pos, "color": Color(1.0, 0.85, 0.4),
+			"label": (icon + " " + v.name) if v.discovered else "◆ ???", "big": true})
+	points.append({"pos": portal_pos, "color": Color(0.5, 0.85, 1.0),
+		"label": "◈ Boss Gate", "big": true})
+	points.append({"pos": Vector3(120, 0, -420), "color": Color(0.95, 0.75, 0.25),
+		"label": "♣ Golden World-Tree", "big": true})
+	points.append({"pos": Vector3(-150, 0, -360), "color": Color(0.4, 0.8, 0.45),
+		"label": "⌂ Verdant Temple", "big": true})
+	points.append({"pos": Vector3(520, 0, 120), "color": Color(0.6, 0.6, 0.65),
+		"label": "♜ Ruined Tower", "big": true})
+	points.append({"pos": Vector3(620, 0, -300), "color": Color(0.7, 0.55, 0.4),
+		"label": "⚔ Ruined City", "big": true})
+	if waypoint_pos != Vector3.INF:
+		points.append({"pos": waypoint_pos, "color": Color(0.4, 1.0, 0.95),
+			"label": "✦ Waypoint", "big": true})
+	for enemy in enemies:
+		points.append({"pos": enemy.node.position,
+			"color": Color(1.0, 0.25, 0.2), "label": "•", "big": enemy.boss})
+	for item in loot:
+		points.append({"pos": item.node.position, "color": Color(1.0, 0.85, 0.3),
+			"label": "•", "big": false})
+	return points
+
+
+func _update_minimap() -> void:
+	if not minimap_frame or game_state != "playing":
+		return
+	var centre := Vector2(1164, 114)
+	var range_m := 280.0
+	var points := _map_points()
+	for i in minimap_markers.size():
+		var dot: ColorRect = minimap_markers[i]
+		if i >= points.size():
+			dot.visible = false
+			continue
+		var rel: Vector3 = points[i].pos - player.position
+		var offset := Vector2(rel.x, rel.z) / range_m * 92.0
+		if offset.length() > 90.0:
+			offset = offset.normalized() * 90.0
+		dot.position = centre + offset - Vector2(3.5, 3.5)
+		dot.size = Vector2(10, 10) if points[i].big else Vector2(6, 6)
+		dot.color = points[i].color
+		dot.visible = true
+	if minimap_arrow:
+		var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+		minimap_arrow.rotation = atan2(facing.x, -facing.z)
+		minimap_arrow.pivot_offset = Vector2(11, 15)
+
+
+func _toggle_map(open: bool) -> void:
+	map_open = open
+	if map_layer:
+		map_layer.visible = open
+	if open:
+		map_center = Vector2(player.position.x, player.position.z)
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _update_full_map() -> void:
+	if not map_open:
+		return
+	var rect_centre := Vector2(640, 363)
+	# Hand-drawn terrain: forests, mountains, river, roads between towns.
+	var decor_items: Array = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 12345
+	for i in 46:
+		var wp := Vector2(rng.randf_range(-700, 800), rng.randf_range(-620, 620))
+		decor_items.append([wp, "▲", Color(0.25, 0.45, 0.25), 17])
+	for i in 16:
+		var wp2 := Vector2(-620 + i * 78.0 + rng.randf_range(-18, 18),
+			-540 + rng.randf_range(-30, 30))
+		decor_items.append([wp2, "⛰", Color(0.45, 0.38, 0.32), 22])
+	for i in 22:
+		var t := float(i) / 21.0
+		decor_items.append([Vector2(lerpf(430.0, 240.0, t), lerpf(-420.0, -180.0, t)),
+			"〜", Color(0.25, 0.5, 0.8), 20])
+	var road_pairs := [[Vector2(0, 16), Vector2(195, 155)],
+		[Vector2(0, 16), Vector2(-265, -195)], [Vector2(0, 16), Vector2(335, -275)],
+		[Vector2(0, 16), Vector2(-430, 330)], [Vector2(195, 155), Vector2(335, -275)]]
+	for pair in road_pairs:
+		for i in range(1, 14):
+			var t := float(i) / 14.0
+			decor_items.append([pair[0].lerp(pair[1], t), "·",
+				Color(0.55, 0.4, 0.22), 26])
+	decor_items.append([Vector2(120, -420), "♣", Color(0.6, 0.45, 0.1), 30])
+	for i in map_decor.size():
+		var decor: Label = map_decor[i]
+		if i >= decor_items.size():
+			decor.visible = false
+			continue
+		var item: Array = decor_items[i]
+		var screen: Vector2 = rect_centre + (item[0] - map_center) * map_scale
+		decor.position = screen - Vector2(10, 12)
+		decor.size = Vector2(36, 30)
+		decor.text = item[1]
+		decor.add_theme_font_size_override("font_size", item[3])
+		decor.add_theme_color_override("font_color", item[2])
+		decor.visible = screen.x > 155.0 and screen.x < 1125.0 \
+			and screen.y > 92.0 and screen.y < 634.0
+	var points := _map_points()
+	points.append({"pos": player.position, "color": Color(1, 1, 1),
+		"label": "▲ YOU", "big": true})
+	for i in map_markers.size():
+		var marker: Label = map_markers[i]
+		if i >= points.size():
+			marker.visible = false
+			continue
+		var wp: Vector3 = points[i].pos
+		var screen := rect_centre + (Vector2(wp.x, wp.z) - map_center) * map_scale
+		marker.position = screen - Vector2(30, 12) + Vector2(0, (i % 3) * 7.0 - 7.0)
+		marker.size = Vector2(220, 26)
+		marker.text = points[i].label
+		var mc: Color = points[i].color
+		if mc == Color(1, 1, 1):
+			mc = Color(0.55, 0.1, 0.1)
+		elif mc.r > 0.9 and mc.g > 0.75:
+			mc = Color(0.5, 0.32, 0.08)
+		marker.add_theme_color_override("font_color", mc)
+		marker.visible = screen.x > 150.0 and screen.x < 1130.0 \
+			and screen.y > 88.0 and screen.y < 638.0
+
+
+func _map_click(screen_pos: Vector2) -> void:
+	var rect_centre := Vector2(640, 363)
+	var world := map_center + (screen_pos - rect_centre) / map_scale
+	waypoint_pos = Vector3(world.x, 0, world.y)
+	_show_message("Waypoint set — follow the cyan marker.")
+	if waypoint_marker:
+		waypoint_marker.queue_free()
+	waypoint_marker = Node3D.new()
+	waypoint_marker.position = waypoint_pos + Vector3(0, 2.2, 0)
+	add_child(waypoint_marker)
+	var diamond := _sphere(waypoint_marker, Vector3.ZERO, 0.5, Color.WHITE)
+	diamond.scale = Vector3(0.7, 1.5, 0.7)
+	diamond.mesh.material = _emissive(Color(0.4, 1.0, 0.95), 2.2)
+	var beam := MeshInstance3D.new()
+	var bm := CylinderMesh.new()
+	bm.top_radius = 0.35
+	bm.bottom_radius = 0.7
+	bm.height = 26.0
+	bm.radial_segments = 10
+	var beam_mat := StandardMaterial3D.new()
+	beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	beam_mat.albedo_color = Color(0.4, 1.0, 0.95, 0.22)
+	bm.material = beam_mat
+	beam.mesh = bm
+	beam.position.y = 11.0
+	waypoint_marker.add_child(beam)
+
+
+func _update_gates(delta: float) -> void:
+	for gate in gates:
+		gate.open = move_toward(gate.open, gate.target, delta * 1.4)
+		var angle: float = gate.open * 1.85
+		gate.doors[0].rotation.y = angle
+		gate.doors[1].rotation.y = -angle
+
+
+func _update_player_projectiles(delta: float) -> void:
+	for proj in player_projectiles.duplicate():
+		proj.ttl -= delta
+		proj.node.position += proj.vel * delta
+		for enemy in enemies.duplicate():
+			if proj.node.position.distance_to(enemy.node.position + Vector3(0, 1.4, 0)) < 1.15:
+				_damage_enemy(enemy, proj.damage, proj.vel.normalized() * 0.5,
+					Color(0.9, 0.95, 1.0))
+				proj.ttl = 0.0
+				break
+		if proj.ttl <= 0.0:
+			player_projectiles.erase(proj)
+			proj.node.queue_free()
+
+
+func _update_enemy_projectiles(delta: float) -> void:
+	for proj in enemy_projectiles.duplicate():
+		proj.ttl -= delta
+		proj.node.position += proj.vel * delta
+		if proj.node.position.distance_to(player.position + Vector3(0, 1.3, 0)) < 0.85:
+			_hurt_player(proj.damage, proj.vel)
+			proj.ttl = 0.0
+		if proj.ttl <= 0.0:
+			enemy_projectiles.erase(proj)
+			proj.node.queue_free()
+
+
+func _drink_potion(kind: String) -> void:
+	if kind == "hp" and hp_potions > 0 and player_hp < player_max_hp:
+		hp_potions -= 1
+		player_hp = minf(player_max_hp, player_hp + 45.0)
+		_play_anim(player_anim, "Spellcast_Raise", 1.2)
+		_play_sfx("loot_potion")
+		_burst(player.position + Vector3(0, 1.5, 0), Color(0.45, 1.0, 0.55))
+		_show_message("Drank HP potion (+45). %d left." % hp_potions)
+	elif kind == "mp" and mp_potions > 0 and mana < mana_max:
+		mp_potions -= 1
+		mana = minf(mana_max, mana + 55.0)
+		_play_anim(player_anim, "Spellcast_Raise", 1.2)
+		_play_sfx("loot_potion", 1.15)
+		_burst(player.position + Vector3(0, 1.5, 0), Color(0.45, 0.7, 1.0))
+		_show_message("Drank MP potion (+55). %d left." % mp_potions)
+	else:
+		_show_message("No %s potion to drink (or already full)." % kind.to_upper())
+	_update_hud()
+
+
+func _clear_waypoint() -> void:
+	waypoint_pos = Vector3.INF
+	if waypoint_marker:
+		waypoint_marker.queue_free()
+		waypoint_marker = null
+	_show_message("Waypoint cleared.")
+
+
+# ---- Villains ----------------------------------------------------------------
+# Named mini-bosses built on the enemy system: intro banner, nameplate,
+# unique ability on a timer, enrage under 30% HP, scaled loot/XP.
+
+const VILLAIN_DATA := [
+	{"id": "dark_knight", "name": "Ser Malachar", "title": "the Oathbreaker of Aurelion",
+		"model": "Knight", "scale": 1.32, "hp": 620.0, "damage": 26.0, "xp": 260,
+		"tint": Color(0.16, 0.15, 0.2), "accent": Color(0.85, 0.2, 0.25),
+		"lore": "Once captain of Aurelion's guard, Malachar sold his oath for a blade that whispers."},
+	{"id": "necromancer", "name": "Vespera", "title": "the Grave-Caller",
+		"model": "Mage", "scale": 1.22, "hp": 480.0, "damage": 20.0, "xp": 240,
+		"tint": Color(0.32, 0.2, 0.48), "accent": Color(0.6, 0.95, 0.6),
+		"lore": "Vespera collects the names of fallen climbers and calls them back to fight."},
+	{"id": "brute", "name": "Ghorza", "title": "the Wheat-Reaper",
+		"model": "Barbarian", "scale": 1.55, "hp": 820.0, "damage": 30.0, "xp": 280,
+		"tint": Color(0.45, 0.3, 0.2), "accent": Color(0.9, 0.6, 0.25),
+		"lore": "Ghorza has burned three harvests outside Wheatmere and wears the ash as warpaint."},
+	{"id": "archer", "name": "Thistledown", "title": "the Pinehollow Ghost",
+		"model": "Rogue", "scale": 1.2, "hp": 420.0, "damage": 18.0, "xp": 220,
+		"tint": Color(0.2, 0.38, 0.26), "accent": Color(0.85, 0.95, 0.6),
+		"lore": "No one has seen Thistledown's face — only arrows appearing in trees beside travellers."},
+	{"id": "tree_spirit", "name": "Old Rootmother", "title": "Guardian of the Hollow Pine",
+		"model": "code", "scale": 1.0, "hp": 700.0, "damage": 24.0, "xp": 300,
+		"tint": Color(0.36, 0.25, 0.16), "accent": Color(0.55, 0.95, 0.45),
+		"lore": "The Hollow Pine's guardian tolerates woodcutters, but not those who come with fire."},
+	{"id": "kobold_lord", "name": "Ragnok", "title": "Kobold Lord of the Gate",
+		"model": "Barbarian", "scale": 1.5, "hp": 680.0, "damage": 27.0, "xp": 300,
+		"tint": Color(0.5, 0.36, 0.24), "accent": Color(0.95, 0.55, 0.2),
+		"lore": "Ragnok seized the old gatehouse and charges climbers a toll in blood."},
+	{"id": "reaper", "name": "Morvain", "title": "the Scythe Reaper",
+		"model": "Skeleton_Warrior", "scale": 1.45, "hp": 640.0, "damage": 29.0, "xp": 320,
+		"tint": Color(0.75, 0.78, 0.82), "accent": Color(0.55, 0.85, 1.0),
+		"lore": "Morvain harvests the names Vespera calls, one swing at a time."},
+	{"id": "skull_mask", "name": "The Hollow Judge", "title": "Red-Eyed Arbiter",
+		"model": "Rogue", "scale": 1.28, "hp": 560.0, "damage": 26.0, "xp": 300,
+		"tint": Color(0.1, 0.1, 0.13), "accent": Color(1.0, 0.2, 0.2),
+		"lore": "The Hollow Judge appears where climbers break the kingdom's oldest laws."},
+	{"id": "golem", "name": "Terragor", "title": "the Elemental Golem",
+		"model": "code_golem", "scale": 1.0, "hp": 900.0, "damage": 32.0, "xp": 340,
+		"tint": Color(0.45, 0.44, 0.46), "accent": Color(0.4, 0.9, 0.95),
+		"lore": "Terragor is a piece of the castle itself, woken by a century of climbing."},
+	{"id": "arcane_lady", "name": "Lady Vexalia", "title": "the Purple Arcane",
+		"model": "Mage", "scale": 1.3, "hp": 600.0, "damage": 27.0, "xp": 330,
+		"tint": Color(0.42, 0.22, 0.62), "accent": Color(0.85, 0.5, 1.0),
+		"lore": "Vexalia collects climbers' shadows to stitch her ever-growing cloak."},
+	{"id": "orc_brute", "name": "Morgath", "title": "the Orc Brute",
+		"model": "Barbarian", "scale": 1.6, "hp": 860.0, "damage": 31.0, "xp": 320,
+		"tint": Color(0.35, 0.55, 0.28), "accent": Color(0.95, 0.7, 0.3),
+		"lore": "Morgath leads the goblin packs that raid the forest clearings."},
+	{"id": "ice_lich", "name": "Frostmere", "title": "the Ice Lich",
+		"model": "Mage", "scale": 1.35, "hp": 620.0, "damage": 28.0, "xp": 340,
+		"tint": Color(0.65, 0.82, 0.95), "accent": Color(0.6, 0.95, 1.0),
+		"lore": "Frostmere froze his own heart to stop it breaking a second time."},
+	{"id": "tree_ent", "name": "Elderbark", "title": "the Giant Tree-Ent",
+		"model": "code", "scale": 1.9, "hp": 980.0, "damage": 33.0, "xp": 380,
+		"tint": Color(0.36, 0.25, 0.16), "accent": Color(0.98, 0.8, 0.35),
+		"lore": "Elderbark slept beside the World-Tree for a thousand years. He is awake now."},
+	{"id": "gargoyle", "name": "Stonewing", "title": "the Gargoyle of the Spire",
+		"model": "Barbarian", "scale": 1.45, "hp": 720.0, "damage": 29.0, "xp": 330,
+		"tint": Color(0.42, 0.42, 0.48), "accent": Color(1.0, 0.75, 0.3),
+		"lore": "Stonewing guarded Aurelion's spire so long the stone forgot he was alive."},
+	{"id": "lava_knight", "name": "Cindermaw", "title": "the Knight of the Molten Core",
+		"model": "Knight", "scale": 1.4, "hp": 760.0, "damage": 28.0, "xp": 320,
+		"tint": Color(0.12, 0.1, 0.12), "accent": Color(1.0, 0.42, 0.1),
+		"lore": "Cindermaw tried to burn Millbrook's bridge; the river rose, and he has smouldered ever since."},
+]
+
+
+func _spawn_villain(data: Dictionary, pos: Vector3) -> Dictionary:
+	var node := Node3D.new()
+	node.position = pos
+	add_child(node)
+	var anim: AnimationPlayer = null
+	if data.model == "code":
+		var spirit := Node3D.new()
+		spirit.scale = Vector3.ONE * data.scale
+		node.add_child(spirit)
+		_build_tree_spirit(spirit)
+	elif data.model == "code_golem":
+		_build_golem(node)
+	else:
+		var path := "res://assets/characters/%s.glb" % data.model
+		if data.model == "Skeleton_Warrior":
+			path = "res://assets/enemies/Skeleton_Warrior.glb"
+		if not ResourceLoader.exists(path):
+			path = "res://assets/enemies/Skeleton_Warrior.glb"
+		var model: Node3D = (load(path) as PackedScene).instantiate()
+		model.scale = Vector3.ONE * data.scale
+		node.add_child(model)
+		for child in model.find_children("*", "MeshInstance3D", true, false):
+			(child as MeshInstance3D).material_override = _mat(data.tint)
+		# Glowing core / accent gem on the chest.
+		var core := _sphere(node, Vector3(0, 1.75 * data.scale, 0.42 * data.scale), 0.3,
+			Color.WHITE)
+		core.mesh.material = _emissive(data.accent, 2.6)
+		glow_mats.append(core.mesh.material)
+		anim = _find_anim(model)
+		if anim:
+			for loop_name in ["Idle", "Running_A", "Walking_A", "Blocking"]:
+				if anim.has_animation(loop_name):
+					anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
+			anim.play("Idle")
+	if data.id == "skull_mask":
+		var mask := _sphere(node, Vector3(0, 2.05 * data.scale, 0.34 * data.scale), 0.34,
+			Color(0.92, 0.9, 0.86))
+		mask.scale = Vector3(0.9, 1.1, 0.6)
+		for side in [-1.0, 1.0]:
+			var eye := _sphere(node, Vector3(side * 0.13, 2.12 * data.scale,
+				0.52 * data.scale), 0.055, Color.WHITE)
+			eye.mesh.material = _emissive(Color(1.0, 0.15, 0.15), 3.0)
+	if data.id == "reaper":
+		var scythe := _box(node, Vector3(1.15, 1.9, 0.3), Vector3(0.09, 3.1, 0.09),
+			Color(0.3, 0.22, 0.14))
+		scythe.rotation.z = 0.35
+		var blade := _box(node, Vector3(1.75, 3.35, 0.3), Vector3(0.06, 0.4, 1.7),
+			Color(0.82, 0.86, 0.92))
+		blade.rotation.x = 0.2
+	var nameplate := Label3D.new()
+	nameplate.text = "%s\n%s" % [data.name, data.title]
+	nameplate.font_size = 56
+	nameplate.pixel_size = 0.008
+	nameplate.modulate = Color(1.0, 0.85, 0.6)
+	nameplate.outline_size = 9
+	nameplate.outline_modulate = Color(0, 0, 0, 0.85)
+	nameplate.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	nameplate.no_depth_test = true
+	nameplate.position = Vector3(0, 3.9, 0)
+	node.add_child(nameplate)
+	var enemy := {"node": node, "boss": true, "villain": data, "anim": anim,
+		"wild": false, "hp": data.hp, "max_hp": data.hp, "speed": 3.1,
+		"damage": data.damage, "xp": data.xp, "attack_cd": 0.0,
+		"phase": randf() * TAU, "slow_timer": 0.0, "ability_cd": 3.5,
+		"introduced": false, "enraged": false,
+		"bar_frac": 1.0, "bar_ghost": 1.0, "bar_ghost_delay": 0.0, "bar_alpha": 0.0}
+	_build_enemy_bar(enemy)
+	enemy.bar_y = 3.35
+	enemies.append(enemy)
+	return enemy
+
+
+func _build_tree_spirit(parent: Node3D) -> void:
+	var bark := Color(0.36, 0.25, 0.16)
+	_box(parent, Vector3(0, 1.7, 0), Vector3(1.15, 2.6, 0.85), bark)
+	_box(parent, Vector3(0, 3.35, 0), Vector3(0.8, 0.85, 0.75), bark)
+	for side in [-1.0, 1.0]:
+		var eye := _sphere(parent, Vector3(side * 0.2, 3.45, 0.4), 0.1, Color.WHITE)
+		eye.mesh.material = _emissive(Color(0.65, 1.0, 0.45), 2.8)
+		var antler := _box(parent, Vector3(side * 0.55, 4.15, 0), Vector3(0.14, 1.2, 0.14),
+			bark)
+		antler.rotation.z = side * -0.55
+		var branch := _box(parent, Vector3(side * 0.85, 4.45, 0), Vector3(0.1, 0.8, 0.1),
+			bark)
+		branch.rotation.z = side * -1.05
+		var arm := _box(parent, Vector3(side * 1.05, 1.9, 0), Vector3(0.42, 2.1, 0.42), bark)
+		arm.rotation.z = side * 0.22
+		_box(parent, Vector3(side * 0.38, 0.55, 0), Vector3(0.5, 1.1, 0.55), bark)
+		var leaves := _sphere(parent, Vector3(side * 0.9, 4.5, 0), 0.75, Color(0.2, 0.48, 0.22))
+		leaves.scale.y = 0.7
+	var axe := _box(parent, Vector3(1.55, 1.5, 0.3), Vector3(0.14, 1.7, 0.14),
+		Color(0.42, 0.29, 0.17))
+	axe.rotation.z = 0.4
+	_box(parent, Vector3(1.85, 2.2, 0.3), Vector3(0.12, 0.75, 0.65), Color(0.3, 0.62, 0.28))
+	_box(parent, Vector3(-1.5, 1.8, 0.35), Vector3(0.16, 1.5, 1.05), bark)
+
+
+func _build_golem(parent: Node3D) -> void:
+	var rock := Color(0.45, 0.44, 0.46)
+	_box(parent, Vector3(0, 2.3, 0), Vector3(2.0, 2.4, 1.4), rock)
+	_box(parent, Vector3(0, 3.95, 0), Vector3(1.0, 0.9, 0.95), rock.darkened(0.12))
+	for side in [-1.0, 1.0]:
+		var eye := _sphere(parent, Vector3(side * 0.24, 4.05, 0.5), 0.1, Color.WHITE)
+		eye.mesh.material = _emissive(Color(0.4, 0.9, 0.95), 2.8)
+		_box(parent, Vector3(side * 1.55, 2.2, 0), Vector3(0.85, 2.6, 0.85), rock)
+		_box(parent, Vector3(side * 0.6, 0.75, 0), Vector3(0.85, 1.5, 0.9), rock.darkened(0.08))
+		var crystal := _sphere(parent, Vector3(side * 1.1, 3.7, -0.4), 0.42, Color.WHITE)
+		crystal.scale = Vector3(0.6, 1.6, 0.6)
+		crystal.mesh.material = _emissive(Color(0.4, 0.9, 0.95), 1.9)
+		glow_mats.append(crystal.mesh.material)
+	var core := _sphere(parent, Vector3(0, 2.5, 0.75), 0.42, Color.WHITE)
+	core.mesh.material = _emissive(Color(0.45, 0.95, 1.0), 2.7)
+	glow_mats.append(core.mesh.material)
+
+
+func _villain_ability(enemy: Dictionary, dist: float) -> void:
+	var data: Dictionary = enemy.villain
+	var pos: Vector3 = enemy.node.position
+	var to_player: Vector3 = player.position - pos
+	to_player.y = 0
+	match data.id:
+		"kobold_lord", "golem", "reaper":
+			_play_anim(enemy.anim, "2H_Melee_Attack_Spin", 1.2)
+			_play_sfx("fireball_impact", 0.75)
+			shake = minf(shake + 0.6, 1.0)
+			_burst(pos + Vector3(0, 0.6, 0), data.accent)
+			if dist < 6.0 and grounded:
+				_hurt_player(enemy.damage, to_player)
+		"arcane_lady", "ice_lich":
+			_play_anim(enemy.anim, "Spellcast_Shoot", 1.4)
+			_play_sfx("lightning_zap", 0.85)
+			var orb := Node3D.new()
+			orb.position = pos + Vector3(0, 1.9, 0)
+			add_child(orb)
+			var core := _sphere(orb, Vector3.ZERO, 0.34, Color.WHITE)
+			core.mesh.material = _emissive(data.accent, 2.6)
+			enemy_projectiles.append({"node": orb,
+				"vel": (player.position + Vector3(0, 1.3, 0) - orb.position).normalized() * 17.0,
+				"damage": enemy.damage, "ttl": 3.0})
+		"orc_brute", "gargoyle", "tree_ent":
+			_play_sfx("fireball_impact", 0.65)
+			shake = minf(shake + 0.8, 1.0)
+			_burst(pos + Vector3(0, 0.5, 0), data.accent)
+			if dist < 7.5 and grounded:
+				_hurt_player(enemy.damage, to_player)
+		"skull_mask":
+			enemy.node.position = player.position - to_player.normalized() * 2.2
+			enemy.node.rotation.y = atan2(to_player.x, to_player.z)
+			_play_anim(enemy.anim, "1H_Melee_Attack_Stab", 1.6)
+			_play_sfx("dash_slash", 1.2)
+			_hurt_player(enemy.damage * 0.85, to_player)
+		"dark_knight":
+			# Dash combo straight at the player.
+			enemy.node.position += to_player.normalized() * minf(dist - 1.6, 7.0)
+			enemy.node.rotation.y = atan2(to_player.x, to_player.z)
+			_play_anim(enemy.anim, "2H_Melee_Attack_Spin", 1.5)
+			_play_sfx("dash_slash")
+			if dist < 9.0:
+				_hurt_player(enemy.damage * 0.9, to_player)
+		"necromancer":
+			_play_anim(enemy.anim, "Spellcast_Raise", 1.3)
+			_play_sfx("frost_nova", 0.75)
+			for i in 2:
+				_spawn_enemy(false, pos + Vector3(randf_range(-4, 4), 0,
+					randf_range(-4, 4)), 0.9, true)
+			_burst(pos + Vector3(0, 1.6, 0), Color(0.6, 0.95, 0.6))
+		"brute":
+			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.1)
+			_play_sfx("fireball_impact", 0.7)
+			shake = minf(shake + 0.7, 1.0)
+			_vfx_particles(pos + Vector3(0, 0.4, 0), Color(0.75, 0.65, 0.5),
+				"res://assets/vfx/smoke_04.png", 42, 8.0, 0.8, 180.0, Vector3.UP,
+				Vector3(0, 3, 0), 1.1)
+			if dist < 6.5 and grounded:
+				_hurt_player(enemy.damage, to_player)
+		"archer":
+			_play_anim(enemy.anim, "1H_Ranged_Shoot", 1.4)
+			_play_sfx("dash_slash", 1.5)
+			var node := Node3D.new()
+			node.position = pos + Vector3(0, 1.6, 0)
+			add_child(node)
+			_box(node, Vector3.ZERO, Vector3(0.07, 0.07, 1.1), Color(0.5, 0.36, 0.2))
+			node.look_at(player.position + Vector3(0, 1.3, 0))
+			enemy_projectiles.append({"node": node,
+				"vel": (player.position + Vector3(0, 1.3, 0) - node.position).normalized() * 24.0,
+				"damage": enemy.damage, "ttl": 2.5})
+		"tree_spirit":
+			_play_sfx("frost_shatter", 0.8)
+			# Root snare: roots burst around the player and slow them.
+			for i in 6:
+				var a := i * TAU / 6.0
+				_box(self, player.position + Vector3(cos(a) * 1.2, 0.7, sin(a) * 1.2),
+					Vector3(0.3, 1.5, 0.3), Color(0.36, 0.25, 0.16))
+			snare_timer = 2.2
+			_show_message("Roots snare your feet!")
+			if dist < 7.0:
+				_hurt_player(enemy.damage * 0.7, to_player)
+		"lava_knight":
+			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.2)
+			_play_sfx("fireball_cast", 0.8)
+			_play_sfx("fireball_impact")
+			# Fire wave ring expanding from the knight.
+			var ring := MeshInstance3D.new()
+			var torus := TorusMesh.new()
+			torus.inner_radius = 0.93
+			torus.outer_radius = 1.0
+			torus.rings = 40
+			torus.ring_segments = 8
+			torus.material = _emissive(Color(1.0, 0.42, 0.1), 2.6)
+			ring.mesh = torus
+			ring.position = pos + Vector3(0, 0.5, 0)
+			add_child(ring)
+			effects.append({"node": ring, "ttl": 0.8, "max_ttl": 0.8, "grow": 10.0})
+			if dist < 8.5 and grounded:
+				_hurt_player(enemy.damage, to_player)
+
+
+func _hurt_player(amount: float, from_dir: Vector3) -> void:
+	if dead or hurt_cooldown > 0.0 or dash_timer > 0.0:
+		return
+	hurt_cooldown = 0.5
+	var dealt := amount
+	if blocking:
+		var shield: Dictionary = SHIELD_REGISTRY[clampi(appearance.shield, 0, SHIELD_REGISTRY.size() - 1)]
+		var reduction := 0.78 if shield.kind != "none" else 0.45
+		dealt = amount * (1.0 - reduction)
+		stamina = maxf(0.0, stamina - 12.0)
+		_play_anim(player_anim, "Block_Hit", 1.5)
+		_play_sfx("hit_metal", 1.15)
+		_burst(player.position + Vector3(0, 1.4, 0), Color(1.0, 0.9, 0.55))
+		shake = minf(shake + 0.25, 1.0)
+	else:
+		_play_anim(player_anim, "Hit_A", 1.4)
+		_play_sfx("hurt")
+		shake = minf(shake + 0.55, 1.0)
+		hurt_flash_alpha = 0.42
+		_hitstop(0.045)
+	player_hp -= dealt
+	knockback_vel = from_dir.normalized() * (2.0 if blocking else 5.5)
+	_damage_number(player.position + Vector3(0, 2.7, 0), dealt, Color(1.0, 0.35, 0.3))
+	_burst(player.position + Vector3(0, 1.3, 0), Color(0.95, 0.3, 0.25))
+	if player_hp <= 0.0:
+		player_hp = 0.0
+		dead = true
+		_play_anim(player_anim, "Death_A")
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		creator_layer.visible = true
+		dive_label.visible = false
+		respawn_button.visible = true
+		_show_message("YOU DIED on Floor %d. Press R to respawn." % floor_num)
+	_update_hud()
+
+
+# ---- Animals ------------------------------------------------------------------
+const ANIMAL_DATA := [
+	{"species": "Deer", "hp": 30.0, "xp": 14, "hostile": false, "speed": 4.6,
+		"body": Color(0.62, 0.44, 0.3), "scale": 1.0},
+	{"species": "Boar", "hp": 46.0, "xp": 18, "hostile": false, "speed": 4.0,
+		"body": Color(0.4, 0.32, 0.28), "scale": 0.85},
+	{"species": "Wolf", "hp": 52.0, "xp": 24, "hostile": true, "speed": 5.2,
+		"body": Color(0.45, 0.46, 0.5), "scale": 0.9},
+	{"species": "Fox", "hp": 24.0, "xp": 16, "hostile": false, "speed": 5.4,
+		"body": Color(0.85, 0.45, 0.18), "scale": 0.62},
+	{"species": "Rabbit", "hp": 14.0, "xp": 9, "hostile": false, "speed": 4.8,
+		"body": Color(0.82, 0.8, 0.78), "scale": 0.42},
+	{"species": "Sky Finch", "hp": 10.0, "xp": 11, "hostile": false, "speed": 6.5,
+		"body": Color(0.4, 0.65, 0.95), "scale": 0.4, "bird": true},
+]
+
+
+func _spawn_animal(data: Dictionary, pos: Vector3) -> Dictionary:
+	var node := Node3D.new()
+	node.position = pos
+	add_child(node)
+	var s: float = data.scale
+	var body_color: Color = data.body
+	var legs: Array = []
+	if data.get("bird", false):
+		var body := _sphere(node, Vector3(0, 0, 0), 0.34 * s + 0.12, body_color)
+		body.scale = Vector3(0.85, 0.8, 1.35)
+		_sphere(node, Vector3(0, 0.16, 0.42), 0.2, body_color.lightened(0.15))
+		_box(node, Vector3(0, 0.12, 0.68), Vector3(0.12, 0.1, 0.3), Color(0.95, 0.7, 0.25))
+	else:
+		var body := _sphere(node, Vector3(0, 0.95 * s, 0), 0.72 * s, body_color)
+		body.scale = Vector3(0.82, 0.85, 1.45)
+		var head := _sphere(node, Vector3(0, 1.35 * s, 1.05 * s), 0.4 * s, body_color)
+		head.name = "Head"
+		_box(node, Vector3(0, 1.2 * s, 1.42 * s), Vector3(0.34 * s, 0.3 * s, 0.4 * s),
+			body_color.darkened(0.18))
+		for side in [-1.0, 1.0]:
+			_sphere(node, Vector3(side * 0.2 * s, 1.48 * s, 1.32 * s), 0.07 * s,
+				Color(0.08, 0.07, 0.08))
+			var ear := _box(node, Vector3(side * 0.3 * s, 1.78 * s, 0.92 * s),
+				Vector3(0.14 * s, 0.42 * s, 0.08 * s), body_color.darkened(0.1))
+			ear.rotation.z = side * -0.35
+			if data.species == "Deer":
+				var antler := _box(node, Vector3(side * 0.34 * s, 2.15 * s, 0.9 * s),
+					Vector3(0.09 * s, 0.85 * s, 0.09 * s), Color(0.72, 0.62, 0.48))
+				antler.rotation.z = side * -0.5
+			if data.species == "Boar":
+				_box(node, Vector3(side * 0.22 * s, 1.05 * s, 1.55 * s),
+					Vector3(0.09 * s, 0.3 * s, 0.09 * s), Color(0.92, 0.88, 0.78))
+		for lx in [-0.36, 0.36]:
+			for lz in [-0.62, 0.62]:
+				var leg := _box(node, Vector3(lx * s, 0.42 * s, lz * s),
+					Vector3(0.2 * s, 0.85 * s, 0.2 * s), body_color.darkened(0.14))
+				legs.append(leg)
+		var tail := _box(node, Vector3(0, 1.1 * s, -1.12 * s),
+			Vector3(0.18 * s, 0.7 * s, 0.18 * s),
+			Color(0.92, 0.9, 0.88) if data.species in ["Fox", "Rabbit"] else body_color.darkened(0.2))
+		tail.rotation.x = 0.7
+	var wings: Array = []
+	if data.get("bird", false):
+		for side in [-1.0, 1.0]:
+			var wing := _box(node, Vector3(side * 0.55, 0.12, 0), Vector3(0.95, 0.06, 0.5),
+				body_color.darkened(0.12))
+			wings.append(wing)
+	var animal := {"node": node, "data": data, "hp": data.hp, "max_hp": data.hp,
+		"legs": legs, "wings": wings, "state": "graze", "timer": randf_range(1.0, 3.0),
+		"target": pos, "phase": randf() * TAU, "pet_cooldown": 0.0,
+		"bar_frac": 1.0, "bar_ghost": 1.0, "bar_ghost_delay": 0.0, "bar_alpha": 0.0,
+		"boss": false}
+	_build_enemy_bar(animal)
+	animal.bar_y = 2.3 * s + 0.5
+	animals.append(animal)
+	return animal
+
+
+func _update_animals(delta: float) -> void:
+	for animal in animals.duplicate():
+		var node: Node3D = animal.node
+		var data: Dictionary = animal.data
+		var to_player: Vector3 = player.position - node.position
+		to_player.y = 0
+		var dist := to_player.length()
+		if dist > 150.0:
+			animals.erase(animal)
+			if animal.has("bar_root"):
+				animal.bar_root.queue_free()
+			node.queue_free()
+			continue
+		animal.pet_cooldown = maxf(0.0, animal.pet_cooldown - delta)
+		animal.timer -= delta
+		var speed := 0.0
+		var move_dir := Vector3.ZERO
+		if data.get("bird", false):
+			animal.phase += delta * 0.55
+			node.position = node.position.lerp(
+				Vector3(player.position.x + cos(animal.phase) * 17.0, 9.5 + sin(elapsed * 1.7 + animal.phase) * 1.6,
+					player.position.z + sin(animal.phase) * 17.0), 1.0 - exp(-1.6 * delta))
+			node.rotation.y = -animal.phase
+			for i in animal.wings.size():
+				animal.wings[i].rotation.z = sin(elapsed * 13.0) * 0.75 * (1.0 if i == 0 else -1.0)
+		elif data.hostile and dist < 21.0 and dist > 1.7:
+			move_dir = to_player.normalized()
+			speed = data.speed
+			animal.state = "hunt"
+		elif data.hostile and dist <= 1.7:
+			animal.state = "bite"
+			if animal.timer <= 0.0:
+				animal.timer = 1.25
+				_hurt_player(9.0, to_player)
+		elif dist < 6.5 and animal.state != "graze":
+			move_dir = -to_player.normalized()
+			speed = data.speed
+			animal.state = "flee"
+		elif dist < 4.2 and randf() < delta * 0.35:
+			animal.state = "flee"
+		else:
+			if animal.timer <= 0.0:
+				animal.timer = randf_range(2.0, 5.0)
+				animal.state = "wander" if randf() < 0.55 else "graze"
+				animal.target = node.position + Vector3(randf_range(-16, 16), 0,
+					randf_range(-16, 16))
+			if animal.state == "wander":
+				var to_target: Vector3 = animal.target - node.position
+				to_target.y = 0
+				if to_target.length() > 0.8:
+					move_dir = to_target.normalized()
+					speed = data.speed * 0.38
+		if move_dir.length() > 0.01:
+			node.position += move_dir * speed * delta
+			node.rotation.y = lerp_angle(node.rotation.y, atan2(move_dir.x, move_dir.z),
+				1.0 - exp(-6.0 * delta))
+			animal.phase += delta * speed * 2.6
+			for i in animal.legs.size():
+				animal.legs[i].rotation.x = sin(animal.phase + (i % 2) * PI) * 0.65
+			node.position.y = absf(sin(animal.phase * 2.0)) * 0.09
+		else:
+			for leg in animal.legs:
+				leg.rotation.x = lerpf(leg.rotation.x, 0.0, 1.0 - exp(-8.0 * delta))
+			node.position.y = 0.0
+			var head := node.find_child("Head", true, false)
+			if head:
+				head.position.y = 1.35 * data.scale \
+					- (0.34 * data.scale if animal.state == "graze" else 0.0) \
+					+ sin(elapsed * 1.8 + animal.phase) * 0.04
+		_update_enemy_bar(animal, delta, dist)
+
+
+func _damage_animal(animal: Dictionary, damage: float) -> void:
+	animal.hp -= damage
+	animal.bar_ghost_delay = 0.45
+	animal.state = "flee"
+	_damage_number(animal.node.position + Vector3(0, 2.2, 0), damage, Color(1.0, 0.9, 0.45))
+	if animal.hp <= 0.0:
+		var pos: Vector3 = animal.node.position
+		animals.erase(animal)
+		if animal.has("bar_root"):
+			animal.bar_root.queue_free()
+		animal.node.queue_free()
+		_spawn_loot(pos, "meat", randi_range(8, 16))
+		_spawn_xp_orbs(pos, animal.data.xp)
+		_show_message("%s hunted. +%d XP" % [animal.data.species, animal.data.xp])
+
+
+# ---- MMORPG foundations: ENet host/join, nameplates, party, chat -----------
+# Prototype scope (honest): host/join by IP, synced position/rotation/
+# animation + name/level, chat broadcast, party frames. No dedicated
+# server, accounts or persistence yet — see README roadmap.
+
+const MP_PORT := 7777
+var mp_peer: ENetMultiplayerPeer
+var mp_active := false
+var remote_players := {}  # peer_id -> {node, anim, label, target_pos, target_rot}
+var player_name := "Climber"
+var _mp_sync_timer := 0.0
+var chat_label: Label
+var chat_input: LineEdit
+var chat_lines: Array = []
+var party_label: Label
+var nameplate_label: Label3D
+var adventurers: Array = []
+
+
+func _build_chat(layer: CanvasLayer) -> void:
+	_panel(layer, Vector2(16, 540), Vector2(424, 126), Color(0.05, 0.07, 0.1, 0.66))
+	chat_label = _label(layer, Vector2(28, 546), 15)
+	chat_label.size = Vector2(400, 80)
+	chat_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	chat_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.88))
+	chat_input = LineEdit.new()
+	chat_input.position = Vector2(28, 628)
+	chat_input.size = Vector2(400, 32)
+	chat_input.placeholder_text = "Press Enter to chat..."
+	chat_input.visible = false
+	chat_input.text_submitted.connect(_on_chat_submitted)
+	layer.add_child(chat_input)
+	_panel(layer, Vector2(16, 160), Vector2(252, 104), Color(0.05, 0.07, 0.1, 0.6))
+	party_label = _label(layer, Vector2(28, 166), 15)
+	party_label.size = Vector2(232, 94)
+	party_label.add_theme_color_override("font_color", Color(0.85, 0.95, 1.0, 0.92))
+	_chat_system("Welcome to Bladebound. [Enter] chat · [M] map · [E] interact")
+	_update_party()
+
+
+func _chat_system(text: String) -> void:
+	chat_lines.append("[System] " + text)
+	if chat_lines.size() > 7:
+		chat_lines.pop_front()
+	if chat_label:
+		chat_label.text = "\n".join(chat_lines)
+
+
+func _on_chat_submitted(text: String) -> void:
+	chat_input.visible = false
+	chat_input.text = ""
+	if game_state == "playing":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if text.strip_edges() == "":
+		return
+	var line := "%s: %s" % [player_name, text.strip_edges()]
+	chat_lines.append(line)
+	if chat_lines.size() > 7:
+		chat_lines.pop_front()
+	chat_label.text = "\n".join(chat_lines)
+	if mp_active:
+		_rpc_chat.rpc(line)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_chat(line: String) -> void:
+	chat_lines.append(line)
+	if chat_lines.size() > 7:
+		chat_lines.pop_front()
+	if chat_label:
+		chat_label.text = "\n".join(chat_lines)
+
+
+func _update_party() -> void:
+	if not party_label:
+		return
+	var lines := ["PARTY", "◆ %s  Lv%d (you)" % [player_name, level]]
+	for peer_id in remote_players:
+		lines.append("◆ %s" % remote_players[peer_id].label.text.replace("\n", " "))
+	party_label.text = "\n".join(lines)
+
+
+func _mp_host() -> void:
+	mp_peer = ENetMultiplayerPeer.new()
+	var err := mp_peer.create_server(MP_PORT, 16)
+	if err != OK:
+		_show_message("Host failed (port %d busy?)" % MP_PORT)
+		return
+	multiplayer.multiplayer_peer = mp_peer
+	mp_active = true
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	_chat_system("Hosting on port %d — friends join with your IP." % MP_PORT)
+	_show_message("Hosting! Share your IP; friends use Join Game.")
+
+
+func _mp_join(ip: String) -> void:
+	mp_peer = ENetMultiplayerPeer.new()
+	var err := mp_peer.create_client(ip.strip_edges(), MP_PORT)
+	if err != OK:
+		_show_message("Join failed — check the IP.")
+		return
+	multiplayer.multiplayer_peer = mp_peer
+	mp_active = true
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(func() -> void:
+		_chat_system("Connected to host.")
+		_rpc_hello.rpc(player_name, level, appearance.character))
+	multiplayer.connection_failed.connect(func() -> void:
+		_show_message("Connection failed — host offline or IP wrong.")
+		mp_active = false)
+
+
+func _on_peer_connected(peer_id: int) -> void:
+	_rpc_hello.rpc_id(peer_id, player_name, level, appearance.character)
+	_chat_system("A climber joined the floor.")
+
+
+func _on_peer_disconnected(peer_id: int) -> void:
+	if remote_players.has(peer_id):
+		remote_players[peer_id].node.queue_free()
+		remote_players.erase(peer_id)
+	_chat_system("A climber left.")
+	_update_party()
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_hello(remote_name: String, remote_level: int, character_index: int) -> void:
+	var peer_id := multiplayer.get_remote_sender_id()
+	if remote_players.has(peer_id):
+		return
+	var entry: Dictionary = roster[clampi(character_index, 0, roster.size() - 1)]
+	var node := Node3D.new()
+	node.position = player.position + Vector3(3, 0, 3)
+	add_child(node)
+	var model: Node3D = (load(entry.path) as PackedScene).instantiate()
+	model.scale = Vector3.ONE * 1.15
+	node.add_child(model)
+	var label := Label3D.new()
+	label.text = "%s\nLv%d · %s" % [remote_name, remote_level, entry.name]
+	label.font_size = 52
+	label.pixel_size = 0.0075
+	label.modulate = Color(0.75, 0.95, 1.0)
+	label.outline_size = 8
+	label.outline_modulate = Color(0, 0, 0, 0.85)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.position = Vector3(0, 2.85, 0)
+	node.add_child(label)
+	remote_players[peer_id] = {"node": node, "anim": _find_anim(model),
+		"label": label, "target_pos": node.position, "target_rot": 0.0}
+	_update_party()
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _rpc_sync(pos: Vector3, rot_y: float, anim_name: String) -> void:
+	var peer_id := multiplayer.get_remote_sender_id()
+	if not remote_players.has(peer_id):
+		return
+	var remote: Dictionary = remote_players[peer_id]
+	remote.target_pos = pos
+	remote.target_rot = rot_y
+	if anim_name != "":
+		_play_anim(remote.anim, anim_name)
+
+
+func _update_mp(delta: float) -> void:
+	for peer_id in remote_players:
+		var remote: Dictionary = remote_players[peer_id]
+		remote.node.position = remote.node.position.lerp(remote.target_pos,
+			1.0 - exp(-10.0 * delta))
+		remote.node.rotation.y = lerp_angle(remote.node.rotation.y,
+			remote.target_rot, 1.0 - exp(-10.0 * delta))
+	if not mp_active:
+		return
+	_mp_sync_timer -= delta
+	if _mp_sync_timer <= 0.0:
+		_mp_sync_timer = 0.1
+		_rpc_sync.rpc(player.position, player.rotation.y, player_anim_name)
+
+
+# NPC adventurers: named "other players" so the world feels alive offline.
+func _spawn_adventurers() -> void:
+	var specs := [
+		["KiritoFan99", 12, "Rogue_Hooded", Vector3(6, 0, 22)],
+		["AsunaBlade", 14, "Rogue", Vector3(-8, 0, 10)],
+		["TankBhai", 10, "Barbarian", Vector3(14, 0, -2)],
+		["HealzPls", 11, "Mage", Vector3(-16, 0, 24)],
+		["ShadowFox", 9, "Rogue", Vector3(30, 0, 34)],
+		["SirLootalot", 13, "Knight", Vector3(-30, 0, -8)],
+	]
+	for spec in specs:
+		var path := "res://assets/characters/%s.glb" % spec[2]
+		if not ResourceLoader.exists(path):
+			continue
+		var node := Node3D.new()
+		node.position = spec[3]
+		add_child(node)
+		var model: Node3D = (load(path) as PackedScene).instantiate()
+		model.scale = Vector3.ONE * 1.13
+		node.add_child(model)
+		var label := Label3D.new()
+		label.text = "%s\nLv%d" % [spec[0], spec[1]]
+		label.font_size = 50
+		label.pixel_size = 0.0072
+		label.modulate = Color(0.8, 1.0, 0.85)
+		label.outline_size = 8
+		label.outline_modulate = Color(0, 0, 0, 0.85)
+		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		label.position = Vector3(0, 2.8, 0)
+		node.add_child(label)
+		var anim := _find_anim(model)
+		if anim:
+			for loop_name in ["Idle", "Running_A", "Walking_A"]:
+				if anim.has_animation(loop_name):
+					anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
+			anim.play("Idle")
+		adventurers.append({"node": node, "anim": anim, "home": spec[3],
+			"target": spec[3], "wait": randf_range(0.5, 3.0),
+			"attack_cd": 0.0})
+
+
+func _update_adventurers(delta: float) -> void:
+	for adv in adventurers:
+		var node: Node3D = adv.node
+		if node.position.distance_to(player.position) > 160.0:
+			continue
+		adv.wait -= delta
+		adv.attack_cd -= delta
+		# Fight the nearest monster within 26 m of home, else wander town.
+		var prey: Dictionary = {}
+		var prey_dist := 26.0
+		for enemy in enemies:
+			if enemy.get("villain", {}).is_empty() and not enemy.boss:
+				var d: float = node.position.distance_to(enemy.node.position)
+				if d < prey_dist and enemy.node.position.distance_to(adv.home) < 55.0:
+					prey = enemy
+					prey_dist = d
+		if not prey.is_empty():
+			var to_prey: Vector3 = prey.node.position - node.position
+			to_prey.y = 0
+			node.rotation.y = lerp_angle(node.rotation.y, atan2(to_prey.x, to_prey.z),
+				1.0 - exp(-8.0 * delta))
+			if prey_dist > 2.4:
+				node.position += to_prey.normalized() * 4.6 * delta
+				_play_anim(adv.anim, "Running_A", 0.95)
+			elif adv.attack_cd <= 0.0:
+				adv.attack_cd = 1.15
+				_play_anim(adv.anim, "1H_Melee_Attack_Slice_Diagonal", 1.3)
+				_damage_enemy(prey, randf_range(9.0, 16.0), to_prey.normalized() * 0.4, Color(0.9, 0.9, 0.9))
+		else:
+			var to_target: Vector3 = adv.target - node.position
+			to_target.y = 0
+			if to_target.length() < 0.8:
+				if adv.wait <= 0.0:
+					adv.target = adv.home + Vector3(randf_range(-20, 20), 0,
+						randf_range(-20, 20))
+					adv.wait = randf_range(1.5, 5.0)
+				_play_anim(adv.anim, "Idle")
+			else:
+				node.position += to_target.normalized() * 2.6 * delta
+				node.rotation.y = lerp_angle(node.rotation.y,
+					atan2(to_target.x, to_target.z), 1.0 - exp(-6.0 * delta))
+				_play_anim(adv.anim, "Walking_A", 0.95)
+
+
+func _build_town_landmarks() -> void:
+	# Town-of-Beginnings style plaza: portal pillars, clock tower, fountain.
+	var stone := Color(0.72, 0.69, 0.63)
+	for i in 6:
+		var a := i * TAU / 6.0
+		var p := Vector3(cos(a) * 13.0, 0, 16.0 + sin(a) * 13.0)
+		var pillar := MeshInstance3D.new()
+		var pm := CylinderMesh.new()
+		pm.top_radius = 0.55
+		pm.bottom_radius = 0.7
+		pm.height = 6.5
+		pm.radial_segments = 10
+		pm.material = _mat(stone)
+		pillar.mesh = pm
+		pillar.position = p + Vector3(0, 3.25, 0)
+		add_child(pillar)
+		var orb := _sphere(self, p + Vector3(0, 6.9, 0), 0.42, Color.WHITE)
+		orb.mesh.material = _emissive(Color(0.55, 0.85, 1.0), 1.7)
+		colliders.append({"pos": p, "radius": 0.85})
+	# Ornate fountain in plaza centre.
+	var basin := MeshInstance3D.new()
+	var bm := CylinderMesh.new()
+	bm.top_radius = 3.4
+	bm.bottom_radius = 3.7
+	bm.height = 0.9
+	bm.radial_segments = 20
+	bm.material = _mat(stone)
+	basin.mesh = bm
+	basin.position = Vector3(0, 0.45, 16)
+	add_child(basin)
+	var water := MeshInstance3D.new()
+	var wm := CylinderMesh.new()
+	wm.top_radius = 3.1
+	wm.bottom_radius = 3.1
+	wm.height = 0.16
+	wm.radial_segments = 20
+	wm.material = _emissive(Color(0.3, 0.6, 0.95), 0.8)
+	water.mesh = wm
+	water.position = Vector3(0, 0.92, 16)
+	add_child(water)
+	_box(self, Vector3(0, 1.9, 16), Vector3(0.7, 2.2, 0.7), stone)
+	var top_basin := MeshInstance3D.new()
+	var tm := CylinderMesh.new()
+	tm.top_radius = 1.5
+	tm.bottom_radius = 1.1
+	tm.height = 0.45
+	tm.radial_segments = 16
+	tm.material = _mat(stone)
+	top_basin.mesh = tm
+	top_basin.position = Vector3(0, 3.1, 16)
+	add_child(top_basin)
+	var spout := _sphere(self, Vector3(0, 3.75, 16), 0.3, Color.WHITE)
+	spout.mesh.material = _emissive(Color(0.6, 0.85, 1.0), 1.6)
+	colliders.append({"pos": Vector3(0, 0, 16), "radius": 3.9})
+	# Clock tower behind plaza.
+	var tower_pos := Vector3(-26, 0, -18)
+	_box(self, tower_pos + Vector3(0, 8, 0), Vector3(5.5, 16, 5.5), Color(0.85, 0.8, 0.68))
+	_box(self, tower_pos + Vector3(0, 16.6, 0), Vector3(6.6, 1.2, 6.6), Color(0.5, 0.26, 0.18))
+	var spire := MeshInstance3D.new()
+	var sm := CylinderMesh.new()
+	sm.top_radius = 0.2
+	sm.bottom_radius = 4.4
+	sm.height = 6.0
+	sm.radial_segments = 4
+	sm.material = _mat(Color(0.42, 0.24, 0.18))
+	spire.mesh = sm
+	spire.position = tower_pos + Vector3(0, 20.2, 0)
+	spire.rotation.y = PI / 4.0
+	add_child(spire)
+	var clock_face := _sphere(self, tower_pos + Vector3(0, 13.5, 2.85), 1.7,
+		Color(0.96, 0.93, 0.85))
+	clock_face.scale = Vector3(1, 1, 0.22)
+	_box(self, tower_pos + Vector3(0, 13.9, 3.05), Vector3(0.16, 1.1, 0.08),
+		Color(0.15, 0.12, 0.1))
+	var minute := _box(self, tower_pos + Vector3(0.45, 13.5, 3.05),
+		Vector3(0.13, 1.45, 0.08), Color(0.15, 0.12, 0.1))
+	minute.rotation.z = -1.1
+	colliders.append({"pos": tower_pos, "radius": 3.6})
+
+
+# ---- Inventory / Skills panels, horse mount, landmarks ----------------------
+
+var inventory_layer: CanvasLayer
+var inventory_label: Label
+var skills_layer: CanvasLayer
+var skills_label: Label
+var horse: Dictionary = {}
+var mounted := false
+var landmarks_built := false
+
+
+func _build_panels() -> void:
+	inventory_layer = CanvasLayer.new()
+	inventory_layer.layer = 7
+	add_child(inventory_layer)
+	_panel(inventory_layer, Vector2(390, 130), Vector2(500, 460),
+		Color(0.1, 0.08, 0.06, 0.97))
+	inventory_label = _label(inventory_layer, Vector2(425, 155), 19)
+	inventory_label.size = Vector2(430, 410)
+	inventory_layer.visible = false
+	skills_layer = CanvasLayer.new()
+	skills_layer.layer = 7
+	add_child(skills_layer)
+	_panel(skills_layer, Vector2(390, 130), Vector2(500, 460),
+		Color(0.87, 0.76, 0.56, 0.98))
+	skills_label = _label(skills_layer, Vector2(425, 155), 19)
+	skills_label.size = Vector2(430, 410)
+	skills_label.add_theme_color_override("font_color", Color(0.25, 0.16, 0.08))
+	skills_layer.visible = false
+
+
+func _toggle_inventory() -> void:
+	var open := not inventory_layer.visible
+	inventory_layer.visible = open
+	skills_layer.visible = false
+	if open:
+		var c := _current_character()
+		inventory_label.text = "◆ INVENTORY\n\n%s · Lv%d · Floor %d\n◉ Gold: %d\n\n✚ HP Potions [4]: x%d\n◆ MP Potions [5]: x%d\n\n⚔ Weapon: %s\n◈ Shield: %s\n▲ Helmet: %s\n◆ Cape: %s · Pauldrons: %s\n\nHP %d/%d · MP %d/%d · XP %d/%d\n\n[I] Close" % [
+			player_name, level, floor_num, gold, hp_potions, mp_potions,
+			WEAPON_REGISTRY[appearance.weapon].name,
+			SHIELD_REGISTRY[appearance.shield].name,
+			HELMET_REGISTRY[appearance.helmet].name,
+			"On" if appearance.cape == 1 else "Off",
+			"On" if appearance.pauldrons == 1 else "Off",
+			int(player_hp), int(player_max_hp), int(mana), int(mana_max), xp, xp_next]
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
+
+
+func _toggle_skills() -> void:
+	var open := not skills_layer.visible
+	skills_layer.visible = open
+	inventory_layer.visible = false
+	if open:
+		var c := _current_character()
+		skills_label.text = "✦ SKILLS — %s\n\n[1] Fireball (Active)\nHoming flame toward your crosshair.\n\n[2] Frost Nova (Active)\nIce burst that slows nearby enemies.\n\n[3] Lightning (Active)\nThunder strikes the enemy you aim at.\n\n[F] Dash Slash (Active)\nLunge through enemies, blade first.\n\n[Ctrl] Block (Active)\nShield blocks 78%% of damage.\n\nSprint / Aim / Mount [H] (Passive)\nTap Shift toggles ninja sprint.\n\n[K] Close" % c.name
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
+
+
+# Horse mount: procedural code-built horse, gallop leg animation, hoof
+# sounds via footstep SFX pitched down. [H] summon/mount/dismount.
+func _toggle_horse() -> void:
+	if mounted:
+		mounted = false
+		player.position += Vector3(sin(player.rotation.y), 0, cos(player.rotation.y)) * 1.8
+		player.position.y = 0.0
+		_show_message("Dismounted. [H] to ride again.")
+		return
+	if horse.is_empty():
+		_spawn_horse(player.position + Vector3(3, 0, 0))
+	horse.node.position = player.position + Vector3(
+		sin(player.rotation.y), 0, cos(player.rotation.y)) * 2.2
+	horse.node.rotation.y = player.rotation.y
+	mounted = true
+	_play_sfx("loot_gem", 0.7)
+	_show_message("Mounted! Gallop with W + Shift. [H] dismount.")
+
+
+func _spawn_horse(pos: Vector3) -> void:
+	var node := Node3D.new()
+	node.position = pos
+	add_child(node)
+	var coat := Color(0.42, 0.28, 0.18)
+	var dark := Color(0.2, 0.13, 0.09)
+	var body := _sphere(node, Vector3(0, 1.55, 0), 0.85, coat)
+	body.scale = Vector3(0.78, 0.82, 1.65)
+	var neck := _box(node, Vector3(0, 2.05, 1.25), Vector3(0.5, 1.05, 0.6), coat)
+	neck.rotation.x = -0.55
+	var head := _box(node, Vector3(0, 2.5, 1.75), Vector3(0.42, 0.5, 0.95), coat)
+	head.rotation.x = 0.35
+	for side in [-1.0, 1.0]:
+		_box(node, Vector3(side * 0.16, 2.85, 1.45), Vector3(0.11, 0.34, 0.11), coat)
+		_sphere(node, Vector3(side * 0.22, 2.58, 1.95), 0.07, Color(0.08, 0.06, 0.06))
+	var mane := _box(node, Vector3(0, 2.25, 1.0), Vector3(0.16, 1.15, 0.5), dark)
+	mane.rotation.x = -0.55
+	var tail := _box(node, Vector3(0, 1.75, -1.5), Vector3(0.2, 1.15, 0.2), dark)
+	tail.rotation.x = 0.45
+	_box(node, Vector3(0, 2.18, -0.1), Vector3(0.95, 0.18, 1.05), Color(0.55, 0.2, 0.2))
+	_box(node, Vector3(0, 2.32, -0.1), Vector3(0.7, 0.14, 0.8), Color(0.35, 0.22, 0.13))
+	var legs: Array = []
+	for lx in [-0.38, 0.38]:
+		for lz in [-0.85, 0.85]:
+			var leg := _box(node, Vector3(lx, 0.75, lz), Vector3(0.24, 1.5, 0.24), coat)
+			legs.append(leg)
+			_box(node, Vector3(lx, 0.08, lz + 0.04), Vector3(0.28, 0.16, 0.32), dark)
+	horse = {"node": node, "legs": legs, "phase": 0.0, "hoof_timer": 0.0}
+
+
+func _update_horse(delta: float) -> void:
+	if horse.is_empty():
+		return
+	if not mounted:
+		return
+	var node: Node3D = horse.node
+	node.position = player.position
+	node.rotation.y = player.rotation.y
+	player.position.y = 1.55
+	var speed := move_velocity.length()
+	horse.phase += delta * speed * 1.55
+	for i in horse.legs.size():
+		horse.legs[i].rotation.x = sin(horse.phase + (i % 2) * PI
+			+ (PI * 0.5 if i >= 2 else 0.0)) * clampf(speed / 11.0, 0.0, 0.85)
+	node.position.y = absf(sin(horse.phase)) * 0.14 * clampf(speed / 11.0, 0.0, 1.0)
+	horse.hoof_timer -= delta
+	if speed > 3.0 and horse.hoof_timer <= 0.0:
+		horse.hoof_timer = clampf(3.2 / speed, 0.22, 0.6)
+		_play_sfx("footstep", 0.62)
+
+
+# Landmarks: golden world-tree, vine temple ruins, ruined round tower,
+# goblin clearings, floating islands + waterfalls + distant dragons.
+func _build_landmarks() -> void:
+	if landmarks_built:
+		return
+	landmarks_built = true
+	# Golden World-Tree at (120,-420) — visible across the map.
+	var tree_pos := Vector3(120, 0, -420)
+	var trunk := MeshInstance3D.new()
+	var tm := CylinderMesh.new()
+	tm.top_radius = 3.2
+	tm.bottom_radius = 5.5
+	tm.height = 34.0
+	tm.radial_segments = 10
+	tm.material = _mat(Color(0.45, 0.32, 0.2))
+	trunk.mesh = tm
+	trunk.position = tree_pos + Vector3(0, 17, 0)
+	add_child(trunk)
+	for i in 7:
+		var a := i * TAU / 7.0
+		var canopy := _sphere(self, tree_pos + Vector3(cos(a) * 9.0,
+			36.0 + sin(i * 2.3) * 3.5, sin(a) * 9.0), randf_range(7.5, 10.5), Color.WHITE)
+		canopy.mesh.material = _emissive(Color(0.98, 0.78, 0.3), 0.85)
+		glow_mats.append(canopy.mesh.material)
+	var crown := _sphere(self, tree_pos + Vector3(0, 43, 0), 11.0, Color.WHITE)
+	crown.mesh.material = _emissive(Color(1.0, 0.85, 0.38), 1.0)
+	glow_mats.append(crown.mesh.material)
+	for i in 6:
+		var a := i * TAU / 6.0
+		_box(self, tree_pos + Vector3(cos(a) * 15.0, 1.8, sin(a) * 15.0),
+			Vector3(1.6, 3.6, 1.6), Color(0.6, 0.58, 0.54))
+		colliders.append({"pos": tree_pos + Vector3(cos(a) * 15.0, 0, sin(a) * 15.0),
+			"radius": 1.1})
+	colliders.append({"pos": tree_pos, "radius": 6.0})
+	_build_plaque(tree_pos + Vector3(8, 0, 10),
+		{"name": "The Golden World-Tree",
+		"lore": "The World-Tree's leaves turned to gold the day the castle rose into the sky. Climbers leave ribbons on its roots for luck; the tree, politely, keeps them all."})
+	# Vine-covered forest temple ruins at (-150,-360).
+	var temple := Vector3(-150, 0, -360)
+	_box(self, temple + Vector3(0, 0.5, 0), Vector3(26, 1, 20), Color(0.55, 0.53, 0.5))
+	for px in [-10.0, -5.0, 0.0, 5.0, 10.0]:
+		for pz in [-8.0, 8.0]:
+			var h := randf_range(5.0, 9.0)
+			_box(self, temple + Vector3(px, h / 2.0 + 1.0, pz), Vector3(1.5, h, 1.5),
+				Color(0.62, 0.6, 0.56))
+			_box(self, temple + Vector3(px, h * 0.6, pz + 0.8), Vector3(1.2, h * 0.7, 0.25),
+				Color(0.25, 0.5, 0.28))
+			colliders.append({"pos": temple + Vector3(px, 0, pz), "radius": 1.1})
+	_box(self, temple + Vector3(0, 10.4, -8), Vector3(24, 1.2, 2.2), Color(0.6, 0.58, 0.54))
+	_box(self, temple + Vector3(0, 3.2, 0), Vector3(4.5, 3.4, 3.5), Color(0.58, 0.55, 0.5))
+	var idol := _sphere(self, temple + Vector3(0, 6.2, 0), 1.15, Color.WHITE)
+	idol.mesh.material = _emissive(Color(0.45, 0.95, 0.6), 1.5)
+	glow_mats.append(idol.mesh.material)
+	_build_plaque(temple + Vector3(7, 0, 12),
+		{"name": "Temple of the Verdant Idol",
+		"lore": "Older than Aurelion, the temple was built for a forest god whose name the vines have eaten. The idol still glows on moonless nights."})
+	# Ruined round tower at (520,120).
+	var tower_pos := Vector3(520, 0, 120)
+	var tower := MeshInstance3D.new()
+	var twm := CylinderMesh.new()
+	twm.top_radius = 6.5
+	twm.bottom_radius = 7.5
+	twm.height = 26.0
+	twm.radial_segments = 14
+	twm.material = _mat(Color(0.58, 0.55, 0.52))
+	tower.mesh = twm
+	tower.position = tower_pos + Vector3(0, 13, 0)
+	add_child(tower)
+	for i in 8:
+		var a := i * TAU / 8.0
+		if i % 3 != 0:
+			_box(self, tower_pos + Vector3(cos(a) * 6.5, 27.2, sin(a) * 6.5),
+				Vector3(2.2, 2.4, 1.2), Color(0.55, 0.52, 0.5))
+	colliders.append({"pos": tower_pos, "radius": 8.0})
+	# Floating islands + waterfalls + distant dragons (ambient sky life).
+	for spec in [[Vector3(-180, 55, -260), 16.0], [Vector3(260, 68, 180), 20.0],
+			[Vector3(-420, 60, -80), 14.0], [Vector3(80, 75, 420), 18.0]]:
+		var island := MeshInstance3D.new()
+		var im := CylinderMesh.new()
+		im.top_radius = spec[1]
+		im.bottom_radius = 2.0
+		im.height = 12.0
+		im.radial_segments = 9
+		im.material = _mat(Color(0.4, 0.34, 0.3))
+		island.mesh = im
+		island.position = spec[0]
+		add_child(island)
+		var top := MeshInstance3D.new()
+		var topm := CylinderMesh.new()
+		topm.top_radius = spec[1]
+		topm.bottom_radius = spec[1] * 0.94
+		topm.height = 1.6
+		topm.radial_segments = 9
+		topm.material = _mat(Color(0.18, 0.42, 0.2))
+		top.mesh = topm
+		top.position = spec[0] + Vector3(0, 6.4, 0)
+		add_child(top)
+		var fall := _box(self, spec[0] + Vector3(spec[1] * 0.7, -14, 0),
+			Vector3(2.6, 34, 0.5), Color.WHITE)
+		var fall_mat := StandardMaterial3D.new()
+		fall_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fall_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fall_mat.albedo_color = Color(0.55, 0.8, 1.0, 0.4)
+		fall.mesh.material = fall_mat
+	# Ruined city with giant planted swords at (620,-300).
+	var ruin := Vector3(620, 0, -300)
+	for i in 9:
+		var a := i * 2.4
+		var lp := ruin + Vector3(cos(a) * randf_range(8, 30), 0, sin(a) * randf_range(8, 30))
+		var h := randf_range(4.0, 11.0)
+		var wall := _box(self, lp + Vector3(0, h / 2.0, 0), Vector3(randf_range(4, 8), h, 1.4),
+			Color(0.6, 0.56, 0.5))
+		wall.rotation.y = a
+		colliders.append({"pos": lp, "radius": 2.4})
+	for i in 4:
+		var sp := ruin + Vector3(-14 + i * 9.0, 0, -6 + (i % 2) * 12.0)
+		var blade := _box(self, sp + Vector3(0, 5.5, 0), Vector3(0.5, 13, 1.7),
+			Color(0.68, 0.7, 0.75))
+		blade.rotation.z = randf_range(-0.14, 0.14)
+		_box(self, sp + Vector3(0, 11.6, 0), Vector3(0.7, 0.7, 4.6), Color(0.5, 0.38, 0.2))
+		_box(self, sp + Vector3(0, 13.2, 0), Vector3(0.55, 2.6, 0.55), Color(0.3, 0.2, 0.12))
+		colliders.append({"pos": sp, "radius": 1.4})
+	_build_plaque(ruin + Vector3(6, 0, 16),
+		{"name": "The Ruined City of Swords",
+		"lore": "Four giant blades stand planted where four heroes fell holding the gate. No one has dared pull them free."})
+	for i in 3:
+		var dragon := Node3D.new()
+		dragon.position = Vector3(-300 + i * 260, 85 + i * 9, -320 + i * 170)
+		add_child(dragon)
+		var body := _sphere(dragon, Vector3.ZERO, 2.2, Color(0.3, 0.32, 0.42))
+		body.scale = Vector3(0.8, 0.75, 2.6)
+		for side in [-1.0, 1.0]:
+			var wing := _box(dragon, Vector3(side * 6.5, 0.8, -0.5),
+				Vector3(11, 0.18, 3.6), Color(0.36, 0.38, 0.5))
+			wing.rotation.z = side * 0.28
+		dragons.append({"node": dragon, "phase": i * 2.1,
+			"centre": dragon.position, "radius": 190.0 + i * 45.0})
+
+
+var dragons: Array = []
+
+
+func _update_dragons(delta: float) -> void:
+	for dragon in dragons:
+		dragon.phase += delta * 0.045
+		var c: Vector3 = dragon.centre
+		dragon.node.position = Vector3(c.x + cos(dragon.phase) * dragon.radius,
+			c.y + sin(elapsed * 0.5 + dragon.phase * 3.0) * 3.0,
+			c.z + sin(dragon.phase) * dragon.radius)
+		dragon.node.rotation.y = -dragon.phase
+		dragon.node.rotation.z = sin(elapsed * 1.4 + dragon.phase * 5.0) * 0.12
+
+
+# Goblin enemies in forest clearings (small, fast, pack behaviour via AI).
+func _spawn_goblin(pos: Vector3) -> Dictionary:
+	var node := Node3D.new()
+	node.position = pos
+	add_child(node)
+	var skin := Color(0.42, 0.62, 0.3)
+	_box(node, Vector3(0, 0.72, 0), Vector3(0.62, 0.85, 0.45), Color(0.45, 0.32, 0.2))
+	_sphere(node, Vector3(0, 1.42, 0), 0.36, skin)
+	for side in [-1.0, 1.0]:
+		var ear := _box(node, Vector3(side * 0.5, 1.52, 0), Vector3(0.42, 0.12, 0.1), skin)
+		ear.rotation.z = side * 0.5
+		_sphere(node, Vector3(side * 0.14, 1.48, 0.32), 0.06, Color(0.9, 0.2, 0.15))
+		_box(node, Vector3(side * 0.45, 0.75, 0), Vector3(0.2, 0.75, 0.2), skin)
+		_box(node, Vector3(side * 0.2, 0.22, 0), Vector3(0.22, 0.45, 0.22),
+			Color(0.35, 0.25, 0.16))
+	var dagger := _box(node, Vector3(0.62, 0.62, 0.25), Vector3(0.06, 0.55, 0.12),
+		Color(0.75, 0.78, 0.82))
+	dagger.rotation.x = 1.2
+	var enemy := {"node": node, "boss": false, "wild": true, "goblin": true,
+		"anim": null, "hp": 55.0, "max_hp": 55.0, "speed": 4.4, "damage": 10.0,
+		"xp": 22, "attack_cd": 0.0, "phase": randf() * TAU, "slow_timer": 0.0,
+		"bar_frac": 1.0, "bar_ghost": 1.0, "bar_ghost_delay": 0.0, "bar_alpha": 0.0}
+	_build_enemy_bar(enemy)
+	enemy.bar_y = 2.15
+	enemies.append(enemy)
+	return enemy
 
 
 func _build_props() -> void:
@@ -416,7 +4128,7 @@ func _play_anim(anim: AnimationPlayer, anim_name: String, speed := 1.0) -> void:
 
 
 func _build_player() -> void:
-	var keep_pos := Vector3(0, 0, 16)
+	var keep_pos := Vector3(0, 0, 27)
 	var keep_rot := 0.0
 	if player:
 		keep_pos = player.position
@@ -426,9 +4138,9 @@ func _build_player() -> void:
 	player.position = keep_pos
 	player.rotation.y = keep_rot
 	add_child(player)
-	var scene: PackedScene = load(CHARACTER_PATHS[appearance.character])
+	var scene: PackedScene = load(_current_character().path)
 	player_model = scene.instantiate()
-	player_model.scale = Vector3.ONE * 1.15
+	player_model.scale = Vector3.ONE * 1.15 * _current_character().get("scale", 1.0)
 	player.add_child(player_model)
 	player_anim = _find_anim(player_model)
 	if player_anim:
@@ -440,7 +4152,12 @@ func _build_player() -> void:
 	cape_node = player_model.find_child("Knight_Cape", true, false)
 	if not cape_node:
 		cape_node = player_model.find_child("Rogue_Cape", true, false)
-	_apply_weapon_visibility()
+	if cape_node:
+		# Sit the cape behind the shoulder blades, clear of the torso.
+		cape_node.position.z -= 0.1
+		cape_node.rotation.x = 0.3
+	_apply_gear()
+	_apply_character_stats()
 
 
 func _apply_weapon_visibility() -> void:
@@ -471,19 +4188,24 @@ func _apply_weapon_visibility() -> void:
 			cape.visible = appearance.cape == 1
 
 
-func _spawn_enemy(boss: bool) -> void:
+func _spawn_enemy(boss: bool, at_pos := Vector3.INF, stat_mult := 1.0,
+		wild := false) -> Dictionary:
 	var node := Node3D.new()
-	if boss:
+	if at_pos != Vector3.INF:
+		node.position = at_pos
+	elif boss:
 		node.position = Vector3(0, 0, -60)
 	else:
 		var angle := randf() * TAU
 		var radius := randf_range(20.0, 62.0)
 		node.position = Vector3(cos(angle) * radius, 0, sin(angle) * radius - 6.0)
+		if absf(node.position.x) < 8.0:
+			node.position.x += 14.0
 	var path := "res://assets/enemies/Skeleton_Warrior.glb" if boss \
 		else "res://assets/enemies/Skeleton_Minion.glb"
 	var scene: PackedScene = load(path)
 	var model: Node3D = scene.instantiate()
-	model.scale = Vector3.ONE * (1.7 if boss else 1.1)
+	model.scale = Vector3.ONE * (1.85 if boss else 1.12)
 	node.add_child(model)
 	add_child(node)
 	var anim := _find_anim(model)
@@ -492,67 +4214,195 @@ func _spawn_enemy(boss: bool) -> void:
 			if anim.has_animation(loop_name):
 				anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 		anim.play("Idle")
-	var bar_bg := _enemy_bar_quad(node, 1.5, 0.2, Color(0.05, 0.05, 0.08, 0.85),
-		4.1 if boss else 2.75)
-	var bar_fg := _enemy_bar_quad(node, 1.42, 0.13, Color(0.4, 0.9, 0.4, 0.95),
-		4.1 if boss else 2.75)
-	bar_bg.visible = false
-	bar_fg.visible = false
-	enemies.append({
-		"node": node, "boss": boss, "anim": anim,
-		"bar_bg": bar_bg, "bar_fg": bar_fg,
-		"hp": 320.0 if boss else 42.0, "max_hp": 320.0 if boss else 42.0,
-		"speed": 2.1 if boss else randf_range(2.6, 3.6),
-		"damage": 22.0 if boss else 8.0,
-		"xp": 120 if boss else 12,
+	var hp := (340.0 if boss else 44.0) * stat_mult
+	var enemy := {
+		"node": node, "boss": boss, "anim": anim, "wild": wild,
+		"hp": hp, "max_hp": hp,
+		"speed": (2.15 if boss else randf_range(2.6, 3.6)) * (1.0 + (stat_mult - 1.0) * 0.25),
+		"damage": (23.0 if boss else 8.5) * stat_mult,
+		"xp": int((130 if boss else 13) * stat_mult),
 		"attack_cd": 0.0, "phase": randf() * TAU, "slow_timer": 0.0,
-	})
+		"bar_frac": 1.0, "bar_ghost": 1.0, "bar_ghost_delay": 0.0, "bar_alpha": 0.0,
+	}
+	_build_enemy_bar(enemy)
+	enemies.append(enemy)
+	return enemy
 
 
-func _enemy_bar_quad(parent: Node, width: float, height: float,
-		color: Color, y: float) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var quad := QuadMesh.new()
-	quad.size = Vector2(width, height)
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	mat.albedo_color = color
-	mat.no_depth_test = true
-	quad.material = mat
-	mi.mesh = quad
-	mi.position = Vector3(0, y, 0)
-	parent.add_child(mi)
-	return mi
+# Enemy nameplate bar. Root cause of the old glitch: billboard quads were
+# children of the rotating enemy, and the fill offset rotated with the enemy
+# while the quad faced the camera, so the fill slid sideways; bg/fg also
+# shared one depth with no render order, flickering. Now the bar root is a
+# scene-level node re-aimed at the camera every frame, parts are layered by
+# render_priority + z offset, and it is styled like an action-RPG bar:
+# dark frame, crimson fill draining from the right, pale damage ghost.
+func _build_enemy_bar(enemy: Dictionary) -> void:
+	var boss: bool = enemy.boss
+	var width := 2.7 if boss else 1.55
+	var root := Node3D.new()
+	root.visible = false
+	add_child(root)
+	var parts := {}
+	var layers := [
+		["frame", width + 0.1, 0.34 if boss else 0.3, Color(0.05, 0.04, 0.07, 0.92), 10, 0.0],
+		["bg", width, 0.24 if boss else 0.21, Color(0.16, 0.05, 0.06, 0.92), 11, 0.012],
+		["ghost", width - 0.06, 0.17 if boss else 0.15, Color(0.98, 0.85, 0.55, 0.95), 12, 0.024],
+		["fill", width - 0.06, 0.17 if boss else 0.15, Color(0.82, 0.16, 0.18, 0.98), 13, 0.036],
+		["shine", width - 0.06, 0.05, Color(1.0, 0.65, 0.6, 0.55), 14, 0.048],
+	]
+	for layer in layers:
+		var mi := MeshInstance3D.new()
+		var quad := QuadMesh.new()
+		quad.size = Vector2(layer[1], layer[2])
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color = layer[3]
+		mat.no_depth_test = true
+		mat.render_priority = layer[4]
+		quad.material = mat
+		mi.mesh = quad
+		mi.position = Vector3(0, 0.045 if layer[0] == "shine" else 0.0, layer[5])
+		root.add_child(mi)
+		parts[layer[0]] = mi
+	# Segment ticks over the fill.
+	for i in 3:
+		var tick := MeshInstance3D.new()
+		var tq := QuadMesh.new()
+		tq.size = Vector2(0.025, 0.19 if boss else 0.17)
+		var tm := StandardMaterial3D.new()
+		tm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		tm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		tm.albedo_color = Color(0.05, 0.04, 0.07, 0.8)
+		tm.no_depth_test = true
+		tm.render_priority = 15
+		tq.material = tm
+		tick.mesh = tq
+		tick.position = Vector3(-width / 4.0 + i * width / 4.0, 0, 0.06)
+		root.add_child(tick)
+		parts["tick%d" % i] = tick
+	enemy.bar_root = root
+	enemy.bar_parts = parts
+	enemy.bar_width = width - 0.06
+	enemy.bar_y = 4.35 if boss else 2.85
+
+
+func _update_enemy_bar(enemy: Dictionary, delta: float, dist: float) -> void:
+	var frac: float = clampf(enemy.hp / enemy.max_hp, 0.0, 1.0)
+	enemy.bar_frac = lerpf(enemy.bar_frac, frac, 1.0 - exp(-14.0 * delta))
+	if absf(enemy.bar_frac - frac) < 0.002:
+		enemy.bar_frac = frac
+	enemy.bar_ghost_delay = maxf(0.0, enemy.bar_ghost_delay - delta)
+	if enemy.bar_ghost_delay <= 0.0:
+		enemy.bar_ghost = move_toward(enemy.bar_ghost, frac, delta * 0.45)
+	var is_locked: bool = not locked_target.is_empty() and locked_target == enemy
+	var aggro := 27.0 if enemy.boss else 18.0
+	var want: bool = (enemy.hp < enemy.max_hp or dist < aggro or is_locked) and dist < 42.0
+	enemy.bar_alpha = move_toward(enemy.bar_alpha, 1.0 if want else 0.0, delta * 4.5)
+	var root: Node3D = enemy.bar_root
+	root.visible = enemy.bar_alpha > 0.02
+	if not root.visible:
+		return
+	# Screen-aligned: copy the camera basis so the bar never twists.
+	root.global_transform = Transform3D(camera.global_transform.basis,
+		enemy.node.position + Vector3(0, enemy.bar_y, 0))
+	var w: float = enemy.bar_width
+	for part_name in ["ghost", "fill", "shine"]:
+		var f: float = enemy.bar_ghost if part_name == "ghost" else enemy.bar_frac
+		var mi: MeshInstance3D = enemy.bar_parts[part_name]
+		mi.scale.x = maxf(f, 0.001)
+		mi.position.x = -(1.0 - f) * w * 0.5
+	for part_name in enemy.bar_parts:
+		var mat := (enemy.bar_parts[part_name].mesh.material as StandardMaterial3D)
+		mat.albedo_color.a = enemy.bar_alpha * (0.92 if part_name in ["frame", "bg"] else 0.98)
+	var fill_mat := (enemy.bar_parts.fill.mesh.material as StandardMaterial3D)
+	var pulse := 0.75 + sin(elapsed * 9.0) * 0.25 if frac < 0.25 else 1.0
+	fill_mat.albedo_color = Color(0.95, 0.3, 0.2).lerp(Color(0.78, 0.14, 0.17), frac)
+	fill_mat.albedo_color.a = enemy.bar_alpha * pulse
+	var frame_mat := (enemy.bar_parts.frame.mesh.material as StandardMaterial3D)
+	frame_mat.albedo_color = Color(0.85, 0.65, 0.25, enemy.bar_alpha) if is_locked \
+		else Color(0.05, 0.04, 0.07, enemy.bar_alpha * 0.92)
 
 
 func _build_creator() -> void:
 	creator_layer = CanvasLayer.new()
 	add_child(creator_layer)
-	var title := _label(creator_layer, Vector2(390, 40), 40)
+	# Dark Valkyrie-style select: roster left, live preview centre,
+	# stats + skills right, gear + CHOOSE bottom. No overlapping zones.
+	var title := _label(creator_layer, Vector2(390, 18), 42)
+	title.size = Vector2(500, 52)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.text = "BLADEBOUND"
-	var sub := _label(creator_layer, Vector2(340, 92), 21)
-	sub.text = "Floating Castle — Character Creation"
-	creator_info = _label(creator_layer, Vector2(440, 500), 20)
-	creator_info.size = Vector2(400, 110)
-	creator_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var rows := [["Character", "character"], ["Weapon", "weapon"], ["Cape", "cape"]]
+	title.add_theme_color_override("font_color", Color(1.0, 0.88, 0.55))
+	var sub := _label(creator_layer, Vector2(390, 70), 19)
+	sub.size = Vector2(500, 28)
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.text = "Floating Castle — Choose Your Climber"
+	_panel(creator_layer, Vector2(20, 108), Vector2(262, 428), Color(0.05, 0.06, 0.1, 0.88))
+	var roster_title := _label(creator_layer, Vector2(36, 118), 17)
+	roster_title.text = "◆ CLIMBERS ◆"
+	roster_title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.45))
+	for i in roster.size():
+		var rb := Button.new()
+		rb.position = Vector2(32 + (i % 2) * 122, 148 + (i / 2) * 42)
+		rb.custom_minimum_size = Vector2(116, 36)
+		rb.add_theme_font_size_override("font_size", 12)
+		rb.text = "◆ " + roster[i].name
+		rb.clip_text = true
+		var idx := i
+		rb.pressed.connect(func() -> void:
+			appearance.character = idx
+			_build_player()
+			_refresh_creator_info()
+			hud_layer.visible = false
+			_play_sfx("ui_click"))
+		creator_layer.add_child(rb)
+	_panel(creator_layer, Vector2(998, 108), Vector2(262, 428), Color(0.05, 0.06, 0.1, 0.88))
+	creator_info = _label(creator_layer, Vector2(1016, 122), 16)
+	creator_info.size = Vector2(228, 400)
+	creator_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var rows := [["Character", "character"], ["Weapon", "weapon"], ["Shield", "shield"],
+		["Helmet", "helmet"], ["Cape", "cape"], ["Pauldrons", "pauldrons"]]
 	for i in rows.size():
 		var button := Button.new()
-		button.position = Vector2(520, 560 + i * 0)  # replaced below
-		button.custom_minimum_size = Vector2(240, 44)
-		button.add_theme_font_size_override("font_size", 19)
+		button.custom_minimum_size = Vector2(192, 40)
+		button.add_theme_font_size_override("font_size", 17)
 		button.text = "Change %s" % rows[i][0]
-		button.position = Vector2(220 + i * 300, 600)
+		button.position = Vector2(300 + (i % 3) * 202, 548 + (i / 3) * 48)
 		var key: String = rows[i][1]
 		button.pressed.connect(func() -> void: _cycle_appearance(key))
 		creator_layer.add_child(button)
+		creator_buttons.append(button)
+	# MMORPG menu: name + host/join (isolated; single-player untouched).
+	var name_field := LineEdit.new()
+	name_field.position = Vector2(998, 548)
+	name_field.size = Vector2(262, 38)
+	name_field.placeholder_text = "Your name"
+	name_field.text_changed.connect(func(t: String) -> void:
+		player_name = t.strip_edges() if t.strip_edges() != "" else "Climber")
+	creator_layer.add_child(name_field)
+	var host_button := Button.new()
+	host_button.position = Vector2(998, 592)
+	host_button.custom_minimum_size = Vector2(126, 38)
+	host_button.text = "Host Game (port 7777)"
+	host_button.pressed.connect(_mp_host)
+	creator_layer.add_child(host_button)
+	var ip_field := LineEdit.new()
+	ip_field.position = Vector2(1134, 592)
+	ip_field.size = Vector2(126, 38)
+	ip_field.placeholder_text = "Host IP to join"
+	creator_layer.add_child(ip_field)
+	var join_button := Button.new()
+	join_button.position = Vector2(998, 636)
+	join_button.custom_minimum_size = Vector2(262, 38)
+	join_button.text = "Join Game"
+	join_button.pressed.connect(func() -> void: _mp_join(ip_field.text))
+	creator_layer.add_child(join_button)
 	var start := Button.new()
-	start.position = Vector2(490, 656)
-	start.custom_minimum_size = Vector2(300, 54)
-	start.add_theme_font_size_override("font_size", 24)
-	start.text = "PUT ON HEADSET — DIVE IN"
+	start.position = Vector2(448, 650)
+	start.custom_minimum_size = Vector2(384, 56)
+	start.add_theme_font_size_override("font_size", 26)
+	start.text = "◆ CHOOSE — DIVE IN ◆"
 	start.pressed.connect(_start_dive)
 	creator_layer.add_child(start)
 	dive_overlay = ColorRect.new()
@@ -572,29 +4422,34 @@ func _build_creator() -> void:
 	dive_label.size = Vector2(800, 80)
 	dive_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_refresh_creator_info()
-	hud_label.visible = false
-	boss_label.visible = false
-	_set_bars_visible(false)
+	hud_layer.visible = false
 
 
 func _cycle_appearance(key: String) -> void:
 	var count := 2
-	if key == "weapon":
-		count = WEAPON_NAMES[appearance.character].size()
+	match key:
+		"character": count = roster.size()
+		"weapon": count = WEAPON_REGISTRY.size()
+		"shield": count = SHIELD_REGISTRY.size()
+		"helmet": count = HELMET_REGISTRY.size()
 	appearance[key] = (appearance[key] + 1) % count
 	_build_player()
 	_refresh_creator_info()
-	hud_label.visible = false
-	boss_label.visible = false
-	_set_bars_visible(false)
+	hud_layer.visible = false
 	_play_sfx("ui_click")
 
 
 func _refresh_creator_info() -> void:
-	creator_info.text = "%s\nWeapon: %s · Cape: %s" % [
-		CHARACTER_NAMES[appearance.character],
-		WEAPON_NAMES[appearance.character][appearance.weapon],
-		"On" if appearance.cape == 1 else "Off"]
+	var c := _current_character()
+	var atk := int(14.0 + c.hp * 0.06 + c.speed * 8.0)
+	var def := int(c.hp * 0.11)
+	creator_info.text = "%s\n%s\nLv1 Climber\n\n◆ STATS\n❤ HP %d\n◆ MP %d\n⚔ Attack %d\n◈ Defense %d\n» Speed %d%%\n\n◆ SKILLS\n✹ Fireball (Active)\n❄ Frost Nova (Active)\n⚡ Lightning (Active)\n➤ Dash Slash (Active)\n\n⚔ %s\n◈ %s\n▲ %s\nCape %s · Pauldrons %s" % [
+		c.name, c.class, int(c.hp), int(c.mana), atk, def, int(c.speed * 100.0),
+		WEAPON_REGISTRY[appearance.weapon].name,
+		SHIELD_REGISTRY[appearance.shield].name,
+		HELMET_REGISTRY[appearance.helmet].name,
+		"On" if appearance.cape == 1 else "Off",
+		"On" if appearance.pauldrons == 1 else "Off"]
 
 
 func _start_dive() -> void:
@@ -624,47 +4479,184 @@ func _update_dive(delta: float) -> void:
 		dive_overlay.color.a = 0.0
 		dive_label.visible = false
 		creator_layer.visible = false
-		hud_label.visible = true
-		boss_label.visible = true
+		hud_layer.visible = true
 		_set_bars_visible(true)
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		cam_yaw = 0.0
 		cam_pitch = 0.32
 		player.rotation.y = PI
-		_show_message("Floor 1 — defeat monsters to gain XP, level up, then face the Floor Boss at the gate!")
+		if nameplate_label and is_instance_valid(nameplate_label):
+			nameplate_label.queue_free()
+		nameplate_label = Label3D.new()
+		nameplate_label.text = "%s\nLv%d" % [player_name, level]
+		nameplate_label.font_size = 50
+		nameplate_label.pixel_size = 0.0072
+		nameplate_label.modulate = Color(1.0, 0.95, 0.8)
+		nameplate_label.outline_size = 8
+		nameplate_label.outline_modulate = Color(0, 0, 0, 0.85)
+		nameplate_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		nameplate_label.position = Vector3(0, 2.85, 0)
+		player.add_child(nameplate_label)
+		_show_message("Floor 1 — explore, enter houses, then defeat the Floor Boss at the gate to open Floor 2!")
 		_burst(player.position + Vector3(0, 1.6, 0), Color(0.5, 0.85, 1.0))
+
+
+func _panel(parent: Node, pos: Vector2, size: Vector2,
+		bg := Color(0.06, 0.08, 0.12, 0.78)) -> Panel:
+	var panel := Panel.new()
+	panel.position = pos
+	panel.size = size
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = Color(0.85, 0.68, 0.35, 0.85)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(10)
+	panel.add_theme_stylebox_override("panel", style)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(panel)
+	return panel
+
+
+var hotbar_slots: Array = []  # {panel, cd: ColorRect, count: Label, key}
+var hud_frame: Panel
+var objective_panel: Panel
+var message_panel: Panel
+var interact_panel: Panel
 
 
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
+	hud_layer = layer
 	add_child(layer)
 	hurt_flash = ColorRect.new()
 	hurt_flash.color = Color(0.9, 0.1, 0.08, 0.0)
 	hurt_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hurt_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(hurt_flash)
-	hud_label = _label(layer, Vector2(24, 16), 26)
-	boss_label = _label(layer, Vector2(340, 16), 24)
-	boss_label.size = Vector2(600, 36)
+	# --- Top-left player frame ---
+	hud_frame = _panel(layer, Vector2(16, 14), Vector2(344, 138))
+	var portrait := _label(layer, Vector2(28, 22), 34)
+	portrait.text = "⚔"
+	portrait.add_theme_color_override("font_color", Color(1.0, 0.85, 0.45))
+	hud_label = _label(layer, Vector2(74, 20), 20)
+	hud_label.size = Vector2(276, 28)
+	var bar_x := 74.0
+	hp_fill = _make_bar(layer, Vector2(bar_x, 52), Color(0.35, 0.85, 0.4), 268.0, 17.0)
+	mana_fill = _make_bar(layer, Vector2(bar_x, 75), Color(0.3, 0.55, 1.0), 268.0, 13.0)
+	stamina_fill = _make_bar(layer, Vector2(bar_x, 94), Color(0.55, 0.9, 0.35), 268.0, 11.0)
+	xp_fill = _make_bar(layer, Vector2(28, 128), Color(0.55, 0.8, 1.0), 314.0, 8.0)
+	stamina_label = _label(layer, Vector2(28, 106), 14)
+	stamina_label.size = Vector2(314, 20)
+	stamina_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.82))
+	# --- Top-centre compass only ---
+	_panel(layer, Vector2(452, 12), Vector2(376, 32), Color(0.06, 0.08, 0.12, 0.62))
+	compass_label = _label(layer, Vector2(452, 15), 19)
+	compass_label.size = Vector2(376, 28)
+	compass_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	# --- Boss bar under compass, only in a boss fight ---
+	boss_label = _label(layer, Vector2(390, 50), 20)
+	boss_label.size = Vector2(500, 28)
 	boss_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hp_fill = _make_bar(layer, Vector2(24, 50), Color(0.35, 0.85, 0.4), 300.0, 18.0)
-	stamina_fill = _make_bar(layer, Vector2(24, 74), Color(0.55, 0.9, 0.35), 264.0, 14.0)
-	mana_fill = _make_bar(layer, Vector2(24, 94), Color(0.3, 0.55, 1.0), 264.0, 14.0)
-	xp_fill = _make_bar(layer, Vector2(24, 114), Color(0.85, 0.65, 0.95), 264.0, 10.0)
-	stamina_label = _label(layer, Vector2(24, 128), 17)
-	boss_bar_label = _label(layer, Vector2(340, 42), 22)
-	boss_bar_label.size = Vector2(600, 30)
-	boss_bar_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	boss_bar_label.text = "SKELETON WARRIOR — FLOOR BOSS"
-	boss_bar_fill = _make_bar(layer, Vector2(390, 74), Color(0.9, 0.25, 0.25), 500.0, 20.0)
+	boss_label.add_theme_color_override("font_color", Color(1.0, 0.75, 0.6))
+	boss_bar_label = boss_label
+	boss_bar_fill = _make_bar(layer, Vector2(415, 80), Color(0.85, 0.2, 0.2), 450.0, 16.0)
 	boss_bar_bg = boss_bar_fill.get_meta("bg")
-	power_label = _label(layer, Vector2(290, 676), 20)
-	power_label.size = Vector2(700, 32)
+	# --- Objective tracker panel (under minimap, top-right) ---
+	objective_panel = _panel(layer, Vector2(1008, 226), Vector2(256, 76))
+	var quest_title := _label(layer, Vector2(1022, 232), 15)
+	quest_title.text = "QUEST"
+	quest_title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.45))
+	objective_label = _label(layer, Vector2(1022, 252), 16)
+	objective_label.size = Vector2(232, 46)
+	objective_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	objective_label.add_theme_color_override("font_color", Color(1.0, 0.95, 0.85))
+	# --- Bottom-centre ability hotbar ---
+	hotbar_slots.clear()
+	var slot_specs := [["1", "✹", "fire"], ["2", "❄", "frost"], ["3", "⚡", "lightning"],
+		["F", "➤", "dash"], ["4", "✚", "hp"], ["5", "◆", "mp"]]
+	for i in slot_specs.size():
+		var sx := 448.0 + i * 66.0
+		var slot := _panel(layer, Vector2(sx, 646), Vector2(58, 58),
+			Color(0.08, 0.1, 0.16, 0.88))
+		var icon := _label(layer, Vector2(sx, 652), 26)
+		icon.size = Vector2(58, 34)
+		icon.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		icon.text = slot_specs[i][1]
+		var key_label := _label(layer, Vector2(sx + 4, 682), 14)
+		key_label.text = slot_specs[i][0]
+		key_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.55))
+		var count := _label(layer, Vector2(sx + 30, 682), 14)
+		count.size = Vector2(24, 18)
+		count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		var cd := ColorRect.new()
+		cd.position = Vector2(sx + 3, 649)
+		cd.size = Vector2(52, 0)
+		cd.color = Color(0.02, 0.02, 0.05, 0.72)
+		cd.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(cd)
+		hotbar_slots.append({"panel": slot, "icon": icon, "cd": cd,
+			"count": count, "kind": slot_specs[i][2]})
+	power_label = _label(layer, Vector2(448, 622), 15)
+	power_label.size = Vector2(384, 22)
 	power_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	message_label = _label(layer, Vector2(140, 640), 23)
-	message_label.size = Vector2(1000, 40)
+	power_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
+	power_label.text = "Hold RMB aim · Ctrl block · Shift sprint · M map"
+	# --- Message + interact pills (own zones, never over chat/hotbar) ---
+	message_panel = _panel(layer, Vector2(365, 584), Vector2(550, 36),
+		Color(0.06, 0.08, 0.12, 0.72))
+	message_label = _label(layer, Vector2(375, 590), 18)
+	message_label.size = Vector2(530, 28)
 	message_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	interact_panel = _panel(layer, Vector2(490, 538), Vector2(300, 36),
+		Color(0.1, 0.09, 0.05, 0.8))
+	interact_label = _label(layer, Vector2(495, 544), 18)
+	interact_label.size = Vector2(290, 28)
+	interact_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	interact_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.7))
+	# Centre crosshair: dot + 4 ticks, gold when soft-locked.
+	var centre := Vector2(640, 360)
+	for spec in [[Vector2(-2, -2), Vector2(4, 4)], [Vector2(-16, -1.5), Vector2(10, 3)],
+			[Vector2(6, -1.5), Vector2(10, 3)], [Vector2(-1.5, -16), Vector2(3, 10)],
+			[Vector2(-1.5, 6), Vector2(3, 10)]]:
+		var part := ColorRect.new()
+		part.position = centre + spec[0]
+		part.size = spec[1]
+		part.color = Color(1, 1, 1, 0.85)
+		part.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(part)
+		crosshair_parts.append(part)
+	level_banner = _label(layer, Vector2(340, 196), 46)
+	level_banner.size = Vector2(600, 120)
+	level_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	level_banner.add_theme_color_override("font_color", Color(1.0, 0.88, 0.45))
+	level_banner.visible = false
+	lock_marker = MeshInstance3D.new()
+	var marker_mesh := SphereMesh.new()
+	marker_mesh.radius = 0.22
+	marker_mesh.height = 0.44
+	marker_mesh.radial_segments = 4
+	marker_mesh.rings = 2
+	marker_mesh.material = _emissive(Color(1.0, 0.82, 0.3), 2.0)
+	lock_marker.mesh = marker_mesh
+	lock_marker.scale = Vector3(1.0, 1.6, 1.0)
+	lock_marker.visible = false
+	add_child(lock_marker)
 	_update_hud()
+
+
+func _update_hotbar() -> void:
+	var max_cd := {"fire": 2.2, "frost": 6.0, "lightning": 5.0, "dash": 4.0}
+	for slot in hotbar_slots:
+		if slot.kind in ["hp", "mp"]:
+			slot.count.text = "x%d" % (hp_potions if slot.kind == "hp" else mp_potions)
+			slot.cd.size.y = 0.0
+		else:
+			var remaining: float = cooldowns.get(slot.kind, 0.0)
+			var frac := clampf(remaining / max_cd[slot.kind], 0.0, 1.0)
+			slot.cd.size.y = 52.0 * frac
+			slot.count.text = "" if remaining <= 0.0 else "%.0f" % ceilf(remaining)
+			slot.icon.modulate = Color(1, 1, 1) if remaining <= 0.0 \
+				else Color(0.55, 0.55, 0.6)
 
 
 func _make_bar(layer: CanvasLayer, pos: Vector2, color: Color,
@@ -672,13 +4664,18 @@ func _make_bar(layer: CanvasLayer, pos: Vector2, color: Color,
 	var border := ColorRect.new()
 	border.position = pos - Vector2(2, 2)
 	border.size = Vector2(width + 4, height + 4)
-	border.color = Color(0.08, 0.08, 0.12, 0.9)
+	border.color = Color(0.05, 0.05, 0.08, 0.92)
 	layer.add_child(border)
 	var bg := ColorRect.new()
 	bg.position = pos
 	bg.size = Vector2(width, height)
-	bg.color = Color(0.16, 0.16, 0.2, 0.85)
+	bg.color = Color(0.13, 0.12, 0.16, 0.88)
 	layer.add_child(bg)
+	var ghost := ColorRect.new()
+	ghost.position = pos + Vector2(2, 2)
+	ghost.size = Vector2(width - 4, height - 4)
+	ghost.color = Color(0.98, 0.88, 0.6, 0.9)
+	layer.add_child(ghost)
 	var fill := ColorRect.new()
 	fill.position = pos + Vector2(2, 2)
 	fill.size = Vector2(width - 4, height - 4)
@@ -686,7 +4683,17 @@ func _make_bar(layer: CanvasLayer, pos: Vector2, color: Color,
 	fill.set_meta("full_width", width - 4)
 	fill.set_meta("bg", bg)
 	fill.set_meta("border", border)
+	fill.set_meta("ghost", ghost)
+	fill.set_meta("ghost_frac", 1.0)
 	layer.add_child(fill)
+	# Segment ticks.
+	for i in range(1, 5):
+		var tick := ColorRect.new()
+		tick.position = pos + Vector2(width * i / 5.0, 1)
+		tick.size = Vector2(2, height - 2)
+		tick.color = Color(0.05, 0.05, 0.08, 0.55)
+		layer.add_child(tick)
+		fill.set_meta("tick%d" % i, tick)
 	return fill
 
 
@@ -695,47 +4702,125 @@ func _set_bar(fill: ColorRect, frac: float) -> void:
 		fill.size.x = fill.get_meta("full_width") * clampf(frac, 0.0, 1.0)
 
 
+func _update_bar_ghost(fill: ColorRect, frac: float, delta: float) -> void:
+	if not fill or not fill.has_meta("ghost"):
+		return
+	var ghost_frac: float = fill.get_meta("ghost_frac")
+	ghost_frac = move_toward(ghost_frac, clampf(frac, 0.0, 1.0), delta * 0.35)
+	fill.set_meta("ghost_frac", ghost_frac)
+	(fill.get_meta("ghost") as ColorRect).size.x = \
+		fill.get_meta("full_width") * ghost_frac
+
+
 func _set_bars_visible(v: bool) -> void:
 	for node in [hp_fill, stamina_fill, mana_fill, xp_fill, stamina_label, power_label,
-			boss_bar_fill, boss_bar_bg, boss_bar_label]:
+			objective_label, compass_label, interact_label, hud_frame, hud_label,
+			objective_panel, message_panel, message_label, interact_panel]:
 		if node:
 			node.visible = v
+	for part in crosshair_parts:
+		part.visible = v
+	for slot in hotbar_slots:
+		slot.panel.visible = v
+		slot.icon.visible = v
+		slot.cd.visible = v
+		slot.count.visible = v
+	if minimap_frame:
+		minimap_frame.visible = v
+	for dot in minimap_markers:
+		dot.visible = v and dot.visible
+	if chat_label:
+		chat_label.visible = v
+	if party_label:
+		party_label.visible = v
 	for fill in [hp_fill, stamina_fill, mana_fill, xp_fill, boss_bar_fill]:
 		if fill and fill.has_meta("bg"):
 			fill.get_meta("bg").visible = v
 			fill.get_meta("border").visible = v
+			fill.get_meta("ghost").visible = v
+			for i in range(1, 5):
+				fill.get_meta("tick%d" % i).visible = v
 
 
-func _update_bars() -> void:
+func _update_bars(delta := 0.016) -> void:
 	if not stamina_fill:
 		return
-	_set_bar(hp_fill, player_hp / player_max_hp)
-	if hp_fill:
-		var hp_frac := clampf(player_hp / player_max_hp, 0.0, 1.0)
-		hp_fill.color = Color(0.9, 0.25, 0.2).lerp(Color(0.35, 0.85, 0.4), hp_frac)
-	_set_bar(xp_fill, float(xp) / float(maxi(1, xp_next)))
+	var hp_frac := clampf(player_hp / player_max_hp, 0.0, 1.0)
+	_set_bar(hp_fill, hp_frac)
+	_update_bar_ghost(hp_fill, hp_frac, delta)
+	hp_fill.color = Color(0.9, 0.25, 0.2).lerp(Color(0.35, 0.85, 0.4), hp_frac)
+	# Animated XP fill: display value chases real XP with a glow pulse.
+	var xp_target := float(xp) / float(maxi(1, xp_next))
+	var xp_before := xp_display
+	xp_display = move_toward(xp_display, xp_target, delta * 0.55)
+	if xp_display > xp_before:
+		xp_fill.color = Color(0.75, 0.95, 1.0)
+	else:
+		xp_fill.color = Color(0.55, 0.8, 1.0)
+	_set_bar(xp_fill, xp_display)
+	_update_bar_ghost(xp_fill, xp_display, delta)
 	_set_bar(stamina_fill, stamina / stamina_max)
+	_update_bar_ghost(stamina_fill, stamina / stamina_max, delta)
 	stamina_fill.color = Color(0.95, 0.25, 0.2) if exhausted else Color(0.35, 0.85, 0.4)
 	if exhausted and int(elapsed * 6.0) % 2 == 0:
 		stamina_fill.color = Color(1.0, 0.6, 0.3)
 	_set_bar(mana_fill, mana / mana_max)
-	stamina_label.text = "HP %d/%d  Stamina %d%s  Mana %d  XP %d/%d" % [int(player_hp), int(player_max_hp), int(stamina),
-		" EXHAUSTED" if exhausted else "", int(mana), xp, xp_next]
+	_update_bar_ghost(mana_fill, mana / mana_max, delta)
+	stamina_label.text = "HP %d/%d    MP %d/%d    XP %d/%d%s" % [
+		int(player_hp), int(player_max_hp), int(mana), int(mana_max), xp, xp_next,
+		"    EXHAUSTED" if exhausted else ""]
 	var boss: Dictionary = {}
+	var boss_dist := 1e9
 	for enemy in enemies:
 		if enemy.boss:
-			boss = enemy
-	var show_boss: bool = not boss.is_empty() and (boss.hp < boss.max_hp or
-		boss.node.position.distance_to(player.position) < 26.0)
+			var d: float = enemy.node.position.distance_to(player.position)
+			if d < boss_dist:
+				boss_dist = d
+				boss = enemy
+	var show_boss: bool = not boss.is_empty() and boss_dist < 42.0 and \
+		(boss.hp < boss.max_hp or boss_dist < 30.0)
 	for node in [boss_bar_fill, boss_bar_bg, boss_bar_label]:
 		if node:
 			node.visible = show_boss
 	if boss_bar_fill and boss_bar_fill.has_meta("border"):
 		boss_bar_fill.get_meta("border").visible = show_boss
+		boss_bar_fill.get_meta("ghost").visible = show_boss
+		for i in range(1, 5):
+			boss_bar_fill.get_meta("tick%d" % i).visible = show_boss
 	if show_boss:
-		_set_bar(boss_bar_fill, boss.hp / boss.max_hp)
-	power_label.text = "[1] Fireball %s   [2] Frost Nova %s   [3] Lightning %s   [F] Dash Slash %s" % [
-		_cd_text("fire"), _cd_text("frost"), _cd_text("lightning"), _cd_text("dash")]
+		var boss_frac: float = clampf(boss.hp / boss.max_hp, 0.0, 1.0)
+		_set_bar(boss_bar_fill, boss_frac)
+		_update_bar_ghost(boss_bar_fill, boss_frac, delta)
+		boss_bar_label.text = ("%s — %s" % [boss.villain.name, boss.villain.title]) \
+			if boss.has("villain") else "SKELETON WARRIOR — FLOOR %d BOSS" % floor_num
+	_update_hotbar()
+	_update_compass()
+
+
+func _update_compass() -> void:
+	if not compass_label or not player:
+		return
+	var forward := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
+	var heading := rad_to_deg(atan2(forward.x, -forward.z))
+	if heading < 0.0:
+		heading += 360.0
+	var dirs := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+	var strip := ""
+	for offset in [-45, -30, -15, 0, 15, 30, 45]:
+		var bearing := fmod(heading + offset + 360.0, 360.0)
+		if int(round(bearing)) % 45 == 0:
+			strip += " [%s] " % dirs[int(round(bearing / 45.0)) % 8]
+		else:
+			strip += " · "
+	compass_label.text = strip
+	var to_obj := _objective_pos - player.position
+	to_obj.y = 0
+	var obj_bearing := rad_to_deg(atan2(to_obj.x, -to_obj.z))
+	var rel := fmod(obj_bearing - heading + 540.0, 360.0) - 180.0
+	var arrows := ["↑", "↗", "→", "↘", "↓", "↙", "←", "↖"]
+	var arrow: String = arrows[wrapi(int(round(rel / 45.0)), 0, 8)]
+	objective_label.text = "Floor %d · %s  %s %dm" % [floor_num, _objective_text,
+		arrow, int(to_obj.length())]
 
 
 func _cd_text(key: String) -> String:
@@ -743,6 +4828,7 @@ func _cd_text(key: String) -> String:
 
 
 func _label(parent: Node, pos: Vector2, size: int) -> Label:
+	# (shadow/outline applied below after creation)
 	var label := Label.new()
 	label.position = pos
 	label.add_theme_font_size_override("font_size", size)
@@ -754,18 +4840,19 @@ func _label(parent: Node, pos: Vector2, size: int) -> Label:
 
 
 func _update_hud() -> void:
-	hud_label.text = "Lv %d    HP %d/%d    XP %d/%d" % [
-		level, int(player_hp), int(player_max_hp), xp, xp_next]
-	var boss_text := ""
-	for enemy in enemies:
-		if enemy.boss:
-			boss_text = "FLOOR BOSS  HP %d/%d" % [maxi(0, int(enemy.hp)), int(enemy.max_hp)]
-	boss_label.text = boss_text
+	if hud_label:
+		hud_label.text = "%s  Lv%d · Floor %d · ◉ %d" % [
+			player_name, level, floor_num, gold]
 
 
 func _show_message(text: String) -> void:
+	if not message_label:
+		return
 	message_label.text = text
+	_message_timer = 4.5
 	message_label.visible = game_state == "playing"
+	if message_panel:
+		message_panel.visible = game_state == "playing"
 
 
 func _process(delta: float) -> void:
@@ -789,8 +4876,14 @@ func _process(delta: float) -> void:
 		if entry.ttl <= 0.0:
 			damage_numbers.erase(entry)
 			entry.node.queue_free()
+	if _banner_timer > 0.0:
+		_banner_timer -= delta
+		if level_banner:
+			level_banner.modulate.a = clampf(_banner_timer / 0.8, 0.0, 1.0)
+			if _banner_timer <= 0.0:
+				level_banner.visible = false
 	_update_day_night(delta)
-	if Input.is_key_pressed(KEY_R) and (dead or won):
+	if Input.is_key_pressed(KEY_R) and dead:
 		get_tree().reload_current_scene()
 		return
 	if game_state == "creator":
@@ -799,30 +4892,88 @@ func _process(delta: float) -> void:
 		cam_pitch = 0.18
 	elif game_state == "dive":
 		_update_dive(delta)
-	elif not dead and not won:
+	elif not dead and not map_open and not lore_open \
+			and not (chat_input and chat_input.visible):
 		_update_player(delta)
 		_update_enemies(delta)
+		_update_villages(delta)
+		_update_animals(delta)
+		_update_adventurers(delta)
+		_update_minimap()
+		_update_gates(delta)
+		_update_enemy_projectiles(delta)
+		_update_player_projectiles(delta)
+		_update_horse(delta)
+		_update_aim()
+		_update_houses(delta)
+		_update_chunks(delta)
+		_update_loot(delta)
+		_update_xp_orbs(delta)
+		var interact := _nearest_interact()
+		if interact_label:
+			interact_label.text = interact.get("prompt", "")
 	_update_projectiles(delta)
 	_update_effects(delta)
-	_update_gems(delta)
+	_update_mp(delta)
+	_update_dragons(delta)
+	if map_open:
+		_update_full_map()
+	if waypoint_marker:
+		waypoint_marker.rotation.y += delta * 1.6
+		waypoint_marker.position.y = 2.2 + sin(elapsed * 2.4) * 0.35
+	snare_timer = maxf(0.0, snare_timer - delta)
+	if _message_timer > 0.0:
+		_message_timer -= delta
+		var a := clampf(_message_timer / 0.8, 0.0, 1.0)
+		if message_label:
+			message_label.modulate.a = a
+		if message_panel:
+			message_panel.modulate.a = a
+			if _message_timer <= 0.0:
+				message_panel.visible = false
+				message_label.visible = false
+	if interact_panel and interact_label:
+		interact_panel.visible = interact_label.text != "" and game_state == "playing"
 	for cloud in clouds:
 		cloud.position.x += delta * 0.7
-		if cloud.position.x > 140.0:
-			cloud.position.x = -140.0
+		if cloud.position.x > player.position.x + 150.0:
+			cloud.position.x = player.position.x - 150.0
+			cloud.position.z = player.position.z + randf_range(-130, 130)
 	_update_camera(delta)
 
 
+func _nearby_colliders(pos: Vector3) -> Array:
+	var result: Array = []
+	for collider in colliders:
+		if collider.pos.distance_squared_to(pos) < 1600.0:
+			result.append(collider)
+	var centre := _chunk_of(pos)
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var coord := centre + Vector2i(dx, dz)
+			if chunks.has(coord):
+				for collider in chunks[coord].colliders:
+					if collider.pos.distance_squared_to(pos) < 1600.0:
+						result.append(collider)
+	return result
+
+
 func _resolve_collisions(node: Node3D, body_radius: float) -> void:
-	for pass_index in 6:
-		_resolve_collisions_once(node, body_radius)
+	var nearby := _nearby_colliders(node.position)
+	for pass_index in 4:
+		if not _resolve_collisions_once(node, body_radius, nearby):
+			break
 
 
-func _resolve_collisions_once(node: Node3D, body_radius: float) -> void:
+func _resolve_collisions_once(node: Node3D, body_radius: float,
+		nearby: Array) -> bool:
 	# Push out of the deepest-penetrating collider only (avoids oscillation
-	# between overlapping segment colliders like fences/walls).
+	# between overlapping segment colliders like fences/walls/house walls).
 	var worst: Dictionary = {}
 	var worst_pen := 0.0
-	for collider in colliders:
+	for collider in nearby:
+		if collider.has("door_house") and collider.door_house.door_open > 0.55:
+			continue
 		var offset: Vector3 = node.position - collider.pos
 		offset.y = 0
 		var min_dist: float = collider.radius + body_radius
@@ -830,14 +4981,20 @@ func _resolve_collisions_once(node: Node3D, body_radius: float) -> void:
 		if pen > worst_pen:
 			worst_pen = pen
 			worst = collider
-	if not worst.is_empty():
-		var offset: Vector3 = node.position - worst.pos
-		offset.y = 0
-		var min_dist: float = worst.radius + body_radius
-		var dir := offset.normalized() if offset.length() > 0.001 else Vector3.RIGHT
-		var pushed: Vector3 = worst.pos + dir * min_dist
-		node.position.x = pushed.x
-		node.position.z = pushed.z
+	if worst.is_empty():
+		return false
+	var offset: Vector3 = node.position - worst.pos
+	offset.y = 0
+	var min_dist: float = worst.radius + body_radius
+	var dir := offset.normalized() if offset.length() > 0.001 else Vector3.RIGHT
+	var pushed: Vector3 = worst.pos + dir * min_dist
+	node.position.x = pushed.x
+	node.position.z = pushed.z
+	# Slide: cancel velocity into the collider so sprinting along a wall
+	# glides instead of jittering/sticking.
+	if node == player and move_velocity.dot(dir) < 0.0:
+		move_velocity -= dir * move_velocity.dot(dir)
+	return true
 
 
 func _update_player(delta: float) -> void:
@@ -846,18 +5003,32 @@ func _update_player(delta: float) -> void:
 	if Input.is_key_pressed(KEY_S): input_dir.y += 1
 	if Input.is_key_pressed(KEY_A): input_dir.x -= 1
 	if Input.is_key_pressed(KEY_D): input_dir.x += 1
-	# Sprint: tap Shift to toggle (no holding), or hold Shift.
+	blocking = (Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_C)) \
+		and grounded and attack_timer <= 0.0 and stamina > 1.0
+	if blocking and input_dir.length() < 0.1:
+		_play_anim(player_anim, "Blocking", 1.0)
+	# Sprint state machine: HOLD Shift to sprint; TAP Shift (<0.25 s) toggles
+	# sprint on/off. (Old code toggled on press AND sprinted while held, so
+	# the second press kept sprinting until release — the reported glitch.)
 	var shift_down := Input.is_key_pressed(KEY_SHIFT)
 	if shift_down and not _shift_was_down:
-		sprint_toggled = not sprint_toggled
+		_shift_press_time = elapsed
+	elif not shift_down and _shift_was_down:
+		if elapsed - _shift_press_time < 0.25:
+			sprint_toggled = not sprint_toggled
 	_shift_was_down = shift_down
+	# Arrow keys also steer the camera (discoverable sky-look alternative).
+	if Input.is_key_pressed(KEY_LEFT): cam_yaw += 1.7 * delta
+	if Input.is_key_pressed(KEY_RIGHT): cam_yaw -= 1.7 * delta
+	if Input.is_key_pressed(KEY_UP): cam_pitch = clampf(cam_pitch - 1.4 * delta, -1.05, 1.2)
+	if Input.is_key_pressed(KEY_DOWN): cam_pitch = clampf(cam_pitch + 1.4 * delta, -1.05, 1.2)
 	if Input.is_key_pressed(KEY_Q): cam_yaw += 1.6 * delta
-	if Input.is_key_pressed(KEY_E): cam_yaw -= 1.6 * delta
+	aiming = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	var forward := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
 	var right := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
 	var move := (right * input_dir.x - forward * input_dir.y)
 	var target_velocity := Vector3.ZERO
-	var wants_sprint := sprint_toggled or Input.is_key_pressed(KEY_SHIFT)
+	var wants_sprint := (sprint_toggled or shift_down) and not aiming
 	var sprinting := wants_sprint and not exhausted and stamina > 0.0 and move.length() > 0.01
 	if sprinting:
 		stamina = maxf(0.0, stamina - 22.0 * delta)
@@ -876,19 +5047,37 @@ func _update_player(delta: float) -> void:
 	for key in cooldowns:
 		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
 	cast_timer = maxf(0.0, cast_timer - delta)
+	# Attacking/casting/aiming slows movement smoothly instead of full-speed
+	# sliding with an attack animation on top.
+	var action_slow := 1.0
+	if attack_timer > 0.05 or cast_timer > 0.05:
+		action_slow = 0.42
+	if aiming:
+		action_slow = minf(action_slow, 0.55)
 	if move.length() > 0.01:
 		move = move.normalized()
-		var speed := 12.5 if sprinting else 6.8
+		var speed := (12.5 if sprinting else 6.8) * action_slow * speed_mult \
+			* (0.3 if snare_timer > 0.0 else 1.0) * (0.45 if blocking else 1.0) \
+			* (1.85 if mounted else 1.0)
 		target_velocity = move * speed
-		player.rotation.y = lerp_angle(player.rotation.y, atan2(move.x, move.z), 1.0 - exp(-9.0 * delta))
-	# Acceleration / deceleration instead of instant start-stop.
-	var accel := 7.0 if target_velocity.length() > 0.01 else 9.0
+		var turn_rate := 11.0 if sprinting else 9.0
+		player.rotation.y = lerp_angle(player.rotation.y, atan2(move.x, move.z),
+			1.0 - exp(-turn_rate * delta))
+	elif aiming:
+		# Face the crosshair direction while aiming, even standing still.
+		player.rotation.y = lerp_angle(player.rotation.y,
+			atan2(forward.x, forward.z), 1.0 - exp(-12.0 * delta))
+	# Acceleration: fast response, gentler stop, no rubber-banding. Air
+	# control is reduced so sprint-jumps keep their momentum.
+	var accel := 8.5 if target_velocity.length() > 0.01 else 10.0
+	if not grounded:
+		accel = 2.2
 	move_velocity = move_velocity.lerp(target_velocity, 1.0 - exp(-accel * delta))
 	if dash_timer > 0.0:
 		dash_timer -= delta
 		move_velocity = dash_dir * 27.0
 		_vfx_particles(player.position + Vector3(0, 1.0, 0), Color(0.55, 0.85, 1.0),
-			"res://assets/vfx/trace_05.png" if false else "res://assets/vfx/light_01.png",
+			"res://assets/vfx/light_01.png",
 			6, 1.2, 0.35, 60.0, -dash_dir, Vector3.ZERO, 0.5)
 		for enemy in enemies.duplicate():
 			if enemy in dash_hit:
@@ -901,6 +5090,7 @@ func _update_player(delta: float) -> void:
 					Color(0.6, 0.9, 1.0))
 	player.position += move_velocity * delta
 	var speed_now := move_velocity.length()
+	_smoothed_speed = lerpf(_smoothed_speed, speed_now, 1.0 - exp(-7.0 * delta))
 	# Jump (Space) with gravity.
 	if grounded and Input.is_key_pressed(KEY_SPACE):
 		grounded = false
@@ -922,38 +5112,39 @@ func _update_player(delta: float) -> void:
 	elif player.position.y != 0.0:
 		player.position.y = 0.0
 	player.rotation.z = 0.0
-	# Animation state (attack/hit animations take priority while playing).
+	# Ninja-run hysteresis so the animation never pops at the threshold.
+	if _ninja and _smoothed_speed < 8.4:
+		_ninja = false
+	elif not _ninja and _smoothed_speed > 9.6:
+		_ninja = true
+	# Lean + FOV every frame from smoothed speed (no branch freezing).
+	if player_model:
+		var lean_target := 0.4 if (_ninja and grounded) else 0.0
+		player_model.rotation.x = lerpf(player_model.rotation.x, lean_target,
+			1.0 - exp(-6.0 * delta))
+	var fov_target := 47.0 if aiming else (65.0 if _ninja else 55.0)
+	camera.fov = lerpf(camera.fov, fov_target, 1.0 - exp(-5.0 * delta))
+	# Animation state (attack/hit/cast animations take priority while playing).
 	if attack_timer > 0.05 or hurt_cooldown > 0.32 or cast_timer > 0.05:
 		pass
 	elif not grounded:
 		_play_anim(player_anim, "Jump_Idle")
-	elif speed_now > 0.4:
-		# Ninja sprint: faster cycle + forward lean + FOV kick.
-		var ninja := speed_now > 9.0
-		_play_anim(player_anim, "Running_B" if ninja else "Running_A", clampf(speed_now / 6.8, 0.6, 1.9))
-		if player_model:
-			player_model.rotation.x = lerpf(player_model.rotation.x, 0.42 if ninja else 0.0, 1.0 - exp(-8.0 * delta))
-		camera.fov = lerpf(camera.fov, 66.0 if ninja else 55.0, 1.0 - exp(-5.0 * delta))
+	elif _smoothed_speed > 0.4:
+		_play_anim(player_anim, "Running_B" if _ninja else "Running_A",
+			clampf(_smoothed_speed / 6.8, 0.55, 1.85))
 		_step_timer -= delta
 		if _step_timer <= 0.0:
-			_step_timer = 2.9 / speed_now
+			_step_timer = 2.9 / maxf(_smoothed_speed, 1.0)
 			_play_sfx("footstep")
 	else:
 		_play_anim(player_anim, "Idle")
-		if player_model:
-			player_model.rotation.x = lerpf(player_model.rotation.x, 0.0, 1.0 - exp(-8.0 * delta))
-		camera.fov = lerpf(camera.fov, 55.0, 1.0 - exp(-5.0 * delta))
-	var flat := Vector2(player.position.x, player.position.z)
-	if flat.length() > WORLD_RADIUS - 2.0:
-		flat = flat.normalized() * (WORLD_RADIUS - 2.0)
-		player.position.x = flat.x
-		player.position.z = flat.y
+	# Open world: no island-edge clamp. Collision vs houses/props/trees.
 	_resolve_collisions(player, 0.55)
 	# Body collision: cannot walk through skeletons / boss.
 	for enemy in enemies:
 		var offset: Vector3 = player.position - enemy.node.position
 		offset.y = 0
-		var min_dist := 1.85 if enemy.boss else 1.25
+		var min_dist := 1.95 if enemy.boss else 1.25
 		if offset.length() < min_dist:
 			var dir := offset.normalized() if offset.length() > 0.001 else Vector3.RIGHT
 			player.position.x = enemy.node.position.x + dir.x * min_dist
@@ -965,16 +5156,20 @@ func _update_player(delta: float) -> void:
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
 	if player_hp < player_max_hp:
 		player_hp = minf(player_max_hp, player_hp + delta * 1.2)
-		_update_hud()
-	_update_bars()
-	# Cape cloth sway: wind + speed flare (stronger sprinting / airborne).
+	_update_bars(delta)
+	# Cape: flare BACKWARD (positive rotation.x swings the hem behind the
+	# body; the old negative sign rotated it forward through the torso).
+	# Angle is smoothed and clamped so it can never intersect the body.
 	if cape_node and cape_node.visible:
-		var flare := clampf(speed_now / 12.5, 0.0, 1.0) * 0.85
+		var flare := clampf(_smoothed_speed / 12.5, 0.0, 1.0) * 0.8
 		if not grounded:
-			flare += 0.45
-		cape_node.rotation.x = -0.12 - flare + sin(elapsed * 3.2) * 0.09 \
-			+ sin(elapsed * 7.1) * 0.04 * (0.4 + flare)
-		cape_node.rotation.z = sin(elapsed * 2.3) * 0.08
+			flare += 0.4
+		var target_angle := clampf(0.3 + flare
+			+ sin(elapsed * 3.2) * 0.05
+			+ sin(elapsed * 7.1) * 0.025 * (0.4 + flare), 0.24, 1.25)
+		_cape_angle = lerpf(_cape_angle, target_angle, 1.0 - exp(-8.0 * delta))
+		cape_node.rotation.x = _cape_angle
+		cape_node.rotation.z = clampf(sin(elapsed * 2.3) * 0.05, -0.06, 0.06)
 
 
 func _damage_number(pos: Vector3, amount: float, color: Color) -> void:
@@ -1000,6 +5195,7 @@ func _hitstop(duration: float) -> void:
 func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 		burst_color: Color) -> void:
 	enemy.hp -= damage
+	enemy.bar_ghost_delay = 0.45
 	_damage_number(enemy.node.position + Vector3(0, 2.6, 0), damage,
 		Color(1.0, 0.9, 0.45))
 	if damage >= 40.0:
@@ -1021,16 +5217,34 @@ func _attack() -> void:
 		return
 	stamina -= 8.0
 	stamina_regen_delay = 0.8
-	attack_timer = 0.38
+	var weapon: Dictionary = WEAPON_REGISTRY[clampi(appearance.weapon, 0, WEAPON_REGISTRY.size() - 1)]
+	attack_timer = float({"dagger": 0.24, "katana": 0.3, "axe": 0.52,
+		"greatsword": 0.5, "spear": 0.42}.get(weapon.kind, 0.38))
+	_face_aim()
 	var swing := combo
 	combo = (combo + 1) % 3
-	_play_anim(player_anim, ATTACK_ANIMS[swing], 1.35)
+	var anim_speed: float = {"dagger": 1.9, "katana": 1.65, "axe": 1.0,
+		"greatsword": 1.05, "spear": 1.25}.get(weapon.kind, 1.35)
+	_play_anim(player_anim, ATTACK_ANIMS[swing], anim_speed)
 	var swing_facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	_vfx_particles(player.position + Vector3(0, 1.4, 0) + swing_facing * 1.2,
 		Color(0.75, 0.9, 1.0, 0.85), "res://assets/vfx/circle_05.png",
 		14, 3.0, 0.32, 55.0, swing_facing, Vector3.ZERO, 0.75)
 	_play_sfx("sword_swing" if swing < 2 else "melee_swing")
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	if weapon.kind == "bow":
+		var arrow := Node3D.new()
+		arrow.position = player.position + Vector3(0, 1.55, 0)
+		add_child(arrow)
+		_box(arrow, Vector3.ZERO, Vector3(0.06, 0.06, 1.15), Color(0.55, 0.4, 0.24))
+		var target_point: Vector3 = aim_point + Vector3(0, 1.2, 0)
+		arrow.look_at(target_point)
+		player_projectiles.append({"node": arrow,
+			"vel": (target_point - arrow.position).normalized() * 34.0,
+			"damage": 20.0 + level * 4.0, "ttl": 1.6})
+		_play_sfx("dash_slash", 1.6)
+		_update_hud()
+		return
 	var hit_any := false
 	for enemy in enemies.duplicate():
 		var to_enemy: Vector3 = enemy.node.position - player.position
@@ -1041,70 +5255,56 @@ func _attack() -> void:
 			var damage := 16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)
 			_damage_enemy(enemy, damage, to_enemy.normalized() * 0.8,
 				Color(0.95, 0.8, 0.35))
+	for animal in animals.duplicate():
+		var to_animal: Vector3 = animal.node.position - player.position
+		to_animal.y = 0
+		if to_animal.length() < 3.0 and facing.dot(to_animal.normalized()) > 0.2:
+			hit_any = true
+			_damage_animal(animal, 16.0 + level * 4.0)
 	if hit_any:
 		_play_sfx("hit_metal")
 	_update_hud()
 
 
 func _kill_enemy(enemy: Dictionary) -> void:
-	_burst(enemy.node.position + Vector3(0, 1.2, 0), Color(0.6, 0.9, 1.0))
-	_gain_xp(enemy.xp)
+	var death_pos: Vector3 = enemy.node.position
+	_burst(death_pos + Vector3(0, 1.2, 0), Color(0.6, 0.9, 1.0))
 	enemies.erase(enemy)
-	if enemy.has("bar_bg"):
-		enemy.bar_bg.visible = false
-		enemy.bar_fg.visible = false
+	if locked_target == enemy:
+		locked_target = {}
+	if enemy.has("bar_root") and is_instance_valid(enemy.bar_root):
+		enemy.bar_root.queue_free()
 	_play_anim(enemy.anim, "Death_C_Skeletons")
 	var corpse: Node3D = enemy.node
 	get_tree().create_timer(1.2).timeout.connect(
 		func() -> void: if is_instance_valid(corpse): corpse.queue_free())
-	if enemy.boss:
-		won = true
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		creator_layer.visible = true
-		dive_label.visible = false
-		respawn_button.text = "PLAY AGAIN"
-		respawn_button.visible = true
-		_show_message("FLOOR 1 CLEARED! The gate to Floor 2 is open. Press R to play again.")
+	# Loot drops + XP orbs stream to the player (XP lands on orb arrival).
+	_drop_loot(death_pos, enemy)
+	_spawn_xp_orbs(death_pos, enemy.xp)
+	if enemy.has("villain"):
 		_play_sfx("victory")
-	else:
-		_drop_gem(enemy.node.position)
-		get_tree().create_timer(4.0).timeout.connect(
-			func() -> void: if not won: _spawn_enemy(false))
-
-
-func _gain_xp(amount: int) -> void:
-	xp += amount
-	while xp >= xp_next:
-		xp -= xp_next
-		level += 1
-		xp_next = int(xp_next * 1.45)
-		player_max_hp += 18.0
-		player_hp = player_max_hp
-		_show_message("LEVEL UP! You are now level %d. Sword damage increased." % level)
-		_burst(player.position + Vector3(0, 1.6, 0), Color(1.0, 0.9, 0.4))
-		_play_sfx("levelup")
+		_show_message("%s defeated! +%d XP — the villages will sing of this." % [
+			enemy.villain.name, enemy.xp])
+		_chat_system("%s has fallen to %s!" % [enemy.villain.name, player_name])
+	elif enemy.boss:
+		bosses_defeated[floor_num] = true
+		portal_open = true
+		if floor_num == 1:
+			_set_portal_visual(portal_node, true)
+		elif floor_zones.has(floor_num):
+			_set_portal_visual(floor_zones[floor_num].portal_node, true)
+		_update_objective()
+		_play_sfx("victory")
+		_show_message("FLOOR %d BOSS DEFEATED! The gate is open — walk to the portal and press E to go to Floor %d." % [floor_num, floor_num + 1])
+	elif not enemy.get("wild", false):
+		# Town-field enemies respawn; wild ones come from chunk streaming.
+		get_tree().create_timer(5.0).timeout.connect(
+			func() -> void: if game_state == "playing" and not dead: _spawn_enemy(false))
 	_update_hud()
 
 
-func _drop_gem(pos: Vector3) -> void:
-	var gem := _sphere(self, pos + Vector3(0, 0.55, 0), 0.24, Color(0.35, 0.9, 0.55))
-	gems.append(gem)
-
-
-func _update_gems(delta: float) -> void:
-	for gem in gems.duplicate():
-		gem.rotation.y += delta * 3.0
-		gem.position.y = 0.55 + sin(elapsed * 3.0) * 0.12
-		if gem.position.distance_to(player.position + Vector3(0, 0.8, 0)) < 1.7:
-			player_hp = minf(player_max_hp, player_hp + 14.0)
-			_show_message("+14 HP")
-			gems.erase(gem)
-			gem.queue_free()
-			_update_hud()
-
-
 func _update_enemies(delta: float) -> void:
-	for enemy in enemies:
+	for enemy in enemies.duplicate():
 		var node: Node3D = enemy.node
 		var to_player: Vector3 = player.position - node.position
 		to_player.y = 0
@@ -1112,16 +5312,37 @@ func _update_enemies(delta: float) -> void:
 		var aggro := 26.0 if enemy.boss else 17.0
 		enemy.attack_cd = maxf(0.0, enemy.attack_cd - delta)
 		enemy.slow_timer = maxf(0.0, enemy.get("slow_timer", 0.0) - delta)
-		if enemy.has("bar_fg"):
-			var frac: float = clampf(enemy.hp / enemy.max_hp, 0.0, 1.0)
-			var show_bar: bool = enemy.hp < enemy.max_hp or dist < aggro
-			enemy.bar_bg.visible = show_bar
-			enemy.bar_fg.visible = show_bar
-			enemy.bar_fg.scale.x = maxf(frac, 0.001)
-			enemy.bar_fg.position.x = -(1.0 - frac) * 0.71
-			(enemy.bar_fg.mesh.material as StandardMaterial3D).albedo_color = \
-				Color(0.9, 0.25, 0.2, 0.95).lerp(Color(0.4, 0.9, 0.4, 0.95), frac)
+		_update_enemy_bar(enemy, delta, dist)
+		if enemy.get("wild", false) and dist > 135.0:
+			enemies.erase(enemy)
+			if locked_target == enemy:
+				locked_target = {}
+			if enemy.has("bar_root"):
+				enemy.bar_root.queue_free()
+			node.queue_free()
+			continue
 		var eff_speed: float = enemy.speed * (0.35 if enemy.slow_timer > 0.0 else 1.0)
+		if enemy.has("villain"):
+			if dist < 30.0 and not enemy.introduced:
+				enemy.introduced = true
+				_banner_timer = 3.6
+				if level_banner:
+					level_banner.text = "%s\n%s" % [enemy.villain.name.to_upper(),
+						enemy.villain.title]
+					level_banner.visible = true
+					level_banner.modulate.a = 1.0
+				_chat_system(enemy.villain.lore)
+				_play_sfx("lightning_strike", 0.7)
+			if not enemy.enraged and enemy.hp < enemy.max_hp * 0.3:
+				enemy.enraged = true
+				enemy.speed *= 1.35
+				enemy.damage *= 1.3
+				_show_message("%s is ENRAGED!" % enemy.villain.name)
+				_burst(node.position + Vector3(0, 2.0, 0), Color(1.0, 0.4, 0.25))
+			enemy.ability_cd -= delta
+			if dist < 26.0 and enemy.ability_cd <= 0.0:
+				enemy.ability_cd = randf_range(3.2, 4.6) * (0.7 if enemy.enraged else 1.0)
+				_villain_ability(enemy, dist)
 		if dist < aggro and dist > (2.6 if enemy.boss else 1.45):
 			node.position += to_player.normalized() * eff_speed * delta
 			node.rotation.y = lerp_angle(node.rotation.y,
@@ -1135,7 +5356,7 @@ func _update_enemies(delta: float) -> void:
 		# Separation: don't stack into the player or each other.
 		var from_player: Vector3 = node.position - player.position
 		from_player.y = 0
-		var min_p := 1.85 if enemy.boss else 1.25
+		var min_p := 1.95 if enemy.boss else 1.25
 		if from_player.length() < min_p and from_player.length() > 0.001:
 			node.position.x = player.position.x + from_player.normalized().x * min_p
 			node.position.z = player.position.z + from_player.normalized().z * min_p
@@ -1150,43 +5371,45 @@ func _update_enemies(delta: float) -> void:
 		if dist <= (2.9 if enemy.boss else 1.7) and enemy.attack_cd <= 0.0 \
 				and hurt_cooldown <= 0.0 and dash_timer <= 0.0:
 			enemy.attack_cd = 1.15
-			hurt_cooldown = 0.45
 			_play_anim(enemy.anim, "1H_Melee_Attack_Chop", 1.25)
 			_play_sfx("enemy_attack")
-			player_hp -= enemy.damage
-			shake = minf(shake + 0.55, 1.0)
-			hurt_flash_alpha = 0.42
-			_hitstop(0.045)
-			knockback_vel = -to_player.normalized() * 5.5
-			_damage_number(player.position + Vector3(0, 2.7, 0), enemy.damage,
-				Color(1.0, 0.35, 0.3))
-			_burst(player.position + Vector3(0, 1.3, 0), Color(0.95, 0.3, 0.25))
-			_play_anim(player_anim, "Hit_A", 1.4)
-			_play_sfx("hurt")
-			if player_hp <= 0.0:
-				player_hp = 0.0
-				dead = true
-				_play_anim(player_anim, "Death_A")
-				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-				creator_layer.visible = true
-				dive_label.visible = false
-				respawn_button.visible = true
-				_show_message("YOU DIED on Floor 1. Press R to respawn.")
-			_update_hud()
+			_hurt_player(enemy.damage, -to_player)
 
 
 func _update_camera(delta: float = 0.016) -> void:
 	var target := player.position + Vector3(0, 1.8, 0)
+	if not inside_house.is_empty():
+		target = player.position + Vector3(0, 1.55, 0)
+	var dist := cam_distance
+	if aiming and game_state == "playing":
+		dist = minf(dist, 5.6)
+	if not inside_house.is_empty():
+		dist = minf(dist, 5.2)
+	# Sky-look fix: pitching up used to push the camera underground, where a
+	# hard y-clamp flattened the view to ~10 degrees. Now the orbit distance
+	# shrinks as pitch goes negative so the camera stays above ground while
+	# the look angle really tilts up to the sky/sun/moon/stars.
+	if cam_pitch < 0.0:
+		var max_drop := target.y - 0.45
+		dist = minf(dist, max_drop / maxf(0.05, -sin(cam_pitch)))
+		dist = maxf(dist, 1.6)
+	if player_model:
+		player_model.visible = dist > 2.4 or game_state != "playing"
+	if nameplate_label and is_instance_valid(nameplate_label):
+		nameplate_label.visible = dist > 2.4
 	var offset := Vector3(
 		sin(cam_yaw) * cos(cam_pitch),
 		sin(cam_pitch),
-		cos(cam_yaw) * cos(cam_pitch)) * cam_distance
+		cos(cam_yaw) * cos(cam_pitch)) * dist
+	if aiming and game_state == "playing":
+		# Slight shoulder offset while aiming.
+		offset += Vector3(cos(cam_yaw), 0, -sin(cam_yaw)) * 0.85
 	var desired := target + offset
+	desired.y = maxf(desired.y, 0.45)
 	if cam_pos == Vector3.ZERO or game_state != "playing":
 		cam_pos = desired
 	else:
-		cam_pos = cam_pos.lerp(desired, 1.0 - exp(-14.0 * delta))
-	cam_pos.y = maxf(cam_pos.y, 0.5)
+		cam_pos = cam_pos.lerp(desired, 1.0 - exp(-16.0 * delta))
 	camera.position = cam_pos + Vector3(
 		randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * shake * 0.22 \
 		+ Vector3(0, -cam_dip * 0.5, 0)
@@ -1197,28 +5420,75 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		match event.button_index:
 			MOUSE_BUTTON_LEFT:
-				if event.pressed:
-					_attack()
+				if event.pressed and game_state == "playing":
+					if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+						Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+					else:
+						_attack()
 			MOUSE_BUTTON_RIGHT:
 				dragging = event.pressed
 			MOUSE_BUTTON_WHEEL_UP:
 				if event.pressed:
-					cam_distance = clampf(cam_distance * 0.9, 7.0, 24.0)
+					cam_distance = clampf(cam_distance * 0.9, 5.0, 24.0)
 			MOUSE_BUTTON_WHEEL_DOWN:
 				if event.pressed:
-					cam_distance = clampf(cam_distance * 1.11, 7.0, 24.0)
+					cam_distance = clampf(cam_distance * 1.11, 5.0, 24.0)
 	if event is InputEventMouseMotion and (dragging or
 			(game_state == "playing" and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)):
+		# Mouse up (relative.y < 0) pitches the camera down-orbit so the view
+		# tilts UP to the sky; mouse down looks at the ground/loot.
 		cam_yaw -= event.relative.x * 0.0042
-		cam_pitch = clampf(cam_pitch + event.relative.y * 0.0032, -0.65, 1.1)
+		cam_pitch = clampf(cam_pitch + event.relative.y * 0.0036, -1.05, 1.2)
 	if event is InputEventKey and event.pressed and game_state == "playing":
+		if lore_open and event.keycode in [KEY_E, KEY_ESCAPE, KEY_ENTER]:
+			lore_open = false
+			lore_panel.visible = false
+			lore_label.visible = false
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			return
+		if map_open and event.keycode in [KEY_M, KEY_ESCAPE]:
+			_toggle_map(false)
+			return
 		match event.keycode:
 			KEY_1: _cast_fireball()
 			KEY_2: _cast_frost_nova()
 			KEY_3: _cast_lightning()
+			KEY_4: _drink_potion("hp")
+			KEY_5: _drink_potion("mp")
 			KEY_F: _dash_slash()
+			KEY_E: _interact()
+			KEY_M: _toggle_map(true)
+			KEY_I: _toggle_inventory()
+			KEY_K: _toggle_skills()
+			KEY_H: _toggle_horse()
+			KEY_ENTER, KEY_KP_ENTER:
+				if chat_input and not chat_input.visible:
+					chat_input.visible = true
+					chat_input.grab_focus()
+					Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if map_open and event is InputEventMouseButton:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
+			map_scale = clampf(map_scale * 1.15, 0.08, 2.2)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
+			map_scale = clampf(map_scale / 1.15, 0.08, 2.2)
+		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
+			_clear_waypoint()
+		elif event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				map_dragging = true
+				map_drag_moved = false
+			else:
+				if map_dragging and not map_drag_moved:
+					_map_click(event.position)
+				map_dragging = false
+		return
+	if map_open and event is InputEventMouseMotion and map_dragging:
+		if event.relative.length() > 2.0:
+			map_drag_moved = true
+		map_center -= event.relative / map_scale
+		return
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE \
-			and game_state == "playing":
+			and game_state == "playing" and not map_open and not lore_open:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE \
 			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
 			else Input.MOUSE_MODE_CAPTURED
@@ -1255,6 +5525,17 @@ var _sfx_cache := {}
 var _step_timer := 0.0
 
 const SFX_PATHS := {
+	"fireball_cast": "res://assets/audio/sfx/fireball_cast.ogg",
+	"fireball_impact": "res://assets/audio/sfx/fireball_impact.ogg",
+	"frost_nova": "res://assets/audio/sfx/frost_nova.ogg",
+	"frost_shatter": "res://assets/audio/sfx/frost_nova_shatter.ogg",
+	"lightning_strike": "res://assets/audio/sfx/lightning_strike.ogg",
+	"lightning_zap": "res://assets/audio/sfx/lightning_zap.ogg",
+	"dash_slash": "res://assets/audio/sfx/dash_slash.ogg",
+	"loot_coin": "res://assets/audio/sfx/loot_coin.ogg",
+	"loot_gem": "res://assets/audio/sfx/loot_gem.ogg",
+	"loot_potion": "res://assets/audio/sfx/loot_potion.ogg",
+	"loot_drop": "res://assets/audio/sfx/loot_drop.ogg",
 	"sword_swing": "res://assets/audio/sfx/sword_swing.wav",
 	"melee_swing": "res://assets/audio/sfx/melee_swing.wav",
 	"enemy_attack": "res://assets/audio/sfx/enemy_attack.wav",
@@ -1285,7 +5566,11 @@ func _play_sfx(sfx_name: String, pitch := 1.0) -> void:
 	var player_node := AudioStreamPlayer.new()
 	player_node.stream = stream
 	var volumes := {"hurt": -10.0, "ui_click": -12.0, "door_open_1": -10.0,
-		"levelup": -8.0, "victory": -6.0, "hit_metal": -9.0, "enemy_attack": -14.0}
+		"levelup": -8.0, "victory": -6.0, "hit_metal": -9.0, "enemy_attack": -14.0,
+		"fireball_cast": -7.0, "fireball_impact": -5.0, "frost_nova": -6.0,
+		"frost_shatter": -10.0, "lightning_strike": -4.0, "lightning_zap": -11.0,
+		"dash_slash": -7.0, "loot_coin": -13.0, "loot_gem": -12.0,
+		"loot_potion": -11.0, "loot_drop": -18.0}
 	player_node.volume_db = -17.0 if sfx_name == "footstep" else volumes.get(sfx_name, -11.0)
 	player_node.pitch_scale = pitch * randf_range(0.94, 1.06)
 	add_child(player_node)
@@ -1342,21 +5627,21 @@ func _update_day_night(delta: float) -> void:
 	var elevation := sin(sun_angle)
 	if sun_light:
 		sun_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle), -35.0, 0)
-		sun_light.light_energy = clampf(elevation, 0.0, 1.0) * 0.82
+		sun_light.light_energy = clampf(elevation, 0.0, 1.0) * 0.6
 		sun_light.light_color = Color(1.0, 0.55 + clampf(elevation, 0.0, 1.0) * 0.42, 0.35 + clampf(elevation, 0.0, 1.0) * 0.6)
 		sun_light.shadow_enabled = elevation > 0.02
 	if moon_light:
 		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
-		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.5
+		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.42
 	var day := clampf(elevation * 2.2 + 0.25, 0.0, 1.0)
 	var dusk := clampf(1.0 - absf(elevation) * 3.5, 0.0, 1.0)
 	if sky_material:
-		sky_material.sky_top_color = Color(0.02, 0.04, 0.12).lerp(Color(0.25, 0.5, 0.85), day)
-		sky_material.sky_horizon_color = Color(0.05, 0.07, 0.16).lerp(Color(0.75, 0.85, 0.95), day).lerp(Color(0.98, 0.55, 0.3), dusk * 0.75)
+		sky_material.sky_top_color = Color(0.015, 0.03, 0.09).lerp(Color(0.12, 0.3, 0.6), day)
+		sky_material.sky_horizon_color = Color(0.04, 0.06, 0.13).lerp(Color(0.52, 0.66, 0.8), day).lerp(Color(0.9, 0.45, 0.24), dusk * 0.75)
 		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.3, 0.38, 0.45), day)
 		sky_material.ground_horizon_color = sky_material.sky_horizon_color
 	if environment_ref:
-		environment_ref.ambient_light_energy = lerpf(0.2, 0.36, day)
+		environment_ref.ambient_light_energy = lerpf(0.14, 0.22, day)
 		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.9, 0.93, 0.97), day).lerp(Color(1.0, 0.7, 0.5), dusk * 0.4)
 		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
 	if star_material:
@@ -1464,8 +5749,9 @@ func _cast_fireball() -> void:
 	if not _try_cast("fire", 20.0, 1.2):
 		return
 	_play_anim(player_anim, "Spellcast_Shoot", 1.3)
-	_play_sfx("melee_swing", 0.7)
-	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	_play_sfx("fireball_cast")
+	_face_aim()
+	var facing := _aim_direction()
 	var node := Node3D.new()
 	node.position = player.position + Vector3(0, 1.5, 0) + facing * 0.9
 	add_child(node)
@@ -1504,7 +5790,10 @@ func _cast_fireball() -> void:
 	quad.material = mat
 	trail.mesh = quad
 	node.add_child(trail)
-	projectiles.append({"node": node, "vel": facing * 26.0, "ttl": 2.2})
+	# Converge on the crosshair point (locked enemy chest or aim ray point).
+	var proj_vel: Vector3 = (aim_point - node.position).normalized() * 27.0
+	projectiles.append({"node": node, "vel": proj_vel, "ttl": 2.4,
+		"target": locked_target})
 	_show_message("Fireball!")
 
 
@@ -1514,7 +5803,7 @@ func _explode_fireball(pos: Vector3) -> void:
 	_vfx_particles(pos, Color(1.0, 0.85, 0.4), "res://assets/vfx/spark_05.png",
 		26, 10.0, 0.55, 180.0, Vector3.UP, Vector3(0, -6, 0), 0.6)
 	_flash_light(pos, Color(1.0, 0.55, 0.2), 4.0, 14.0, 0.4)
-	_play_sfx("hit_metal", 0.55)
+	_play_sfx("fireball_impact")
 	for enemy in enemies.duplicate():
 		var d: Vector3 = enemy.node.position - pos
 		d.y = 0
@@ -1526,6 +5815,12 @@ func _explode_fireball(pos: Vector3) -> void:
 func _update_projectiles(delta: float) -> void:
 	for proj in projectiles.duplicate():
 		proj.ttl -= delta
+		# Gentle homing toward the locked target so crosshair casts connect.
+		if proj.has("target") and not proj.target.is_empty() \
+				and is_instance_valid(proj.target.node):
+			var want: Vector3 = (proj.target.node.position + Vector3(0, 1.2, 0)
+				- proj.node.position).normalized() * 27.0
+			proj.vel = proj.vel.lerp(want, 1.0 - exp(-3.2 * delta))
 		proj.node.position += proj.vel * delta
 		var hit: bool = proj.ttl <= 0.0 or proj.node.position.y < 0.25
 		if not hit:
@@ -1544,7 +5839,9 @@ func _cast_frost_nova() -> void:
 	if not _try_cast("frost", 30.0, 5.0):
 		return
 	_play_anim(player_anim, "Spellcast_Raise", 1.25)
-	_play_sfx("levelup", 1.7)
+	_play_sfx("frost_nova")
+	_play_sfx("frost_shatter", 0.92)
+	_face_aim()
 	var pos := player.position + Vector3(0, 0.9, 0)
 	_vfx_particles(pos, Color(0.55, 0.85, 1.0), "res://assets/vfx/magic_01.png",
 		64, 11.0, 0.8, 12.0, Vector3.RIGHT, Vector3(0, -1, 0), 0.85)
@@ -1574,20 +5871,28 @@ func _cast_frost_nova() -> void:
 
 
 func _cast_lightning() -> void:
-	var target: Dictionary = {}
-	var best := 32.0
-	for enemy in enemies:
-		var d: float = enemy.node.position.distance_to(player.position)
-		if d < best:
-			best = d
-			target = enemy
+	# Strike the enemy under/near the crosshair (soft lock), not the nearest.
+	var target: Dictionary = locked_target
 	if target.is_empty():
-		_show_message("No enemy in lightning range!")
+		var forward := -camera.global_transform.basis.z.normalized()
+		var best_angle := 0.55
+		for enemy in enemies:
+			var chest: Vector3 = enemy.node.position + Vector3(0, 1.35, 0)
+			if chest.distance_to(player.position) > 42.0:
+				continue
+			var angle := forward.angle_to((chest - camera.global_position).normalized())
+			if angle < best_angle:
+				best_angle = angle
+				target = enemy
+	if target.is_empty():
+		_show_message("No enemy under your crosshair — aim at one, then press 3!")
 		return
 	if not _try_cast("lightning", 35.0, 6.0):
 		return
 	_play_anim(player_anim, "Spellcast_Shoot", 1.4)
-	_play_sfx("hit_metal", 2.1)
+	_face_aim()
+	_play_sfx("lightning_strike")
+	_play_sfx("lightning_zap", 1.05)
 	var base: Vector3 = target.node.position
 	# Jagged bolt: stacked emissive segments from sky to target.
 	var prev := base + Vector3(0, 22.0, 0)
@@ -1637,12 +5942,13 @@ func _dash_slash() -> void:
 	mana -= 10.0
 	cooldowns.dash = 3.0
 	stamina_regen_delay = 0.8
-	dash_dir = Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	_face_aim()
+	dash_dir = _aim_direction()
 	dash_timer = 0.24
 	dash_hit.clear()
 	attack_timer = 0.3
 	_play_anim(player_anim, "2H_Melee_Attack_Spin", 1.6)
-	_play_sfx("sword_swing", 1.35)
+	_play_sfx("dash_slash")
 	_vfx_particles(player.position + Vector3(0, 1.1, 0), Color(0.55, 0.85, 1.0),
 		"res://assets/vfx/circle_05.png", 24, 4.5, 0.45, 180.0, Vector3.UP,
 		Vector3.ZERO, 0.8)

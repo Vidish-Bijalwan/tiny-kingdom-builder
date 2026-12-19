@@ -1,14 +1,61 @@
 # Bladebound: Floating Castle
 
-Original floating-castle action RPG in Godot 4. Floor 1 prototype:
-starter town, monster field, leveling, sword combos, Floor Boss, gate to Floor 2.
+Original floating-castle action RPG in Godot 4, inspired by the *fantasy* of
+floor-clearing dungeon anime — original name, world, characters and lore
+(no copyrighted IP, no ripped assets).
 
-Inspired by the *fantasy* of floor-clearing dungeon anime — original name,
-world and characters (no copyrighted IP).
+## Play
+Open `project.godot` in Godot 4 and press F5. Create your climber
+(18 characters, 19 weapons, shields, helmets, cape, pauldrons), then dive in.
 
 ## Controls
-- WASD move, Shift sprint, left-click sword combo (3rd hit is stronger)
-- Right-drag camera, wheel zoom, Q/E rotate, R restart after death/victory
+- **Mouse look** (always on): move mouse up = look at the sky, down = ground.
+  Arrow keys / Q also turn the camera. Wheel zooms.
+- WASD move · **Shift** hold to sprint, tap to toggle ninja sprint (stamina)
+- Left-click sword combo · **Hold RMB** aim (crosshair + soft lock-on)
+- **1** Fireball · **2** Frost Nova · **3** Lightning · **F** Dash Slash
+- **4** HP potion · **5** MP potion · **Ctrl/C** block
+- **E** interact (doors, gates, lore plaques, alchemy, pet animals, portals)
+- **M** or click minimap: parchment world map (drag pan, wheel zoom,
+  click = waypoint, right-click clears) · **I** inventory · **K** skills
+- **H** summon/mount horse · **Enter** chat · **Esc** release/recapture mouse
+- Space jump · R respawn after death
 
-## Assets
-KayKit Medieval Hexagon Pack by Kay Lousberg (CC0), natural-palette recolour.
+## World
+- Emberfall Town hub (plaza fountain, clock tower, portal pillars, enterable
+  houses, alchemy set, NPC adventurers), then an effectively endless
+  chunk-streamed open world (40 m chunks, 7x7 loaded around you).
+- Villages with names, stories and lore plaques: **Wheatmere** (windmill
+  farming village), **Pinehollow** (Hollow Pine forest village),
+  **Millbrook** (river + waterwheel + arched bridge), and the capital
+  **Aurelion** with a huge enterable palace and the Gilded Throne.
+- Landmarks: Golden World-Tree, Verdant Temple ruins, Ruined Tower,
+  Ruined City of Swords, floating islands, waterfalls, distant dragons.
+- Defeat the Floor Boss to open the gate, press E at the portal to climb to
+  the next floor (repeatable, stronger enemies, distinct palettes).
+- 15 named villains/mini-bosses with intro banners, unique abilities and
+  enrage; animals (deer, boar, wolf, fox, rabbit, sky finch) you can pet
+  for XP or hunt for meat/hide; goblin packs in forest clearings.
+
+## Multiplayer (prototype foundations)
+From the creator screen: enter your name, **Host Game** (ENet, port 7777)
+or **Join Game** with the host's IP. Synced today: player spawning,
+position/rotation/animation, nameplates (name + level), chat broadcast,
+party frames. LAN works directly; over the internet the host must
+port-forward UDP 7777. This is **not** a full MMORPG yet — roadmap:
+dedicated server hosting, accounts/auth, database persistence,
+anti-cheat, scaling/sharding. Single-player is fully playable offline.
+
+## Adding your own assets
+Drop a `.glb` character into `assets/characters/` and add one entry to
+`CHARACTER_REGISTRY` in `scripts/main.gd`. Animations should be named like
+the KayKit set (Idle, Walking_A, Running_A/B, Jump_Idle, Jump_Land,
+1H_Melee_Attack_*, Spellcast_Shoot/Raise, Hit_A, Death_A, Blocking) with
+attachment nodes `handslot.r` / `handslot.l` / `head` for gear. Weapons,
+shields and helmets have matching registries.
+
+## Assets & licences
+See `ASSETS.md`, `assets/CREDITS-new-assets.md`,
+`assets/audio/sfx/CREDITS-ability-sfx.md` and
+`assets/village-pack/LICENSE-NOTE.md`. Everything is CC0 except two
+CC-BY 3.0 sounds (lightning zap/thunder), credited in the SFX credits file.

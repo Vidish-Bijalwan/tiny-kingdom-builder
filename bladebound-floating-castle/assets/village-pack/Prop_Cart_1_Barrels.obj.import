@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://c2ncrubpujnth"
+path="res://.godot/imported/Prop_Cart_1_Barrels.obj-ead2950614a8faebbb1e0cb25b3206ea.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Prop_Cart_1_Barrels.obj-ead2950614a8faebbb1e0cb25b3206ea.mesh"]
+
+source_file="res://assets/village-pack/Prop_Cart_1_Barrels.obj"
+dest_files=["res://.godot/imported/Prop_Cart_1_Barrels.obj-ead2950614a8faebbb1e0cb25b3206ea.mesh", "res://.godot/imported/Prop_Cart_1_Barrels.obj-ead2950614a8faebbb1e0cb25b3206ea.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false

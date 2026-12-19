@@ -1,0 +1,22 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://doe3js5ep40uq"
+path="res://.godot/imported/Stucco_Prop_Support_Angled_Large.obj-b8c83010d6ee1e9e48340f4524332673.mesh"
+
+[deps]
+
+files=["res://.godot/imported/Stucco_Prop_Support_Angled_Large.obj-b8c83010d6ee1e9e48340f4524332673.mesh"]
+
+source_file="res://assets/village-pack/Stucco_Prop_Support_Angled_Large.obj"
+dest_files=["res://.godot/imported/Stucco_Prop_Support_Angled_Large.obj-b8c83010d6ee1e9e48340f4524332673.mesh", "res://.godot/imported/Stucco_Prop_Support_Angled_Large.obj-b8c83010d6ee1e9e48340f4524332673.mesh"]
+
+[params]
+
+generate_tangents=true
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+optimize_mesh=true
+force_disable_mesh_compression=false
