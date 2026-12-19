@@ -48,6 +48,7 @@ const WEAPON_NAMES := ["Longsword", "Katana", "Battle Axe"]
 var creator_layer: CanvasLayer
 var creator_info: Label
 var dive_label: Label
+var respawn_button: Button
 var dive_timer := 0.0
 
 var hud_label: Label
@@ -329,6 +330,14 @@ func _build_creator() -> void:
 	start.text = "PUT ON HEADSET — DIVE IN"
 	start.pressed.connect(_start_dive)
 	creator_layer.add_child(start)
+	respawn_button = Button.new()
+	respawn_button.position = Vector2(490, 560)
+	respawn_button.custom_minimum_size = Vector2(300, 56)
+	respawn_button.add_theme_font_size_override("font_size", 24)
+	respawn_button.text = "RESPAWN"
+	respawn_button.visible = false
+	respawn_button.pressed.connect(func() -> void: get_tree().reload_current_scene())
+	creator_layer.add_child(respawn_button)
 	dive_label = _label(creator_layer, Vector2(240, 300), 54)
 	dive_label.size = Vector2(800, 80)
 	dive_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -552,6 +561,10 @@ func _kill_enemy(enemy: Dictionary) -> void:
 	_gain_xp(enemy.xp)
 	if enemy.boss:
 		won = true
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		creator_layer.visible = true
+		respawn_button.text = "PLAY AGAIN"
+		respawn_button.visible = true
 		enemies.erase(enemy)
 		enemy.node.queue_free()
 		_show_message("FLOOR 1 CLEARED! The gate to Floor 2 is open. Press R to play again.")
@@ -620,6 +633,9 @@ func _update_enemies(delta: float) -> void:
 				player_hp = 0.0
 				dead = true
 				player.rotation.z = PI / 2.0
+				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+				creator_layer.visible = true
+				respawn_button.visible = true
 				_show_message("YOU DIED on Floor 1. Press R to respawn.")
 			_update_hud()
 
