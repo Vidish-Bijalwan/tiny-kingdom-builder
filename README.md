@@ -22,18 +22,11 @@ cd ~/snap/godot-4/common/tiny-kingdom-builder && git pull
 
 ## Controls
 
-| Input | Action |
-|---|---|
-| 1–5 / build bar | Select building |
-| Mouse hover + click | Preview (green/red) and place |
-| Right-click / Esc | Cancel |
-| B | Demolish mode (50% wood refund) |
-| WASD / Arrows | Pan camera |
-| Q / E | Rotate camera |
-| Mouse wheel | Zoom |
-
-Grow to 40 population: houses for people + taxes, lumber/quarry/farm for
-resources, towers for defence. Watch your food — hungry villagers leave.
+- **1–5** select building, **click** a hex to build, **B** demolish mode
+- **Pan:** WASD / arrow keys / screen edge / middle-mouse drag (Shift = fast)
+- **Rotate:** Q/E or right-mouse drag (also tilts); right-click cancels selection
+- **Zoom:** mouse wheel, zooms toward the cursor; camera pitch eases with zoom
+- **F** focus the keep, **Home** reset camera, **Esc** cancel
 
 ## Assets
 

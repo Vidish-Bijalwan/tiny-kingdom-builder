@@ -2,8 +2,8 @@ extends Node3D
 ## Tiny Kingdom Builder v0.3 — hex island placement, resources, villagers.
 ##
 ## Design: see DESIGN.md. Building meshes live in scripts/buildings.gd.
-## Controls: mouse place · 1-5 select building · WASD pan · Q/E rotate
-##           wheel zoom · right-click/Esc cancel · B demolish
+## Controls: mouse place · 1-5 select · WASD/edge/middle-drag pan
+##           Q/E or right-drag rotate · wheel zoom-to-cursor · F focus keep
 
 const BuildingsScript := preload("res://scripts/buildings.gd")
 
@@ -42,9 +42,20 @@ var ghost_cell := Vector2i(-1, -1)
 var ghost_valid := false
 
 var camera: Camera3D
+# Camera: desired state is set by input, current state eases toward it
+# every frame, so pan/rotate/zoom all glide instead of snapping.
 var cam_target := Vector3(0, 0, 1)
 var cam_yaw := 0.0
-var cam_distance := 34.0
+var cam_distance := 36.0
+var cam_pitch_offset := 0.0
+var desired_target := Vector3(0, 0, 1)
+var desired_yaw := 0.0
+var desired_distance := 36.0
+var desired_pitch_offset := 0.0
+var _dragging_pan := false
+var _dragging_rotate := false
+var _right_press_pos := Vector2.ZERO
+var _right_dragged := false
 
 var resource_label: Label
 var objective_label: Label
@@ -223,8 +234,17 @@ func _build_camera() -> void:
 	_update_camera()
 
 
-func _update_camera() -> void:
-	var pitch := 0.85  # fixed tilt, classic city-builder angle
+func _update_camera(delta := 0.0) -> void:
+	if delta > 0.0:
+		var k := 1.0 - exp(-5.5 * delta)  # frame-rate independent smoothing
+		cam_target = cam_target.lerp(desired_target, k)
+		cam_yaw = lerp_angle(cam_yaw, desired_yaw, k)
+		cam_distance = lerpf(cam_distance, desired_distance, k)
+		cam_pitch_offset = lerpf(cam_pitch_offset, desired_pitch_offset, k)
+	# Pitch eases with zoom: low and cinematic up close, steep overview far out.
+	var zoom_t := clampf((cam_distance - 12.0) / 43.0, 0.0, 1.0)
+	var pitch := lerpf(0.62, 0.98, zoom_t) + cam_pitch_offset
+	pitch = clampf(pitch, 0.35, 1.25)
 	var offset := Vector3(
 		sin(cam_yaw) * cos(pitch),
 		sin(pitch),
@@ -232,8 +252,6 @@ func _update_camera() -> void:
 	camera.position = cam_target + offset
 	camera.look_at(cam_target, Vector3.UP)
 
-
-# ------------------------------------------------------------------ HUD
 
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
@@ -510,18 +528,46 @@ func _pan_camera(delta: float) -> void:
 		input_dir.y -= 1
 	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
 		input_dir.y += 1
+	# Screen-edge panning (not over the build bar at the bottom).
+	var mouse := get_viewport().get_mouse_position()
+	var view := get_viewport().get_visible_rect().size
+	var edge := 14.0
+	if mouse.x >= 0.0 and mouse.y >= 0.0 and mouse.x < view.x and mouse.y < view.y - 96.0:
+		if mouse.x < edge:
+			input_dir.x -= 1
+		elif mouse.x > view.x - edge:
+			input_dir.x += 1
+		if mouse.y < edge:
+			input_dir.y -= 1
+		elif mouse.y > view.y - 96.0 - edge:
+			input_dir.y += 1
 	if Input.is_key_pressed(KEY_Q):
-		cam_yaw += 1.4 * delta
+		desired_yaw += 1.5 * delta
 	if Input.is_key_pressed(KEY_E):
-		cam_yaw -= 1.4 * delta
+		desired_yaw -= 1.5 * delta
 	if input_dir != Vector2.ZERO:
-		var forward := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
-		var right := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
-		cam_target += (right * input_dir.x - forward * input_dir.y) * 18.0 * delta
-		var limit := 24.0
-		cam_target.x = clampf(cam_target.x, -limit, limit)
-		cam_target.z = clampf(cam_target.z, -limit, limit)
-	_update_camera()
+		input_dir = input_dir.normalized()
+		var forward := Vector3(-sin(desired_yaw), 0, -cos(desired_yaw))
+		var right := Vector3(cos(desired_yaw), 0, -sin(desired_yaw))
+		var speed := desired_distance * 0.55
+		if Input.is_key_pressed(KEY_SHIFT):
+			speed *= 2.2
+		desired_target += (right * input_dir.x - forward * input_dir.y) * speed * delta
+		desired_target.x = clampf(desired_target.x, -24.0, 24.0)
+		desired_target.z = clampf(desired_target.z, -24.0, 24.0)
+	_update_camera(delta)
+
+
+func _ground_point() -> Vector3:
+	var mouse := get_viewport().get_mouse_position()
+	var origin := camera.project_ray_origin(mouse)
+	var direction := camera.project_ray_normal(mouse)
+	if absf(direction.y) < 0.0001:
+		return desired_target
+	var t := -origin.y / direction.y
+	if t < 0.0:
+		return desired_target
+	return origin + direction * t
 
 
 func _mouse_cell() -> Vector2i:
@@ -551,20 +597,51 @@ func _update_ghost() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.pressed:
+	if event is InputEventMouseButton:
 		match event.button_index:
 			MOUSE_BUTTON_WHEEL_UP:
-				cam_distance = clampf(cam_distance - 3.0, 15.0, 58.0)
+				if event.pressed:
+					var before := _ground_point()
+					desired_distance = clampf(desired_distance * 0.87, 12.0, 55.0)
+					# Zoom toward the cursor, not just the island centre.
+					desired_target = desired_target.lerp(before, 0.16)
 			MOUSE_BUTTON_WHEEL_DOWN:
-				cam_distance = clampf(cam_distance + 3.0, 15.0, 58.0)
+				if event.pressed:
+					desired_distance = clampf(desired_distance * 1.15, 12.0, 55.0)
+			MOUSE_BUTTON_MIDDLE:
+				_dragging_pan = event.pressed
 			MOUSE_BUTTON_RIGHT:
-				_cancel_selection()
+				if event.pressed:
+					_dragging_rotate = true
+					_right_dragged = false
+					_right_press_pos = event.position
+				else:
+					_dragging_rotate = false
+					if not _right_dragged:
+						_cancel_selection()
 			MOUSE_BUTTON_LEFT:
-				var cell := _mouse_cell()
-				if demolish_mode:
-					_demolish(cell)
-				elif selected != "" and _in_grid(cell):
-					_place(selected, cell)
+				if event.pressed:
+					var cell := _mouse_cell()
+					if demolish_mode:
+						_demolish(cell)
+					elif selected != "" and _in_grid(cell):
+						_place(selected, cell)
+	if event is InputEventMouseMotion:
+		if _dragging_pan:
+			var forward := Vector3(-sin(desired_yaw), 0, -cos(desired_yaw))
+			var right := Vector3(cos(desired_yaw), 0, -sin(desired_yaw))
+			var k := desired_distance * 0.0016
+			desired_target -= right * event.relative.x * k
+			desired_target += forward * event.relative.y * k
+			desired_target.x = clampf(desired_target.x, -24.0, 24.0)
+			desired_target.z = clampf(desired_target.z, -24.0, 24.0)
+		elif _dragging_rotate:
+			if event.position.distance_to(_right_press_pos) > 5.0:
+				_right_dragged = true
+			if _right_dragged:
+				desired_yaw -= event.relative.x * 0.005
+				desired_pitch_offset = clampf(
+					desired_pitch_offset + event.relative.y * 0.003, -0.28, 0.28)
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_1: _select_building("house")
@@ -573,6 +650,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_4: _select_building("farm")
 			KEY_5: _select_building("tower")
 			KEY_B: _toggle_demolish()
+			KEY_F: desired_target = _cell_to_world(Vector2i(6, 5))  # focus the keep
+			KEY_HOME:
+				desired_target = Vector3(0, 0, 1)
+				desired_yaw = 0.0
+				desired_distance = 36.0
+				desired_pitch_offset = 0.0
 			KEY_ESCAPE: _cancel_selection()
 
 
