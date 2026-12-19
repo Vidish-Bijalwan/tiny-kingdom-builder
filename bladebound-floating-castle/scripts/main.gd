@@ -38,6 +38,12 @@ var won := false
 var enemies: Array = []  # {node, hp, max_hp, speed, damage, xp, boss, attack_cd, phase}
 var gems: Array = []
 var clouds: Array = []
+var sun_light: DirectionalLight3D
+var moon_light: DirectionalLight3D
+var sky_material: ProceduralSkyMaterial
+var environment_ref: Environment
+var star_material: StandardMaterial3D
+var time_of_day := 0.35  # 0=midnight 0.25=sunrise 0.5=noon 0.75=sunset
 var colliders: Array = []  # {pos: Vector3, radius: float}
 var cam_pos := Vector3.ZERO
 var elapsed := 0.0
@@ -73,6 +79,13 @@ func _ready() -> void:
 	_spawn_enemy(true)  # Floor Boss near the gate
 	_build_creator()
 	_show_message("Create your swordsman, then dive in.")
+
+
+func _grass_ramp() -> Gradient:
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(0.16, 0.38, 0.14))
+	ramp.set_color(1, Color(0.42, 0.66, 0.3))
+	return ramp
 
 
 func _mat(color: Color) -> StandardMaterial3D:
@@ -122,22 +135,34 @@ func _model(path: String, pos: Vector3, rot_y: float, scale_factor: float) -> No
 func _build_world() -> void:
 	var env_node := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.55, 0.74, 0.92)
+	sky_material = ProceduralSkyMaterial.new()
+	sky_material.sun_angle_max = 12.0
+	sky_material.sun_curve = 0.08
+	var sky := Sky.new()
+	sky.sky_material = sky_material
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.9, 0.93, 0.97)
 	env.ambient_light_energy = 0.5
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.55, 0.74, 0.92)
-	env.fog_density = 0.0035
+	env.fog_density = 0.0028
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env_node.environment = env
+	environment_ref = env
 	add_child(env_node)
 
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-50, -35, 0)
-	sun.light_energy = 1.15
-	sun.shadow_enabled = true
-	add_child(sun)
+	sun_light = DirectionalLight3D.new()
+	sun_light.light_energy = 1.2
+	sun_light.shadow_enabled = true
+	add_child(sun_light)
+	moon_light = DirectionalLight3D.new()
+	moon_light.light_color = Color(0.55, 0.65, 0.9)
+	moon_light.light_energy = 0.0
+	add_child(moon_light)
+	_build_stars()
+	_update_day_night(0.0)
 
 	camera = Camera3D.new()
 	camera.fov = 55.0
@@ -177,6 +202,44 @@ func _build_world() -> void:
 	rim.position.y = 0.12
 	add_child(rim)
 
+	# Grass texture on the ground disc (procedural noise, tiled).
+	var noise := FastNoiseLite.new()
+	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX
+	noise.frequency = 0.08
+	var noise_tex := NoiseTexture2D.new()
+	noise_tex.width = 256
+	noise_tex.height = 256
+	noise_tex.noise = noise
+	noise_tex.color_ramp = _grass_ramp()
+	var ground_mat := StandardMaterial3D.new()
+	ground_mat.albedo_texture = noise_tex
+	ground_mat.uv1_scale = Vector3(40, 40, 40)
+	ground_mat.set("texture_repeat", 1)
+	ground.mesh.material = ground_mat
+
+	# Grass tufts everywhere (one MultiMesh draw call).
+	var tuft_mesh := CylinderMesh.new()
+	tuft_mesh.top_radius = 0.02
+	tuft_mesh.bottom_radius = 0.32
+	tuft_mesh.height = 0.85
+	tuft_mesh.radial_segments = 5
+	tuft_mesh.material = _mat(Color(0.18, 0.42, 0.16))
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = tuft_mesh
+	multimesh.instance_count = 1400
+	for i in 1400:
+		var a := randf() * TAU
+		var r := sqrt(randf()) * (WORLD_RADIUS - 3.0)
+		var tuft_pos := Vector3(cos(a) * r, 0.4, sin(a) * r)
+		if absf(tuft_pos.x) < 3.2 and tuft_pos.z < 24.0:
+			tuft_pos.x += 6.0
+		var basis := Basis(Vector3.UP, randf() * TAU).scaled(Vector3.ONE * randf_range(0.7, 1.6))
+		multimesh.set_instance_transform(i, Transform3D(basis, tuft_pos))
+	var tufts := MultiMeshInstance3D.new()
+	tufts.multimesh = multimesh
+	add_child(tufts)
+
 	# Dirt path from spawn plaza to the boss gate.
 	_box(self, Vector3(0, 0.03, -24), Vector3(5, 0.06, 104), Color(0.45, 0.36, 0.24))
 	var plaza := MeshInstance3D.new()
@@ -185,28 +248,30 @@ func _build_world() -> void:
 	plaza_mesh.bottom_radius = 8.0
 	plaza_mesh.height = 0.08
 	plaza_mesh.radial_segments = 32
-	plaza_mesh.material = _mat(Color(0.48, 0.44, 0.39))
+	plaza_mesh.material = _mat(Color(0.42, 0.39, 0.34))
 	plaza.mesh = plaza_mesh
 	plaza.position = Vector3(0, 0.04, 16)
 	add_child(plaza)
 
 	# Starter town around the plaza (KayKit CC0 models, natural palette).
 	var town := [
-		["building_tavern_blue", Vector3(-11, 0, 20), 0.7],
-		["building_blacksmith_blue", Vector3(11, 0, 20), -0.7],
-		["building_market_blue", Vector3(-12, 0, 10), 1.2],
-		["building_home_A_blue", Vector3(12, 0, 9), -1.2],
-		["building_home_B_blue", Vector3(-9, 0, 27), 0.3],
-		["building_home_A_blue", Vector3(9, 0, 27), -0.3],
+		["building_tavern_blue", Vector3(-17, 0, 22), 0.7],
+		["building_blacksmith_blue", Vector3(17, 0, 22), -0.7],
+		["building_market_blue", Vector3(-19, 0, 6), 1.2],
+		["building_home_A_blue", Vector3(19, 0, 5), -1.2],
+		["building_home_B_blue", Vector3(-15, 0, 36), 0.3],
+		["building_home_A_blue", Vector3(15, 0, 36), -0.3],
+		["building_home_B_blue", Vector3(-26, 0, -8), 0.9],
+		["building_home_A_blue", Vector3(26, 0, -10), -0.9],
 	]
 	for entry in town:
-		_model("res://assets/kaykit/buildings/%s.gltf" % entry[0], entry[1], entry[2], 2.6)
-		colliders.append({"pos": entry[1], "radius": 2.6})
+		_model("res://assets/kaykit/buildings/%s.gltf" % entry[0], entry[1], entry[2], 6.5)
+		colliders.append({"pos": entry[1], "radius": 4.2})
 
 	# The gate to Floor 2, guarded by the boss.
 	_model("res://assets/kaykit/buildings/building_castle_blue.gltf",
-		Vector3(0, 0, -74), 0.0, 2.4)
-	colliders.append({"pos": Vector3(0, 0, -74), "radius": 5.0})
+		Vector3(0, 0, -74), 0.0, 7.0)
+	colliders.append({"pos": Vector3(0, 0, -74), "radius": 9.0})
 	colliders.append({"pos": Vector3(-3.4, 0, -66), "radius": 0.8})
 	colliders.append({"pos": Vector3(3.4, 0, -66), "radius": 0.8})
 	_box(self, Vector3(-3.4, 3.2, -66), Vector3(1.2, 6.4, 1.2), Color(0.45, 0.45, 0.5))
@@ -227,19 +292,20 @@ func _build_world() -> void:
 		if absf(pos.x) < 7.0:
 			continue
 		_model("res://assets/kaykit/nature/tree_single_%s.gltf" % ("A" if i % 2 == 0 else "B"),
-			pos, randf() * TAU, randf_range(2.6, 3.8))
-		colliders.append({"pos": pos, "radius": 0.45})
+			pos, randf() * TAU, randf_range(5.0, 7.5))
+		colliders.append({"pos": pos, "radius": 0.6})
 	for i in 26:
 		var angle := randf() * TAU
 		var radius := randf_range(14.0, WORLD_RADIUS - 6.0)
 		var rock_pos := Vector3(cos(angle) * radius, 0, sin(angle) * radius)
 		_model("res://assets/kaykit/nature/rock_single_A.gltf",
-			rock_pos, randf() * TAU, randf_range(1.4, 2.4))
+			rock_pos, randf() * TAU, randf_range(2.5, 4.0))
 		colliders.append({"pos": rock_pos, "radius": 0.8})
 	for i in 14:
+		var cloud_y := randf_range(38.0, 55.0) if i % 3 != 0 else randf_range(-34.0, -24.0)
 		var cloud := _model("res://assets/kaykit/nature/cloud_%s.gltf" % ("big" if i % 2 == 0 else "small"),
-			Vector3(randf_range(-90, 90), randf_range(-14, 26), randf_range(-90, 90)),
-			0.0, randf_range(1.8, 3.2))
+			Vector3(randf_range(-130, 130), cloud_y, randf_range(-130, 130)),
+			0.0, randf_range(2.5, 4.5))
 		if cloud:
 			clouds.append(cloud)
 
@@ -476,6 +542,7 @@ func _show_message(text: String) -> void:
 
 func _process(delta: float) -> void:
 	elapsed += delta
+	_update_day_night(delta)
 	if Input.is_key_pressed(KEY_R) and (dead or won):
 		get_tree().reload_current_scene()
 		return
@@ -491,8 +558,8 @@ func _process(delta: float) -> void:
 	_update_gems(delta)
 	for cloud in clouds:
 		cloud.position.x += delta * 0.7
-		if cloud.position.x > 90.0:
-			cloud.position.x = -90.0
+		if cloud.position.x > 140.0:
+			cloud.position.x = -140.0
 	_update_camera(delta)
 
 
@@ -767,3 +834,54 @@ func _play_sfx(sfx_name: String) -> void:
 	add_child(player_node)
 	player_node.play()
 	player_node.finished.connect(player_node.queue_free)
+
+
+func _build_stars() -> void:
+	var star_mesh := SphereMesh.new()
+	star_mesh.radius = 0.9
+	star_mesh.height = 1.8
+	star_mesh.radial_segments = 6
+	star_mesh.rings = 4
+	star_material = StandardMaterial3D.new()
+	star_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	star_material.albedo_color = Color(1, 1, 1, 0)
+	star_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	star_mesh.material = star_material
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = star_mesh
+	multimesh.instance_count = 700
+	for i in 700:
+		var dir := Vector3(randf_range(-1, 1), randf_range(0.08, 1), randf_range(-1, 1)).normalized()
+		multimesh.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * randf_range(0.5, 1.6)), dir * 420.0))
+	var stars := MultiMeshInstance3D.new()
+	stars.multimesh = multimesh
+	add_child(stars)
+
+
+func _update_day_night(delta: float) -> void:
+	# Full 24h cycle in 10 minutes.
+	time_of_day = fmod(time_of_day + delta / 600.0, 1.0)
+	var sun_angle := (time_of_day - 0.25) * TAU  # sunrise at 0.25
+	var elevation := sin(sun_angle)
+	if sun_light:
+		sun_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle), -35.0, 0)
+		sun_light.light_energy = clampf(elevation, 0.0, 1.0) * 1.25
+		sun_light.light_color = Color(1.0, 0.55 + clampf(elevation, 0.0, 1.0) * 0.42, 0.35 + clampf(elevation, 0.0, 1.0) * 0.6)
+		sun_light.shadow_enabled = elevation > 0.02
+	if moon_light:
+		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
+		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.28
+	var day := clampf(elevation * 2.2 + 0.25, 0.0, 1.0)
+	var dusk := clampf(1.0 - absf(elevation) * 3.5, 0.0, 1.0)
+	if sky_material:
+		sky_material.sky_top_color = Color(0.02, 0.04, 0.12).lerp(Color(0.25, 0.5, 0.85), day)
+		sky_material.sky_horizon_color = Color(0.05, 0.07, 0.16).lerp(Color(0.75, 0.85, 0.95), day).lerp(Color(0.98, 0.55, 0.3), dusk * 0.75)
+		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.3, 0.38, 0.45), day)
+		sky_material.ground_horizon_color = sky_material.sky_horizon_color
+	if environment_ref:
+		environment_ref.ambient_light_energy = lerpf(0.14, 0.55, day)
+		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.9, 0.93, 0.97), day).lerp(Color(1.0, 0.7, 0.5), dusk * 0.4)
+		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
+	if star_material:
+		star_material.albedo_color.a = clampf(-elevation * 2.5, 0.0, 0.95)
