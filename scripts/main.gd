@@ -1,5 +1,5 @@
 extends Node3D
-## Tiny Kingdom Builder v0.1 — grid placement, resources, villagers.
+## Tiny Kingdom Builder v0.3 — hex island placement, resources, villagers.
 ##
 ## Design: see DESIGN.md. Building meshes live in scripts/buildings.gd.
 ## Controls: mouse place · 1-5 select building · WASD pan · Q/E rotate
@@ -7,8 +7,11 @@ extends Node3D
 
 const BuildingsScript := preload("res://scripts/buildings.gd")
 
-const GRID := 16          # 16 x 16 buildable cells
-const CELL := 2.0         # metres per cell
+const GRID_W := 13
+const GRID_H := 11
+const TILE := 1.7  # KayKit hex tile scale
+const HEX_W := 2.0 * TILE
+const HEX_D := 1.732 * TILE
 const TICK_SECONDS := 2.0 # production tick
 const DAY_TICKS := 15     # 15 ticks = 1 day (30 seconds)
 
@@ -39,7 +42,7 @@ var ghost_cell := Vector2i(-1, -1)
 var ghost_valid := false
 
 var camera: Camera3D
-var cam_target := Vector3.ZERO
+var cam_target := Vector3(0, 0, 1)
 var cam_yaw := 0.0
 var cam_distance := 34.0
 
@@ -55,12 +58,12 @@ func _ready() -> void:
 	_build_camera()
 	_build_hud()
 	# Starting kingdom: keep in the middle, a few buildings around it.
-	_place("keep", Vector2i(7, 7), true)
-	_place("house", Vector2i(6, 8), true)
-	_place("house", Vector2i(9, 8), true)
+	_place("keep", Vector2i(6, 5), true)
+	_place("house", Vector2i(4, 5), true)
+	_place("house", Vector2i(7, 6), true)
 	_place("lumber", Vector2i(5, 6), true)
-	_place("farm", Vector2i(10, 6), true)
-	_place("quarry", Vector2i(10, 10), true)
+	_place("farm", Vector2i(8, 5), true)
+	_place("quarry", Vector2i(6, 3), true)
 	for i in 6:
 		_spawn_villager()
 	_recount()
@@ -71,20 +74,39 @@ func _ready() -> void:
 # ------------------------------------------------------------------ grid math
 
 func _cell_to_world(cell: Vector2i) -> Vector3:
-	var half := GRID * CELL / 2.0
-	return Vector3(cell.x * CELL - half + CELL / 2.0, 0, cell.y * CELL - half + CELL / 2.0)
+	# Axial hex coordinates (q, r), pointy-top KayKit tiles.
+	return Vector3(HEX_W * (cell.x + 0.5 * cell.y - 6.5), 0.0, HEX_D * (cell.y - 5))
 
 
 func _world_to_cell(pos: Vector3) -> Vector2i:
-	var half := GRID * CELL / 2.0
-	return Vector2i(floori((pos.x + half) / CELL), floori((pos.z + half) / CELL))
+	var r := pos.z / HEX_D + 5.0
+	var q := pos.x / HEX_W + 6.5 - 0.5 * r
+	# Cube rounding for axial coordinates.
+	var x := q
+	var z := r
+	var y := -x - z
+	var rx := roundf(x)
+	var ry := roundf(y)
+	var rz := roundf(z)
+	var dx := absf(rx - x)
+	var dy := absf(ry - y)
+	var dz := absf(rz - z)
+	if dx > dy and dx > dz:
+		rx = -ry - rz
+	elif dy > dz:
+		ry = -rx - rz
+	else:
+		rz = -rx - ry
+	return Vector2i(int(rx), int(rz))
 
 
 func _in_grid(cell: Vector2i) -> bool:
-	return cell.x >= 0 and cell.y >= 0 and cell.x < GRID and cell.y < GRID
+	if cell.x < 0 or cell.y < 0 or cell.x >= GRID_W or cell.y >= GRID_H:
+		return false
+	var nx := (cell.x + 0.5 * cell.y - 6.5) / 6.2
+	var nz := (cell.y - 5.0) / 5.0
+	return nx * nx + nz * nz <= 1.0
 
-
-# ------------------------------------------------------------------ world
 
 func _mat(color: Color) -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
@@ -103,79 +125,92 @@ func _box(parent: Node, pos: Vector3, size: Vector3, color: Color) -> MeshInstan
 	return node
 
 
+func _tile_model(path: String, pos: Vector3, rot_y := 0.0, scale_factor := TILE) -> void:
+	var scene: PackedScene = load(path)
+	if not scene:
+		return
+	var tile := scene.instantiate()
+	tile.position = pos
+	tile.rotation.y = rot_y
+	tile.scale = Vector3.ONE * scale_factor
+	add_child(tile)
+
+
 func _build_world() -> void:
+	var env_node := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.55, 0.78, 0.95)
+	env.background_color = Color(0.36, 0.62, 0.88)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.75, 0.82, 0.95)
-	env.ambient_light_energy = 0.45
+	env.ambient_light_color = Color(0.75, 0.85, 1.0)
+	env.ambient_light_energy = 0.32
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.55, 0.78, 0.95)
-	env.fog_density = 0.006
-	var world_env := WorldEnvironment.new()
-	world_env.environment = env
-	add_child(world_env)
+	env.fog_light_color = Color(0.36, 0.62, 0.88)
+	env.fog_density = 0.004
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 1.18
+	env.adjustment_brightness = 0.94
+	env.adjustment_contrast = 1.05
+	env_node.environment = env
+	add_child(env_node)
 
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-52, -35, 0)
-	sun.light_energy = 1.0
+	sun.rotation_degrees = Vector3(-52, -38, 0)
+	sun.light_energy = 1.05
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 90.0
 	add_child(sun)
 
-	# Sea, island slab, checker grass tiles.
-	_box(self, Vector3(0, -1.4, 0), Vector3(220, 1, 220), Color(0.13, 0.47, 0.72))
-	_box(self, Vector3(0, -0.55, 0), Vector3(GRID * CELL + 3, 1.1, GRID * CELL + 3),
-		Color(0.76, 0.66, 0.45))
-	for x in GRID:
-		for z in GRID:
-			var color := Color(0.17, 0.44, 0.21) if (x + z) % 2 == 0 else Color(0.2, 0.5, 0.24)
-			_box(self, _cell_to_world(Vector2i(x, z)) + Vector3(0, 0.02, 0),
-				Vector3(CELL - 0.06, 0.05, CELL - 0.06), color)
+	# Deep sea under everything.
+	_box(self, Vector3(0, -2.2, 0), Vector3(220, 0.5, 220), Color(0.1, 0.42, 0.68))
 
-	# Cone trees + rocks around the island edge.
-	for i in 26:
-		var angle := TAU * float(i) / 26.0 + randf_range(-0.06, 0.06)
-		var radius := GRID * CELL / 2.0 + randf_range(2.2, 4.2)
-		_make_tree(Vector3(cos(angle) * radius, 0, sin(angle) * radius), randf_range(0.6, 1.0))
+	# Hex island: KayKit grass tiles, a road through the middle,
+	# water hexes as the coast ring.
+	var road_row := 6
+	for r in range(-2, GRID_H + 2):
+		for q in range(-3, GRID_W + 3):
+			var cell := Vector2i(q, r)
+			var pos := _cell_to_world(cell)
+			if _in_grid(cell):
+				if r == road_row and q >= 2 and q <= 10:
+					_tile_model("res://assets/kaykit/tiles/hex_road_A.gltf", pos, 0.0)
+				else:
+					_tile_model("res://assets/kaykit/tiles/hex_grass.gltf", pos)
+			else:
+				var nx := (q + 0.5 * r - 6.5) / 7.6
+				var nz := (r - 5.0) / 6.2
+				if nx * nx + nz * nz <= 1.0:
+					_tile_model("res://assets/kaykit/tiles/hex_water.gltf", pos + Vector3(0, 0.55, 0))
+
+	# Nature dressing on the island rim (outside the buildable area):
+	# pine clusters, rocks, and banner-style mountains at the back.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+	for i in 46:
+		var angle := rng.randf() * TAU
+		var radius := rng.randf_range(0.92, 1.04)
+		var pos := Vector3(cos(angle) * 21.5 * radius, 0, sin(angle) * 15.5 * radius + 1.0)
+		if pos.z > 13.0:
+			continue
+		_make_tree(pos, rng.randf_range(0.8, 1.3))
 	for i in 8:
-		var angle := randf() * TAU
-		var radius := GRID * CELL / 2.0 + randf_range(1.6, 3.4)
-		var rock_mesh := SphereMesh.new()
-		rock_mesh.radius = randf_range(0.4, 0.8)
-		rock_mesh.height = rock_mesh.radius * 1.4
-		rock_mesh.radial_segments = 10
-		rock_mesh.rings = 5
-		var rock := MeshInstance3D.new()
-		rock.mesh = rock_mesh
-		rock.material_override = _mat(Color(0.55, 0.58, 0.62))
-		rock.position = Vector3(cos(angle) * radius, 0.1, sin(angle) * radius)
-		add_child(rock)
+		_tile_model("res://assets/kaykit/nature/rock_single_A.gltf" if i % 2 == 0
+			else "res://assets/kaykit/nature/rock_single_C.gltf",
+			Vector3(rng.randf_range(-20, 20), 0, rng.randf_range(-14, 12)),
+			rng.randf() * TAU, rng.randf_range(1.2, 2.0))
 
 	# KayKit clouds drifting over the island.
 	for i in 6:
-		var cloud_scene: PackedScene = load(
-			"res://assets/kaykit/nature/cloud_big.gltf" if i % 2 == 0
-			else "res://assets/kaykit/nature/cloud_small.gltf")
-		if cloud_scene:
-			var cloud := cloud_scene.instantiate()
-			cloud.position = Vector3(randf_range(-40, 40), randf_range(16, 22), randf_range(-44, -16))
-			cloud.scale = Vector3.ONE * randf_range(1.4, 2.2)
-			add_child(cloud)
+		_tile_model("res://assets/kaykit/nature/cloud_big.gltf" if i % 2 == 0
+			else "res://assets/kaykit/nature/cloud_small.gltf",
+			Vector3(randf_range(-42, 42), randf_range(17, 23), randf_range(-46, -18)),
+			0.0, randf_range(2.2, 3.4))
 
 
 func _make_tree(pos: Vector3, scale_factor: float) -> void:
-	var scene: PackedScene = load(
-		"res://assets/kaykit/nature/tree_single_A.gltf" if randf() < 0.5
-		else "res://assets/kaykit/nature/tree_single_B.gltf")
-	if not scene:
-		return
-	var tree := scene.instantiate()
-	tree.position = pos
-	tree.rotation.y = randf() * TAU
-	tree.scale = Vector3.ONE * scale_factor * 3.2
-	add_child(tree)
+	_tile_model("res://assets/kaykit/nature/tree_single_A.gltf" if randf() < 0.5
+		else "res://assets/kaykit/nature/tree_single_B.gltf",
+		pos, randf() * TAU, scale_factor * 2.6)
 
 
 func _build_camera() -> void:
@@ -399,8 +434,11 @@ func _spawn_villager() -> void:
 
 
 func _random_walk_point() -> Vector3:
-	var half := GRID * CELL / 2.0 - 1.5
-	return Vector3(randf_range(-half, half), 0, randf_range(-half, half))
+	if occupied.is_empty():
+		return Vector3.ZERO
+	var cells := occupied.keys()
+	var cell: Vector2i = cells[randi() % cells.size()]
+	return _cell_to_world(cell) + Vector3(randf_range(-1.2, 1.2), 0, randf_range(-1.2, 1.2))
 
 
 func _update_villagers(delta: float, elapsed: float) -> void:
@@ -477,7 +515,7 @@ func _pan_camera(delta: float) -> void:
 		var forward := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
 		var right := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
 		cam_target += (right * input_dir.x - forward * input_dir.y) * 18.0 * delta
-		var limit := GRID * CELL / 2.0
+		var limit := 24.0
 		cam_target.x = clampf(cam_target.x, -limit, limit)
 		cam_target.z = clampf(cam_target.z, -limit, limit)
 	_update_camera()

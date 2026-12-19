@@ -34,8 +34,8 @@ const MODELS := {
 
 # KayKit models are authored for hex tiles; scale to our 2 m grid cells.
 const MODEL_SCALE := {
-	"keep": 2.3, "tower": 2.0, "farm": 2.1, "house": 2.2,
-	"lumber": 2.0, "quarry": 2.2,
+	"keep": 1.6, "tower": 1.7, "farm": 1.7, "house": 1.9,
+	"lumber": 1.7, "quarry": 1.7,
 }
 
 
