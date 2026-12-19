@@ -106,12 +106,12 @@ func _auto_height_sampler() -> void:
 func _ensure_bakes() -> void:
 	_auto_height_sampler()
 	if _bake_owner == null or not is_instance_valid(_bake_owner):
-		var owner = get_script().new()
-		owner._is_bake_owner = true
-		_bake_owner = owner
-		add_child(owner)
-		owner.visible = false
-		owner.mouse_filter = MOUSE_FILTER_IGNORE
+		var bake_node = get_script().new()
+		bake_node._is_bake_owner = true
+		_bake_owner = bake_node
+		add_child(bake_node)
+		bake_node.visible = false
+		bake_node.mouse_filter = MOUSE_FILTER_IGNORE
 	_bake_owner._queue_all(mode, size)
 
 
@@ -1248,12 +1248,12 @@ func _draw_compass(ci: CanvasItem, p: Vector2, r: float) -> void:
 	ci.draw_arc(p, r * 0.78, 0, TAU, 36, Color(0.45, 0.34, 0.20, 0.7), 1.0, true)
 	for i in 8:
 		var a := i * PI / 4.0 - PI / 2.0
-		var len := r * (0.95 if i % 2 == 0 else 0.62)
-		var tip := p + Vector2(cos(a), sin(a)) * len
+		var needle_len := r * (0.95 if i % 2 == 0 else 0.62)
+		var needle_tip := p + Vector2(cos(a), sin(a)) * needle_len
 		var side := Vector2(-sin(a), cos(a)) * r * 0.14
-		ci.draw_colored_polygon(PackedVector2Array([p + side, tip, p]),
+		ci.draw_colored_polygon(PackedVector2Array([p + side, needle_tip, p]),
 			Color(0.30, 0.21, 0.12))
-		ci.draw_colored_polygon(PackedVector2Array([p - side, tip, p]),
+		ci.draw_colored_polygon(PackedVector2Array([p - side, needle_tip, p]),
 			Color(0.88, 0.79, 0.58))
 	ci.draw_circle(p, 3.5, INK)
 	# Fleur-de-lis-ish north tip.

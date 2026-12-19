@@ -43,7 +43,7 @@ extends Control
 ## COORDINATOR INTEGRATION PATCH for scripts/main.gd (anchors = main
 ## 5019d917 line numbers; apply in order, no other main.gd changes needed)
 ## =====================================================================
-## 1) After line 20  `const UiKit = preload("res://scripts/ui_kit.gd")`:
+## 1) After line 20  `const UiKitRef = preload("res://scripts/ui_kit.gd")`:
 ##      const BBShopScreen = preload("res://scripts/shop_screen.gd")
 ## 2) After line 209 `var pause_screen: Control`:
 ##      var shop_screen: Control
@@ -66,10 +66,10 @@ extends Control
 ##          var d_shop: float = player.position.distance_to(counter_pos)
 ##          if d_shop < 3.2 and d_shop < best_dist:
 ##              best_dist = d_shop
-##              var v := BBEconomy.vendor_def(vendor_id)
+##              var v := EconomyRef.vendor_def(vendor_id)
 ##              best = {"kind": "shop", "vendor_id": vendor_id,
 ##                  "prompt": "[E] Trade — %s" % v.name
-##                      if BBEconomy.is_open(vendor_id, time_of_day)
+##                      if EconomyRef.is_open(vendor_id, time_of_day)
 ##                      else "%s is closed for the night" % v.name}
 ##    Village stalls (wheatmere_market / pinehollow_trader /
 ##    millbrook_chandlery / alchemist / aurelion_boutique) have no counter
@@ -115,15 +115,15 @@ signal transaction(result: Dictionary)
 signal gold_changed(new_gold: int)
 signal open_failed(vendor_id: String, msg: String)
 
-const BBEconomy = preload("res://scripts/economy.gd")
-const UiKit = preload("res://scripts/ui_kit.gd")
+const EconomyRef = preload("res://scripts/economy.gd")
+const UiKitRef = preload("res://scripts/ui_kit.gd")
 
 ## Ancient parchment theme: every surface below is built from UiKit
 ## calls (panel_style/button/label/gold_rule/corner_brackets) and these
 ## UiKit-sourced colours — no hardcoded StyleBoxFlat in this file, so
 ## the ui_kit rebuild (wood/bronze plaques, ribbon, wax seal) restyles
 ## the shop at integration without touching this logic.
-const INK := UiKit.INK
+const INK := UiKitRef.INK
 const INK_DIM := Color(0.42, 0.32, 0.20)
 const BRONZE := Color(0.45, 0.30, 0.12)
 const FEEDBACK_GOOD := Color(0.16, 0.42, 0.16)
@@ -175,7 +175,7 @@ var _sfx_idx := 0
 
 
 func _init() -> void:
-	# Anchors must be set in _init (UiKit.Screen pattern): setting them in
+	# Anchors must be set in _init (UiKitRef.Screen pattern): setting them in
 	# _ready keeps the zero-size rect and the panel hugs the top-left.
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -196,20 +196,21 @@ func open(p_vendor_id: String, game_ref: Object = null,
 		opts: Dictionary = {}) -> bool:
 	if not _built:
 		_build()
-	var vendor := BBEconomy.vendor_def(p_vendor_id)
+	var vendor := EconomyRef.vendor_def(p_vendor_id)
 	if vendor.is_empty():
 		open_failed.emit(p_vendor_id, "No such vendor.")
 		return false
 	vendor_id = p_vendor_id
 	_game = game_ref
-	_stock = (opts.get("stock_limits", {}) as Dictionary).duplicate()
+	var raw_stock: Variant = opts.get("stock_limits", {})
+	_stock = raw_stock.duplicate() if raw_stock is Dictionary else {}
 	_respect_hours = bool(opts.get("respect_hours", true))
 	_close_grace_ms = int(opts.get("close_grace_ms", 250))
 	tab = "sell" if str(opts.get("start_tab", "buy")) == "sell" else "buy"
 	_sync_from_game(opts)
 	_closed_for_night = _respect_hours and _game != null \
 		and "time_of_day" in _game \
-		and not BBEconomy.is_open(vendor_id, float(_game.get("time_of_day")))
+		and not EconomyRef.is_open(vendor_id, float(_game.get("time_of_day")))
 	_title_label.text = str(vendor.name).to_upper()
 	_keeper_label.text = "%s — “%s”" % [vendor.keeper, vendor.greeting]
 	is_open = true
@@ -297,10 +298,10 @@ func confirm() -> Dictionary:
 			return _fail("%s is sold out." % row.name)
 		if int(row.unit_price) < 0:
 			return _fail("%s is not for sale." % row.name)
-		result = BBEconomy.buy(vendor_id, row.item_id, _qty, _gold,
+		result = EconomyRef.buy(vendor_id, row.item_id, _qty, _gold,
 			_inventory, _reputation)
 	else:
-		result = BBEconomy.sell(vendor_id, row.item_id, _qty, _gold,
+		result = EconomyRef.sell(vendor_id, row.item_id, _qty, _gold,
 			_inventory)
 	result["action"] = tab
 	result["item_id"] = row.item_id
@@ -329,7 +330,7 @@ func confirm() -> Dictionary:
 ## Rarity is presentation-only (economy.gd has no rarity field): derived
 ## deterministically from kind + price so colours stay stable.
 static func rarity_for(item_id: String) -> String:
-	var item := BBEconomy.item_def(item_id)
+	var item := EconomyRef.item_def(item_id)
 	if item.is_empty():
 		return "common"
 	match str(item.kind):
@@ -419,8 +420,9 @@ func _sync_to_game() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventKey and event.pressed and not event.echo:
-		match event.keycode:
+	var key_event := event as InputEventKey
+	if key_event != null and key_event.pressed and not key_event.echo:
+		match key_event.keycode:
 			KEY_ESCAPE, KEY_E:
 				if Time.get_ticks_msec() - _opened_msec >= _close_grace_ms:
 					close()
@@ -470,31 +472,31 @@ func _refresh() -> void:
 func _rebuild_rows() -> void:
 	_rows.clear()
 	if tab == "buy":
-		for r in BBEconomy.shop_rows(vendor_id, _inventory, _reputation):
+		for r in EconomyRef.shop_rows(vendor_id, _inventory, _reputation):
 			_rows.append(_enrich(str(r.item_id), int(r.price)))
 	else:
 		var ids: Array = []
 		for item_id in _inventory:
 			if int(_inventory[item_id]) > 0 \
-					and not BBEconomy.item_def(str(item_id)).is_empty():
+					and not EconomyRef.item_def(str(item_id)).is_empty():
 				ids.append(str(item_id))
 		ids.sort_custom(func(a: String, b: String) -> bool:
-			var pa := BBEconomy.sell_price(vendor_id, a)
-			var pb := BBEconomy.sell_price(vendor_id, b)
+			var pa := EconomyRef.sell_price(vendor_id, a)
+			var pb := EconomyRef.sell_price(vendor_id, b)
 			if (pa < 0) != (pb < 0):
 				return pb < 0  # sellable first
-			return str(BBEconomy.item_def(a).name) \
-				< str(BBEconomy.item_def(b).name))
+			return str(EconomyRef.item_def(a).name) \
+				< str(EconomyRef.item_def(b).name))
 		for item_id in ids:
 			_rows.append(_enrich(item_id,
-				BBEconomy.sell_price(vendor_id, item_id)))
+				EconomyRef.sell_price(vendor_id, item_id)))
 	if _selected_id == "" or _selected_row().is_empty():
 		_selected_id = str(_rows[0].item_id) if not _rows.is_empty() else ""
 		_qty = 1
 
 
 func _enrich(item_id: String, unit_price: int) -> Dictionary:
-	var item := BBEconomy.item_def(item_id)
+	var item := EconomyRef.item_def(item_id)
 	var stock_left := int(_stock[item_id]) if _stock.has(item_id) else -1
 	return {
 		"item_id": item_id,
@@ -537,10 +539,10 @@ func _refresh_tabs() -> void:
 func _style_tab(btn: Button, active: bool) -> void:
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 		btn.add_theme_stylebox_override(state,
-			UiKit.button_style("pressed" if active and state == "normal"
+			UiKitRef.button_style("pressed" if active and state == "normal"
 				else state, active))
 	btn.add_theme_color_override("font_color",
-		UiKit.GOLD_BRIGHT if active else UiKit.TEXT)
+		UiKitRef.GOLD_BRIGHT if active else UiKitRef.TEXT)
 
 
 func _refresh_rows() -> void:
@@ -548,7 +550,7 @@ func _refresh_rows() -> void:
 		child.queue_free()
 	_row_buttons.clear()
 	if _rows.is_empty():
-		var empty := UiKit.label(
+		var empty := UiKitRef.label(
 			"Your pack holds nothing this keeper will buy."
 			if tab == "sell" else "Nothing in stock.",
 			16, INK_DIM, {"serif": true, "italic": true, "wrap": true})
@@ -560,25 +562,25 @@ func _refresh_rows() -> void:
 
 
 func _make_row(row: Dictionary) -> Button:
-	var rc: Color = UiKit.rarity_color(row.rarity)
-	var btn := UiKit.button("", Vector2(520, ROW_HEIGHT), false, 16)
+	var rc: Color = UiKitRef.rarity_color(row.rarity)
+	var btn := UiKitRef.button("", Vector2(520, ROW_HEIGHT), false, 16)
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn.disabled = _closed_for_night
 	var selected: bool = row.item_id == _selected_id
 	for state in ["normal", "hover", "pressed"]:
-		var s := UiKit.button_style(
+		var s := UiKitRef.button_style(
 			"pressed" if selected and state == "normal" else state, selected)
-		s.border_color = rc if selected or state != "normal" else UiKit.GOLD_DIM
+		s.border_color = rc if selected or state != "normal" else UiKitRef.GOLD_DIM
 		s.set_border_width_all(2 if selected else 1)
 		s.content_margin_left = 12.0
 		s.content_margin_right = 12.0
 		btn.add_theme_stylebox_override(state, s)
-	btn.tooltip_text = UiKit.tooltip_text({
+	btn.tooltip_text = UiKitRef.tooltip_text({
 		"name": row.name, "rarity": row.rarity,
 		"type": str(row.kind).capitalize(),
 		"stats": [str(row.desc)],
-		"value": int(row.unit_price) if int(row.unit_price) >= 0 else "—",
+		"value": str(int(row.unit_price)) if int(row.unit_price) >= 0 else "—",
 		"count": int(row.owned)})
 	var h := HBoxContainer.new()
 	h.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -589,31 +591,31 @@ func _make_row(row: Dictionary) -> Button:
 	btn.add_child(h)
 	var dim: bool = _closed_for_night or bool(row.sold_out) \
 		or int(row.unit_price) < 0
-	var name_label := UiKit.label("%s  %s" % [kind_glyph(str(row.kind)),
+	var name_label := UiKitRef.label("%s  %s" % [kind_glyph(str(row.kind)),
 		row.name], 17, Color(rc, 0.45) if dim else rc, {"bold": true})
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	h.add_child(name_label)
-	var owned_label := UiKit.label("owned ×%d" % int(row.owned), 14,
-		UiKit.TEXT_DIM)
+	var owned_label := UiKitRef.label("owned ×%d" % int(row.owned), 14,
+		UiKitRef.TEXT_DIM)
 	owned_label.custom_minimum_size.x = 84
 	owned_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	owned_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	h.add_child(owned_label)
 	var price_text: String
-	var price_color := UiKit.GOLD_BRIGHT
+	var price_color := UiKitRef.GOLD_BRIGHT
 	if row.sold_out:
 		price_text = "SOLD OUT"
-		price_color = UiKit.DANGER
+		price_color = UiKitRef.DANGER
 	elif int(row.unit_price) < 0:
 		price_text = "Not for sale" if tab == "buy" else "Not sellable"
-		price_color = UiKit.TEXT_DIM
+		price_color = UiKitRef.TEXT_DIM
 	else:
 		price_text = "%d g" % int(row.unit_price)
 		if tab == "buy" and int(row.unit_price) > _gold:
-			price_color = UiKit.DANGER
-	var price_label := UiKit.label(price_text, 16, price_color, {"bold": true})
+			price_color = UiKitRef.DANGER
+	var price_label := UiKitRef.label(price_text, 16, price_color, {"bold": true})
 	price_label.custom_minimum_size.x = 96
 	price_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	price_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -646,12 +648,12 @@ func _refresh_detail() -> void:
 		_action_btn.text = "BUY" if tab == "buy" else "SELL"
 		_action_btn.disabled = true
 		return
-	var rc: Color = UiKit.rarity_color(row.rarity)
+	var rc: Color = UiKitRef.rarity_color(row.rarity)
 	_detail_name.text = str(row.name)
 	# Rarity hues are tuned for dark panels; deepen for parchment.
 	_detail_name.add_theme_color_override("font_color",
 		rc.darkened(0.38))
-	_detail_sub.text = "%s · %s" % [UiKit.rarity_name(row.rarity),
+	_detail_sub.text = "%s · %s" % [UiKitRef.rarity_name(row.rarity),
 		str(row.kind).capitalize()]
 	_detail_desc.text = str(row.desc)
 	var lines: Array[String] = []
@@ -699,13 +701,13 @@ func _set_feedback(msg: String, is_error: bool) -> void:
 
 
 func _flash_gold() -> void:
-	_gold_label.add_theme_color_override("font_color", UiKit.DANGER)
+	_gold_label.add_theme_color_override("font_color", UiKitRef.DANGER)
 	var tween := create_tween()
 	tween.tween_interval(0.45)
 	tween.tween_callback(func() -> void:
 		if is_instance_valid(_gold_label):
 			_gold_label.add_theme_color_override("font_color",
-				UiKit.GOLD_BRIGHT))
+				UiKitRef.GOLD_BRIGHT))
 
 
 func _fail(msg: String) -> Dictionary:
@@ -791,7 +793,7 @@ func _build() -> void:
 	add_child(centre)
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = PANEL_SIZE
-	var style := UiKit.panel_style(true, true)  # parchment sheet
+	var style := UiKitRef.panel_style(true, true)  # parchment sheet
 	# Margins clear the corner-bracket ornament (arm 20, inset 3).
 	style.content_margin_left = 46.0
 	style.content_margin_right = 46.0
@@ -812,46 +814,46 @@ func _build() -> void:
 	title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_box.add_theme_constant_override("separation", 2)
 	header.add_child(title_box)
-	_title_label = UiKit.label("SHOP", 27, BRONZE,
+	_title_label = UiKitRef.label("SHOP", 27, BRONZE,
 		{"title": true, "weight": 700, "spacing": 1.5})
 	_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title_box.add_child(_title_label)
-	_keeper_label = UiKit.label("", 15, INK_DIM,
+	_keeper_label = UiKitRef.label("", 15, INK_DIM,
 		{"serif": true, "italic": true, "wrap": true})
 	_keeper_label.max_lines_visible = 2
 	title_box.add_child(_keeper_label)
 	_gold_pill = PanelContainer.new()
 	_gold_pill.add_theme_stylebox_override("panel",
-		UiKit.panel_style(false, false, 0.92))
+		UiKitRef.panel_style(false, false, 0.92))
 	_gold_pill.custom_minimum_size = Vector2(168, 46)
 	_gold_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_gold_label = UiKit.label("◉  0 gold", 19, UiKit.GOLD_BRIGHT,
+	_gold_label = UiKitRef.label("◉  0 gold", 19, UiKitRef.GOLD_BRIGHT,
 		{"bold": true, "align": HORIZONTAL_ALIGNMENT_CENTER})
 	_gold_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_gold_pill.add_child(_gold_label)
 	header.add_child(_gold_pill)
-	var close_btn := UiKit.button("✕", Vector2(46, 46), false, 18)
+	var close_btn := UiKitRef.button("✕", Vector2(46, 46), false, 18)
 	close_btn.focus_mode = Control.FOCUS_NONE
 	close_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	close_btn.tooltip_text = "Close  [Esc]"
 	close_btn.pressed.connect(close)
 	header.add_child(close_btn)
 
-	root.add_child(UiKit.gold_rule())
+	root.add_child(UiKitRef.gold_rule())
 
 	# Tabs + hint.
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 10)
 	root.add_child(tabs)
-	_buy_tab_btn = UiKit.button("BUY", Vector2(150, 42), true, 17)
+	_buy_tab_btn = UiKitRef.button("BUY", Vector2(150, 42), true, 17)
 	_buy_tab_btn.focus_mode = Control.FOCUS_NONE
 	_buy_tab_btn.pressed.connect(func() -> void: set_tab("buy"))
 	tabs.add_child(_buy_tab_btn)
-	_sell_tab_btn = UiKit.button("SELL", Vector2(150, 42), false, 17)
+	_sell_tab_btn = UiKitRef.button("SELL", Vector2(150, 42), false, 17)
 	_sell_tab_btn.focus_mode = Control.FOCUS_NONE
 	_sell_tab_btn.pressed.connect(func() -> void: set_tab("sell"))
 	tabs.add_child(_sell_tab_btn)
-	var tab_hint := UiKit.label("Hover or ↑↓ to inspect · Enter to trade",
+	var tab_hint := UiKitRef.label("Hover or ↑↓ to inspect · Enter to trade",
 		14, INK_DIM, {"serif": true, "italic": true})
 	tab_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -875,7 +877,7 @@ func _build() -> void:
 
 	var detail := PanelContainer.new()
 	detail.custom_minimum_size = Vector2(348, 0)
-	var dstyle := UiKit.panel_style(false, true, 0.92)
+	var dstyle := UiKitRef.panel_style(false, true, 0.92)
 	dstyle.content_margin_left = 38.0
 	dstyle.content_margin_right = 38.0
 	dstyle.content_margin_top = 34.0
@@ -885,59 +887,59 @@ func _build() -> void:
 	var dv := VBoxContainer.new()
 	dv.add_theme_constant_override("separation", 7)
 	detail.add_child(dv)
-	_detail_name = UiKit.label("—", 22, INK,
+	_detail_name = UiKitRef.label("—", 22, INK,
 		{"title": true, "weight": 700, "wrap": true})
 	dv.add_child(_detail_name)
-	_detail_sub = UiKit.label("", 14, INK_DIM, {"bold": true})
+	_detail_sub = UiKitRef.label("", 14, INK_DIM, {"bold": true})
 	dv.add_child(_detail_sub)
-	dv.add_child(UiKit.gold_rule())
-	_detail_desc = UiKit.label("", 16, INK,
+	dv.add_child(UiKitRef.gold_rule())
+	_detail_desc = UiKitRef.label("", 16, INK,
 		{"serif": true, "italic": true, "wrap": true})
 	_detail_desc.custom_minimum_size.y = 66
 	dv.add_child(_detail_desc)
-	_detail_stats = UiKit.label("", 16, INK)
+	_detail_stats = UiKitRef.label("", 16, INK)
 	_detail_stats.custom_minimum_size.y = 74
 	dv.add_child(_detail_stats)
 
 	var qty_row := HBoxContainer.new()
 	qty_row.add_theme_constant_override("separation", 8)
 	dv.add_child(qty_row)
-	var qty_caption := UiKit.label("Quantity", 15, INK_DIM,
+	var qty_caption := UiKitRef.label("Quantity", 15, INK_DIM,
 		{"bold": true})
 	qty_caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	qty_row.add_child(qty_caption)
-	var minus := UiKit.button("−", Vector2(44, 42), false, 20)
+	var minus := UiKitRef.button("−", Vector2(44, 42), false, 20)
 	minus.focus_mode = Control.FOCUS_NONE
 	minus.pressed.connect(func() -> void: set_quantity(_qty - 1))
 	qty_row.add_child(minus)
-	_qty_label = UiKit.label("× 1", 19, BRONZE,
+	_qty_label = UiKitRef.label("× 1", 19, BRONZE,
 		{"bold": true, "align": HORIZONTAL_ALIGNMENT_CENTER})
 	_qty_label.custom_minimum_size.x = 62
 	_qty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	qty_row.add_child(_qty_label)
-	var plus := UiKit.button("+", Vector2(44, 42), false, 20)
+	var plus := UiKitRef.button("+", Vector2(44, 42), false, 20)
 	plus.focus_mode = Control.FOCUS_NONE
 	plus.pressed.connect(func() -> void: set_quantity(_qty + 1))
 	qty_row.add_child(plus)
-	var max_btn := UiKit.button("Max", Vector2(66, 42), false, 15)
+	var max_btn := UiKitRef.button("Max", Vector2(66, 42), false, 15)
 	max_btn.focus_mode = Control.FOCUS_NONE
 	max_btn.pressed.connect(_max_qty)
 	qty_row.add_child(max_btn)
 
-	_total_label = UiKit.label("", 16, BRONZE, {"bold": true})
+	_total_label = UiKitRef.label("", 16, BRONZE, {"bold": true})
 	dv.add_child(_total_label)
-	_action_btn = UiKit.button("BUY", Vector2(0, 50), true, 19)
+	_action_btn = UiKitRef.button("BUY", Vector2(0, 50), true, 19)
 	_action_btn.focus_mode = Control.FOCUS_NONE
 	_action_btn.pressed.connect(func() -> void: confirm())
 	dv.add_child(_action_btn)
-	_feedback_label = UiKit.label("", 15, FEEDBACK_GOOD, {"wrap": true})
+	_feedback_label = UiKitRef.label("", 15, FEEDBACK_GOOD, {"wrap": true})
 	_feedback_label.custom_minimum_size.y = 42
 	_feedback_label.max_lines_visible = 2
 	dv.add_child(_feedback_label)
 
-	var footer := UiKit.label(
+	var footer := UiKitRef.label(
 		"[Esc] / [E] Close   ·   ↑↓ Select   ·   ←→ Quantity   ·   [Enter] Confirm trade",
 		14, INK_DIM, {"align": HORIZONTAL_ALIGNMENT_CENTER})
 	root.add_child(footer)
 
-	panel.add_child(UiKit.corner_brackets(BRONZE))
+	panel.add_child(UiKitRef.corner_brackets(BRONZE))

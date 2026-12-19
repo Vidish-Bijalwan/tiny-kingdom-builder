@@ -37,7 +37,7 @@ const PARAMS: Dictionary = {
 		"visibility_m": 320.0, "rain_db": -60.0, "wind_db": -28.0,
 		"fog_color": Color(0.58, 0.63, 0.70)},
 	"rain": {"fog_density": 0.009, "sun_mult": 0.48, "ambient_mult": 0.82,
-		"rain_amount": 0.55, "particle_count": 900, "wind_speed": 5.5,
+		"rain_amount": 0.55, "particle_count": 600, "wind_speed": 5.5,
 		"visibility_m": 190.0, "rain_db": -16.0, "wind_db": -24.0,
 		"fog_color": Color(0.50, 0.56, 0.64)},
 	"fog": {"fog_density": 0.022, "sun_mult": 0.55, "ambient_mult": 0.95,
@@ -45,7 +45,7 @@ const PARAMS: Dictionary = {
 		"visibility_m": 70.0, "rain_db": -60.0, "wind_db": -38.0,
 		"fog_color": Color(0.72, 0.76, 0.80)},
 	"storm": {"fog_density": 0.013, "sun_mult": 0.34, "ambient_mult": 0.74,
-		"rain_amount": 1.0, "particle_count": 1600, "wind_speed": 11.0,
+		"rain_amount": 1.0, "particle_count": 1000, "wind_speed": 11.0,
 		"visibility_m": 130.0, "rain_db": -9.0, "wind_db": -16.0,
 		"fog_color": Color(0.38, 0.42, 0.52)},
 }
@@ -260,11 +260,11 @@ static func seasonal_tint(biome: String, season: String,
 ## coordinator prefers, the same values map 1:1 onto CPUParticles3D.
 static func build_rain_particles(quality: float = 1.0,
 		storm_cap: bool = true) -> GPUParticles3D:
-	var cap := 1600 if storm_cap else 900
+	var cap := 1000 if storm_cap else 600  # UHD particle budget
 	var particles := GPUParticles3D.new()
 	particles.name = "WeatherRain"
 	particles.amount = clampi(int(round(float(cap) * clampf(quality, 0.2, 1.0))),
-		200, 1800)
+		200, 1100)
 	particles.lifetime = 1.15
 	particles.local_coords = false
 	particles.amount_ratio = 0.0

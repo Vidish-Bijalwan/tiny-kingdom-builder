@@ -42,7 +42,7 @@ signal action_failed(message: String)
 signal free_brew_requested
 
 const Economy = preload("res://scripts/economy.gd")
-const UiKit = preload("res://scripts/ui_kit.gd")
+const UiKitRef = preload("res://scripts/ui_kit.gd")
 
 const MODE_ALCHEMY := "alchemy"
 const MODE_BLACKSMITH := "blacksmith"
@@ -105,7 +105,7 @@ const COL_WAX := Color(0.55, 0.12, 0.10)
 
 ## Outer screen panel: aged parchment, ornate bronze border.
 func _outer_panel_style() -> StyleBox:
-	return UiKit.panel_style(true, true)
+	return UiKitRef.panel_style(true, true)
 
 
 ## Recipe/track list inset: dark wood plaque.
@@ -124,7 +124,7 @@ func _wood_plaque_style() -> StyleBoxFlat:
 
 ## Detail inset: lighter parchment sheet on the outer parchment.
 func _detail_sheet_style() -> StyleBox:
-	var st := UiKit.panel_style(true, true)
+	var st := UiKitRef.panel_style(true, true) as AncientStyleBox
 	st.bg_color = Color(0.93, 0.85, 0.66, 0.98)
 	st.border_color = COL_BRONZE
 	return st
@@ -134,7 +134,7 @@ func _detail_sheet_style() -> StyleBox:
 func _ribbon_style() -> StyleBoxFlat:
 	var st := StyleBoxFlat.new()
 	st.bg_color = COL_WOOD
-	st.border_color = UiKit.GOLD
+	st.border_color = UiKitRef.GOLD
 	st.set_border_width_all(2)
 	st.set_corner_radius_all(4)
 	st.content_margin_left = 18.0
@@ -161,7 +161,7 @@ func _wax_seal() -> PanelContainer:
 	st.shadow_offset = Vector2(0, 2)
 	seal.add_theme_stylebox_override("panel", st)
 	seal.custom_minimum_size = Vector2(48, 48)
-	var star := UiKit.label("✦", 24, Color(0.96, 0.82, 0.55),
+	var star := UiKitRef.label("✦", 24, Color(0.96, 0.82, 0.55),
 		{"align": HORIZONTAL_ALIGNMENT_CENTER})
 	star.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	seal.add_child(star)
@@ -173,10 +173,10 @@ func _wax_seal() -> PanelContainer:
 
 ## mode: "alchemy" (aliases "crafting"/"cooking") or "blacksmith"
 ## (alias "smith"/"upgrade"). game: see contract in the header comment.
-func open(mode: String, game: Object) -> void:
+func open(p_mode: String, game: Object) -> void:
 	if _root == null:
 		_build()
-	_mode = MODE_BLACKSMITH if mode in [MODE_BLACKSMITH, "smith", "upgrade"] \
+	_mode = MODE_BLACKSMITH if p_mode in [MODE_BLACKSMITH, "smith", "upgrade"] \
 		else MODE_ALCHEMY
 	_game = game
 	_feedback_text = ""
@@ -336,8 +336,9 @@ func refresh() -> void:
 func _input(event: InputEvent) -> void:
 	if not _is_open:
 		return
-	if event is InputEventKey and event.pressed and not event.echo \
-			and event.keycode in [KEY_ESCAPE, KEY_E]:
+	var key_event := event as InputEventKey
+	if key_event != null and key_event.pressed and not key_event.echo \
+			and key_event.keycode in [KEY_ESCAPE, KEY_E]:
 		# Ignore the very keypress that opened us (E at the cauldron/anvil).
 		if Time.get_ticks_msec() - _opened_msec < 300:
 			return
@@ -431,7 +432,7 @@ func _build() -> void:
 	_panel.offset_right = PANEL_SIZE.x / 2.0
 	_panel.offset_bottom = PANEL_SIZE.y / 2.0
 	_root.add_child(_panel)
-	_panel.add_child(UiKit.corner_brackets(COL_BRONZE))
+	_panel.add_child(UiKitRef.corner_brackets(COL_BRONZE))
 
 	var margin := MarginContainer.new()
 	for side in ["margin_left", "margin_right", "margin_top", "margin_bottom"]:
@@ -450,21 +451,21 @@ func _build() -> void:
 	ribbon.add_theme_stylebox_override("panel", _ribbon_style())
 	ribbon.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(ribbon)
-	_title_label = UiKit.label("", 27, UiKit.GOLD_BRIGHT,
+	_title_label = UiKitRef.label("", 27, UiKitRef.GOLD_BRIGHT,
 		{"title": true, "weight": 700, "spacing": 1.5})
 	ribbon.add_child(_title_label)
 	header.add_child(_wax_seal())
-	_gold_label = UiKit.label("", 19, UiKit.INK, {"bold": true})
+	_gold_label = UiKitRef.label("", 19, UiKitRef.INK, {"bold": true})
 	_gold_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	header.add_child(_gold_label)
-	var close_btn := UiKit.button("Close  [Esc]", Vector2(132, 40), false, 15)
+	var close_btn := UiKitRef.button("Close  [Esc]", Vector2(132, 40), false, 15)
 	close_btn.pressed.connect(close)
 	header.add_child(close_btn)
 
-	_subtitle_label = UiKit.label("", 16, COL_INK_SOFT,
+	_subtitle_label = UiKitRef.label("", 16, COL_INK_SOFT,
 		{"serif": true, "italic": true})
 	col.add_child(_subtitle_label)
-	col.add_child(UiKit.gold_rule())
+	col.add_child(UiKitRef.gold_rule())
 
 	# Body: list (left) + parchment detail (right)
 	var body := HBoxContainer.new()
@@ -476,7 +477,7 @@ func _build() -> void:
 	left.custom_minimum_size.x = 408
 	left.add_theme_constant_override("separation", 8)
 	body.add_child(left)
-	_list_title = UiKit.label("", 15, COL_BRONZE,
+	_list_title = UiKitRef.label("", 15, COL_BRONZE,
 		{"title": true, "weight": 700, "spacing": 2.0})
 	left.add_child(_list_title)
 	var wood := PanelContainer.new()
@@ -491,7 +492,7 @@ func _build() -> void:
 	_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list_box.add_theme_constant_override("separation", 6)
 	_list_scroll.add_child(_list_box)
-	_free_brew_button = UiKit.button("", Vector2(408, 44), true, 15)
+	_free_brew_button = UiKitRef.button("", Vector2(408, 44), true, 15)
 	_free_brew_button.pressed.connect(_on_free_brew)
 	left.add_child(_free_brew_button)
 
@@ -499,7 +500,7 @@ func _build() -> void:
 	detail_panel.add_theme_stylebox_override("panel", _detail_sheet_style())
 	detail_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.add_child(detail_panel)
-	detail_panel.add_child(UiKit.corner_brackets(COL_BRONZE))
+	detail_panel.add_child(UiKitRef.corner_brackets(COL_BRONZE))
 	var dmargin := MarginContainer.new()
 	for side in ["margin_left", "margin_right", "margin_top", "margin_bottom"]:
 		dmargin.add_theme_constant_override(side, 20)
@@ -508,7 +509,7 @@ func _build() -> void:
 	_detail_box.add_theme_constant_override("separation", 7)
 	dmargin.add_child(_detail_box)
 
-	var footer := UiKit.label(
+	var footer := UiKitRef.label(
 		"[Esc] or [E] close  ·  red means missing  ·  crafting is free, upgrades cost gold + materials",
 		13, COL_INK_SOFT, {"align": HORIZONTAL_ALIGNMENT_CENTER})
 	col.add_child(footer)
@@ -564,16 +565,16 @@ func _build_recipe_list() -> void:
 	for recipe_id in ids:
 		var recipe: Dictionary = Economy.RECIPES[recipe_id]
 		var check: Dictionary = Economy.can_cook(recipe_id, _inventory())
-		var ready := bool(check.get("ok", false))
+		var can_craft := bool(check.get("ok", false))
 		var marker := "▸ " if recipe_id == _selected_recipe else "   "
-		var status := "✓ Ready" if ready else "✗ Missing ingredients"
-		var btn := UiKit.button(
+		var status := "✓ Ready" if can_craft else "✗ Missing ingredients"
+		var btn := UiKitRef.button(
 			"%s%s · %s\n%s  ·  +%d XP  ·  owned x%d" % [marker,
 				_recipe_category(recipe_id), str(recipe.name), status,
 				int(recipe.xp), _owned(str(recipe.result))],
 			Vector2(392, 56), recipe_id == _selected_recipe, 15)
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		if not ready and recipe_id != _selected_recipe:
+		if not can_craft and recipe_id != _selected_recipe:
 			btn.add_theme_color_override("font_color",
 				Color(0.72, 0.66, 0.58))
 		var rid: String = recipe_id
@@ -586,20 +587,20 @@ func _build_recipe_list() -> void:
 func _build_recipe_detail() -> void:
 	var recipe: Dictionary = Economy.RECIPES.get(_selected_recipe, {})
 	if recipe.is_empty():
-		_detail_box.add_child(UiKit.label("No recipe selected.", 17,
-			UiKit.INK, {"serif": true}))
+		_detail_box.add_child(UiKitRef.label("No recipe selected.", 17,
+			UiKitRef.INK, {"serif": true}))
 		return
 	var result_id := str(recipe.result)
 	var result_def: Dictionary = Economy.item_def(result_id)
 	_detail_title(str(recipe.name))
-	_detail_box.add_child(UiKit.label(
+	_detail_box.add_child(UiKitRef.label(
 		"%s  ·  you carry x%d  ·  +%d XP" % [_recipe_category(_selected_recipe),
 			_owned(result_id), int(recipe.xp)],
 		15, COL_INK_SOFT, {"serif": true, "italic": true}))
-	_detail_box.add_child(UiKit.label(str(result_def.get("desc", "")), 16,
-		UiKit.INK, {"serif": true, "wrap": true}))
+	_detail_box.add_child(UiKitRef.label(str(result_def.get("desc", "")), 16,
+		UiKitRef.INK, {"serif": true, "wrap": true}))
 	_detail_box.add_child(_spacer(4))
-	_detail_box.add_child(UiKit.label("INGREDIENTS", 14, COL_INK_SOFT,
+	_detail_box.add_child(UiKitRef.label("INGREDIENTS", 14, COL_INK_SOFT,
 		{"title": true, "weight": 700, "spacing": 2.0}))
 	for item_id in recipe.ingredients:
 		_detail_box.add_child(_requirement_row(str(item_id),
@@ -608,9 +609,9 @@ func _build_recipe_detail() -> void:
 	_detail_box.add_child(_spacer(0, true))
 	_feedback_row()
 	var check: Dictionary = Economy.can_cook(_selected_recipe, _inventory())
-	var ready := bool(check.get("ok", false))
-	var action := UiKit.button(
-		"Craft %s" % str(recipe.name) if ready else "Missing ingredients",
+	var can_craft := bool(check.get("ok", false))
+	var action := UiKitRef.button(
+		"Craft %s" % str(recipe.name) if can_craft else "Missing ingredients",
 		Vector2(0, 52), true, 18)
 	action.pressed.connect(func() -> void: try_craft(_selected_recipe))
 	_detail_box.add_child(action)
@@ -624,7 +625,7 @@ func _build_track_list() -> void:
 		var stat := "Damage x%.2f" % float(tier_def.damage_mult) \
 			if track == "weapon" else \
 			"Defense +%d" % int(tier_def.defense_bonus)
-		var btn := UiKit.button(
+		var btn := UiKitRef.button(
 			"%s%s — %s\nTier %d · %s · %s" % [marker,
 				"Weapon" if track == "weapon" else "Armour",
 				weapon_label_text if track == "weapon" else armour_label_text,
@@ -636,15 +637,15 @@ func _build_track_list() -> void:
 			_play_sfx("res://assets/audio/sfx/ui_click.ogg", 1.0, -14.0)
 			select_track(t))
 		_list_box.add_child(btn)
-	_list_box.add_child(UiKit.label(
+	_list_box.add_child(UiKitRef.label(
 		"Both tracks share Halla's tier ladder (0–5).\nRunes socket separately at the smithy.",
-		14, UiKit.TEXT_DIM, {"serif": true, "italic": true, "wrap": true}))
+		14, UiKitRef.TEXT_DIM, {"serif": true, "italic": true, "wrap": true}))
 	var ladder_lines: Array = ["TIER LADDER"]
 	for t in Economy.UPGRADE_TIERS:
 		ladder_lines.append("Tier %d · %s — Damage x%.2f · Defense +%d" % [
 			int(t.tier), str(t.name), float(t.damage_mult),
 			int(t.defense_bonus)])
-	var ladder := UiKit.label("\n".join(ladder_lines), 14, UiKit.TEXT_DIM,
+	var ladder := UiKitRef.label("\n".join(ladder_lines), 14, UiKitRef.TEXT_DIM,
 		{"serif": true})
 	ladder.add_theme_constant_override("line_spacing", 2)
 	_list_box.add_child(ladder)
@@ -659,24 +660,24 @@ func _build_upgrade_detail() -> void:
 		"Weapon" if track == "weapon" else "Armour",
 		weapon_label_text if track == "weapon" else armour_label_text])
 	if not bool(quote.get("ok", false)):
-		_detail_box.add_child(UiKit.label(
+		_detail_box.add_child(UiKitRef.label(
 			"Tier %d · %s — the finest tier. Nothing left to teach it." % [
-				tier, str(cur.name)], 17, UiKit.INK, {"serif": true, "wrap": true}))
+				tier, str(cur.name)], 17, UiKitRef.INK, {"serif": true, "wrap": true}))
 		_stat_lines(track, cur, cur)
 		_detail_box.add_child(_spacer(0, true))
 		_feedback_row()
-		var done := UiKit.button("Finest tier reached", Vector2(0, 52), false, 17)
+		var done := UiKitRef.button("Finest tier reached", Vector2(0, 52), false, 17)
 		done.disabled = true
 		_detail_box.add_child(done)
 		return
 	var nxt: Dictionary = Economy.UPGRADE_TIERS[int(quote.next_tier)]
-	_detail_box.add_child(UiKit.label(
+	_detail_box.add_child(UiKitRef.label(
 		"Tier %d · %s   →   Tier %d · %s" % [tier, str(cur.name),
 			int(quote.next_tier), str(nxt.name)],
-		17, UiKit.INK, {"serif": true, "bold": true}))
+		17, UiKitRef.INK, {"serif": true, "bold": true}))
 	_stat_lines(track, cur, nxt)
 	_detail_box.add_child(_spacer(4))
-	_detail_box.add_child(UiKit.label("MATERIALS & COST", 14, COL_INK_SOFT,
+	_detail_box.add_child(UiKitRef.label("MATERIALS & COST", 14, COL_INK_SOFT,
 		{"title": true, "weight": 700, "spacing": 2.0}))
 	for item_id in quote.materials:
 		_detail_box.add_child(_requirement_row(str(item_id),
@@ -688,7 +689,7 @@ func _build_upgrade_detail() -> void:
 	for item_id in quote.materials:
 		if _owned(str(item_id)) < int(quote.materials[item_id]):
 			afford = false
-	var action := UiKit.button(
+	var action := UiKitRef.button(
 		"Upgrade to %s — %d gold" % [str(nxt.name), int(quote.cost_gold)]
 			if afford else "Missing materials or gold",
 		Vector2(0, 52), true, 18)
@@ -713,7 +714,7 @@ func _stat_lines(track: String, cur: Dictionary, nxt: Dictionary) -> void:
 
 
 func _detail_title(text: String) -> void:
-	_detail_box.add_child(UiKit.label(text, 24, UiKit.INK,
+	_detail_box.add_child(UiKitRef.label(text, 24, UiKitRef.INK,
 		{"title": true, "weight": 700, "spacing": 0.5}))
 
 
@@ -722,19 +723,19 @@ func _requirement_row(item_id: String, needed: int) -> HBoxContainer:
 	var enough := owned >= needed
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
-	var name_label := UiKit.label(
+	var name_label := UiKitRef.label(
 		"%s %s" % ["✓" if enough else "✗", _item_name(item_id)],
-		17, UiKit.INK, {"serif": true})
+		17, UiKitRef.INK, {"serif": true})
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
-	row.add_child(UiKit.label("%d / %d" % [owned, needed], 17,
+	row.add_child(UiKitRef.label("%d / %d" % [owned, needed], 17,
 		COL_ENOUGH if enough else COL_MISSING, {"bold": true}))
 	return row
 
 
 func _source_hint(item_id: String) -> void:
 	if SOURCE_HINTS.has(item_id):
-		var hint := UiKit.label("      " + str(SOURCE_HINTS[item_id]), 13,
+		var hint := UiKitRef.label("      " + str(SOURCE_HINTS[item_id]), 13,
 			COL_INK_SOFT, {"serif": true, "italic": true, "wrap": true})
 		_detail_box.add_child(hint)
 
@@ -743,11 +744,11 @@ func _gold_row(cost: int) -> HBoxContainer:
 	var enough := _gold() >= cost
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
-	var name_label := UiKit.label("%s Gold" % ("✓" if enough else "✗"),
-		17, UiKit.INK, {"serif": true})
+	var name_label := UiKitRef.label("%s Gold" % ("✓" if enough else "✗"),
+		17, UiKitRef.INK, {"serif": true})
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
-	row.add_child(UiKit.label("%d / %d" % [_gold(), cost], 17,
+	row.add_child(UiKitRef.label("%d / %d" % [_gold(), cost], 17,
 		COL_ENOUGH if enough else COL_MISSING, {"bold": true}))
 	return row
 
@@ -755,17 +756,17 @@ func _gold_row(cost: int) -> HBoxContainer:
 func _stat_row(label_text: String, before: String, after: String) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
-	var name_label := UiKit.label(label_text, 16, UiKit.INK, {"serif": true})
+	var name_label := UiKitRef.label(label_text, 16, UiKitRef.INK, {"serif": true})
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
 	var changed := before != after
-	row.add_child(UiKit.label("%s  →  %s" % [before, after], 17,
+	row.add_child(UiKitRef.label("%s  →  %s" % [before, after], 17,
 		COL_ENOUGH if changed else COL_INK_SOFT, {"bold": changed}))
 	return row
 
 
 func _feedback_row() -> void:
-	var label := UiKit.label(_feedback_text, 16,
+	var label := UiKitRef.label(_feedback_text, 16,
 		COL_ENOUGH if _feedback_good else COL_MISSING,
 		{"serif": true, "italic": true, "wrap": true})
 	label.custom_minimum_size.y = 44
@@ -810,7 +811,7 @@ func _on_free_brew() -> void:
 func _celebrate(text: String, color: Color) -> void:
 	if _root == null:
 		return
-	var float_label := UiKit.label(text, 24, color,
+	var float_label := UiKitRef.label(text, 24, color,
 		{"title": true, "weight": 700, "outline": 5,
 			"align": HORIZONTAL_ALIGNMENT_CENTER})
 	float_label.size = Vector2(420, 36)

@@ -15,7 +15,7 @@ extends RefCounted
 ##   trail.start()  # on swing start; trail.stop() on swing end
 
 ## Global particle budget multiplier (settings quality): 0.4 low / 1.0 high.
-static var quality_scale := 1.0
+static var quality_scale := 0.85  # UHD default; auto-quality overrides
 
 const PARRY_WINDOW := 0.18          ## seconds after block press that parries
 const PARRY_STAGGER := 1.6          ## enemy stagger seconds on parry
@@ -468,11 +468,11 @@ class ComboTracker:
 		_last_hit = now
 		hits += 1
 		score += damage * (2.0 if crit else 1.0) + (40.0 if kill else 0.0)
-		var rank := CombatFX.rank_for(hits, score)
-		if "DCBAS".find(rank) > "DCBAS".find(best_rank):
-			best_rank = rank
-		return {"hits": hits, "score": score, "rank": rank,
-			"multiplier": CombatFX.rank_multiplier(rank)}
+		var rank_name := CombatFX.rank_for(hits, score)
+		if "DCBAS".find(rank_name) > "DCBAS".find(best_rank):
+			best_rank = rank_name
+		return {"hits": hits, "score": score, "rank": rank_name,
+			"multiplier": CombatFX.rank_multiplier(rank_name)}
 
 	func tick(now: float) -> bool:  # returns true if combo just expired
 		if hits > 0 and now - _last_hit > CombatFX.COMBO_WINDOW:

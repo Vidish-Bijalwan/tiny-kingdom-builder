@@ -10,17 +10,17 @@ extends Node3D
 ##        infinite), enterable houses, boss -> portal -> next floor (repeatable).
 
 const WV = preload("res://scripts/world_visuals.gd")
-const CombatFX = preload("res://scripts/combat_fx.gd")
-const AudioDirector = preload("res://scripts/audio_director.gd")
-const BBQuests = preload("res://scripts/quests.gd")
-const BBWeather = preload("res://scripts/weather.gd")
-const BBAchievements = preload("res://scripts/achievements.gd")
-const BBEconomy = preload("res://scripts/economy.gd")
-const BBSaveSystem = preload("res://scripts/save_system.gd")
-const UiKit = preload("res://scripts/ui_kit.gd")
-const BBShopScreen = preload("res://scripts/shop_screen.gd")
+const CombatFXRef = preload("res://scripts/combat_fx.gd")
+const AudioDirectorRef = preload("res://scripts/audio_director.gd")
+const BBQuestsRef = preload("res://scripts/quests.gd")
+const BBWeatherRef = preload("res://scripts/weather.gd")
+const BBAchievementsRef = preload("res://scripts/achievements.gd")
+const BBEconomyRef = preload("res://scripts/economy.gd")
+const BBSaveSystemRef = preload("res://scripts/save_system.gd")
+const UiKitRef = preload("res://scripts/ui_kit.gd")
+const BBShopScreenRef = preload("res://scripts/shop_screen.gd")
 const BBCraftingScreen = preload("res://scripts/crafting_screen.gd")
-const BBSkillTree = preload("res://scripts/skill_tree.gd")
+const BBSkillTreeRef = preload("res://scripts/skill_tree.gd")
 const SC = preload("res://scripts/scale_config.gd")
 const Terrain = preload("res://scripts/terrain.gd")
 var cave_lights: Array = []
@@ -86,6 +86,9 @@ var inside_house: Dictionary = {}
 var chunks := {}  # Vector2i -> {node, colliders: Array}
 var _chunk_queue: Array = []
 var _chunk_timer := 0.0
+var _lod_timer := 0.0
+var _interact_timer := 0.0
+var _interact_prompt := ""
 var wild_enemy_cap := 10
 var floor_zones := {}  # floor_num -> {center, portal_pos, return_pos}
 var loot: Array = []  # {node, kind, amount, vel, state, base_y}
@@ -209,8 +212,8 @@ var audio
 var quests
 var weather
 var achievements
-var combo_tracker = CombatFX.ComboTracker.new()
-var auto_quality = UiKit.AutoQuality.new(2, 60.0)
+var combo_tracker = CombatFXRef.ComboTracker.new()
+var auto_quality = UiKitRef.AutoQuality.new(2, 60.0)
 var ui_layer: CanvasLayer
 var fps_widget: Control
 var pause_screen: Control
@@ -295,22 +298,22 @@ func _ready() -> void:
 
 
 func _init_swarm_systems() -> void:
-	audio = AudioDirector.new()
+	audio = AudioDirectorRef.new()
 	add_child(audio)
 	audio.set_music_context("town")
-	quests = BBQuests.new()
-	weather = BBWeather.new()
-	achievements = BBAchievements.new()
+	quests = BBQuestsRef.new()
+	weather = BBWeatherRef.new()
+	achievements = BBAchievementsRef.new()
 	rain_particles = weather.build_rain_particles()
 	add_child(rain_particles)
 	ui_layer = CanvasLayer.new()
 	ui_layer.layer = 9
 	add_child(ui_layer)
-	fps_widget = UiKit.make_fps_widget(auto_quality)
+	fps_widget = UiKitRef.make_fps_widget(auto_quality)
 	fps_widget.position = Vector2(14, 640)
 	fps_widget.visible = false
 	ui_layer.add_child(fps_widget)
-	shop_screen = BBShopScreen.new()
+	shop_screen = BBShopScreenRef.new()
 	ui_layer.add_child(shop_screen)
 	shop_screen.transaction.connect(func(_r): _update_hud())
 	shop_screen.closed.connect(func(_v): _refresh_panel_hud())
@@ -319,7 +322,7 @@ func _init_swarm_systems() -> void:
 	crafting_screen.free_brew_requested.connect(_on_free_brew)
 	crafting_screen.closed.connect(func(): _refresh_panel_hud(); _update_hud())
 	crafting_screen.upgraded.connect(func(_t, _n): _update_hud())
-	skill_tree = BBSkillTree.new(level)
+	skill_tree = BBSkillTreeRef.new(level)
 	skill_mods = skill_tree.modifiers()
 	skill_tree.modifiers_changed.connect(func(m): skill_mods = m; _apply_character_stats())
 	skill_tree_screen = skill_tree.make_screen({
@@ -405,6 +408,7 @@ func _mat(color: Color) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = 0.85
+	m.metallic_specular = 0.2
 	_mat_cache[key] = m
 	return m
 
@@ -477,13 +481,13 @@ func _build_world() -> void:
 	env_node.environment = env
 	environment_ref = env
 	add_child(env_node)
-	WV.apply_environment(env, null)
 
 	sun_light = DirectionalLight3D.new()
 	sun_light.light_energy = 0.62
 	sun_light.shadow_enabled = true
-	sun_light.directional_shadow_max_distance = 140.0
+	sun_light.directional_shadow_max_distance = 100.0
 	add_child(sun_light)
+	WV.apply_environment(env, sun_light)
 	moon_light = DirectionalLight3D.new()
 	moon_light.light_color = Color(0.55, 0.65, 0.9)
 	moon_light.light_energy = 0.0
@@ -664,15 +668,15 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 	house.door_pivot = pivot
 	house.door_pos = _house_world(house, Vector3(0, 0, 4.6))
 	# Sign above the door.
-	var sign := Label3D.new()
-	sign.text = house_name.to_upper()
-	sign.font_size = 72
-	sign.pixel_size = 0.0075
-	sign.modulate = Color(1.0, 0.93, 0.78)
-	sign.outline_size = 10
-	sign.outline_modulate = Color(0.15, 0.08, 0.04, 0.9)
-	sign.position = Vector3(0, 3.15, 4.45)
-	root.add_child(sign)
+	var sign_node := Label3D.new()
+	sign_node.text = house_name.to_upper()
+	sign_node.font_size = 72
+	sign_node.pixel_size = 0.0075
+	sign_node.modulate = Color(1.0, 0.93, 0.78)
+	sign_node.outline_size = 10
+	sign_node.outline_modulate = Color(0.15, 0.08, 0.04, 0.9)
+	sign_node.position = Vector3(0, 3.15, 4.45)
+	root.add_child(sign_node)
 	_build_house_interior(root, house, house_name)
 	# Wall colliders sampled along each wall; door gap left open, the closed
 	# door itself blocks via a door collider that deactivates when open.
@@ -817,7 +821,9 @@ func _update_chunks(delta: float) -> void:
 				chunks[coord].node.queue_free()
 				chunks.erase(coord)
 	# LOD refresh queue (time-sliced: one rebuild per frame).
-	if _chunk_timer <= 0.0:
+	_lod_timer -= delta
+	if _lod_timer <= 0.0:
+		_lod_timer = 0.5
 		var pc := _chunk_of(player.position)
 		for coord in chunks:
 			var want := Terrain.lod_for_distance(maxi(absi(coord.x - pc.x), absi(coord.y - pc.y)))
@@ -837,7 +843,7 @@ func _update_chunks(delta: float) -> void:
 				chunks[lc].node.add_child(mi)
 				chunks[lc].terrain = mi
 				chunks[lc].lod = want2
-	var budget := 2
+	var budget := 1
 	while budget > 0 and not _chunk_queue.is_empty():
 		var coord: Vector2i = _chunk_queue.pop_front()
 		if not chunks.has(coord):
@@ -1059,16 +1065,16 @@ func _build_floor_zone(n: int) -> Dictionary:
 		BaseMaterial3D.TRANSPARENCY_ALPHA
 	(portal.mesh.material as StandardMaterial3D).shading_mode = \
 		BaseMaterial3D.SHADING_MODE_UNSHADED
-	var sign := Label3D.new()
-	sign.text = "GATE TO FLOOR %d\nDefeat the Floor Boss to open" % (n + 1)
-	sign.font_size = 64
-	sign.pixel_size = 0.01
-	sign.modulate = Color(1.0, 0.92, 0.75)
-	sign.outline_size = 10
-	sign.outline_modulate = Color(0, 0, 0, 0.75)
-	sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	sign.position = Vector3(0, 8.6, -50)
-	root.add_child(sign)
+	var sign_node := Label3D.new()
+	sign_node.text = "GATE TO FLOOR %d\nDefeat the Floor Boss to open" % (n + 1)
+	sign_node.font_size = 64
+	sign_node.pixel_size = 0.01
+	sign_node.modulate = Color(1.0, 0.92, 0.75)
+	sign_node.outline_size = 10
+	sign_node.outline_modulate = Color(0, 0, 0, 0.75)
+	sign_node.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sign_node.position = Vector3(0, 8.6, -50)
+	root.add_child(sign_node)
 	# Return portal to town.
 	var ret := _box(root, Vector3(10, 2.2, 38), Vector3(3.2, 4.4, 0.25),
 		Color(0.3, 0.8, 0.55, 0.45))
@@ -1369,7 +1375,7 @@ func _level_up_moment() -> void:
 		Vector3(0, 2.5, 0), 0.8)
 	_flash_light(player.position + Vector3(0, 2.2, 0), Color(1.0, 0.88, 0.45),
 		3.6, 13.0, 0.7)
-	CombatFX.level_up_burst(self, player.position)
+	CombatFXRef.level_up_burst(self, player.position)
 	_play_sfx("levelup")
 
 
@@ -1483,10 +1489,10 @@ func _nearest_interact() -> Dictionary:
 		var d_shop: float = player.position.distance_to(counter_pos)
 		if d_shop < 3.2 and d_shop < best_dist:
 			best_dist = d_shop
-			var v := BBEconomy.vendor_def(vendor_id)
+			var v := BBEconomyRef.vendor_def(vendor_id)
 			best = {"kind": "shop", "vendor_id": vendor_id,
 				"prompt": "[E] Trade — %s" % v.name
-					if BBEconomy.is_open(vendor_id, time_of_day)
+					if BBEconomyRef.is_open(vendor_id, time_of_day)
 					else "%s is closed for the night" % v.name}
 	if floor_num > 1 and floor_zones.has(floor_num):
 		var d_ret: float = player.position.distance_to(floor_zones[floor_num].return_pos)
@@ -1668,11 +1674,11 @@ func _code_weapon(code: String) -> Node3D:
 	var root := Node3D.new()
 	root.rotation.y = PI  # match KayKit sword orientation in handslot.r
 	var steel := Color(0.78, 0.82, 0.88)
-	var gold := Color(0.85, 0.62, 0.22)
+	var gold_col := Color(0.85, 0.62, 0.22)
 	var dark := Color(0.14, 0.12, 0.14)
 	match code:
 		"ember_katana":
-			# Glowing red-orange blade, black/red handle, gold fittings.
+			# Glowing red-orange blade, black/red handle, gold_col fittings.
 			var blade := _box(root, Vector3(0, 0.92, 0), Vector3(0.055, 1.18, 0.13), Color.WHITE)
 			var bm := _emissive(Color(1.0, 0.32, 0.1), 2.4)
 			blade.mesh.material = bm
@@ -1680,7 +1686,7 @@ func _code_weapon(code: String) -> Node3D:
 			var tip := _box(root, Vector3(0, 1.56, 0.02), Vector3(0.05, 0.16, 0.11), Color.WHITE)
 			tip.mesh.material = bm
 			tip.rotation.x = 0.35
-			_box(root, Vector3(0, 0.3, 0), Vector3(0.2, 0.06, 0.2), gold)
+			_box(root, Vector3(0, 0.3, 0), Vector3(0.2, 0.06, 0.2), gold_col)
 			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.3, 0.09), dark)
 			for i in 3:
 				_box(root, Vector3(0, 0.05 + i * 0.1, 0.05), Vector3(0.1, 0.05, 0.02),
@@ -1692,12 +1698,12 @@ func _code_weapon(code: String) -> Node3D:
 			glow_mats.append(bm)
 			for side in [-1.0, 1.0]:
 				var wing := _box(root, Vector3(side * 0.24, 0.36, 0),
-					Vector3(0.42, 0.09, 0.12), gold)
+					Vector3(0.42, 0.09, 0.12), gold_col)
 				wing.rotation.z = side * 0.45
 			var gem := _sphere(root, Vector3(0, 0.34, 0.1), 0.09, Color.WHITE)
 			gem.mesh.material = _emissive(Color(0.25, 0.55, 1.0), 2.2)
 			_box(root, Vector3(0, 0.14, 0), Vector3(0.1, 0.34, 0.1), Color(0.3, 0.2, 0.12))
-			_sphere(root, Vector3(0, -0.06, 0), 0.09, gold)
+			_sphere(root, Vector3(0, -0.06, 0), 0.09, gold_col)
 		"rune_shortsword":
 			var blade := _box(root, Vector3(0, 0.78, 0), Vector3(0.06, 0.92, 0.17), Color.WHITE)
 			var bm := _emissive(Color(0.2, 0.85, 0.8), 1.5)
@@ -1708,7 +1714,7 @@ func _code_weapon(code: String) -> Node3D:
 					Vector3(0.05, 0.12, 0.02), Color.WHITE)
 				rune.mesh.material = _emissive(Color(0.7, 1.0, 0.95), 2.6)
 				rune.rotation.z = 0.5 if i % 2 == 0 else -0.5
-			_box(root, Vector3(0, 0.3, 0), Vector3(0.34, 0.07, 0.12), gold)
+			_box(root, Vector3(0, 0.3, 0), Vector3(0.34, 0.07, 0.12), gold_col)
 			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.28, 0.09), Color(0.35, 0.22, 0.12))
 			var pommel := _sphere(root, Vector3(0, -0.05, 0), 0.08, Color.WHITE)
 			pommel.mesh.material = _emissive(Color(0.2, 0.9, 0.85), 2.0)
@@ -1732,7 +1738,7 @@ func _code_weapon(code: String) -> Node3D:
 			var rune := _box(root, Vector3(0, 0.62, 0.075), Vector3(0.03, 0.42, 0.02), Color.WHITE)
 			rune.mesh.material = _emissive(Color(1.0, 0.25, 0.2), 2.4)
 			glow_mats.append(rune.mesh.material)
-			_box(root, Vector3(0, 0.28, 0), Vector3(0.3, 0.06, 0.1), gold)
+			_box(root, Vector3(0, 0.28, 0), Vector3(0.3, 0.06, 0.1), gold_col)
 			_box(root, Vector3(0, 0.13, 0), Vector3(0.08, 0.26, 0.08), dark)
 		"amethyst_axe":
 			_box(root, Vector3(0, 0.6, 0), Vector3(0.09, 1.4, 0.09), Color(0.3, 0.2, 0.14))
@@ -1741,7 +1747,7 @@ func _code_weapon(code: String) -> Node3D:
 			head.mesh.material = hm
 			glow_mats.append(hm)
 			_box(root, Vector3(0, 1.18, -0.3), Vector3(0.09, 0.6, 0.45), Color.WHITE).mesh.material = hm
-			_sphere(root, Vector3(0, 1.18, 0), 0.13, gold)
+			_sphere(root, Vector3(0, 1.18, 0), 0.13, gold_col)
 		"dark_rune_sword":
 			_box(root, Vector3(0, 0.95, 0), Vector3(0.06, 1.3, 0.17), Color(0.13, 0.13, 0.18))
 			for i in 4:
@@ -1755,7 +1761,7 @@ func _code_weapon(code: String) -> Node3D:
 			_box(root, Vector3(0, 0.12, 0), Vector3(0.09, 0.3, 0.09), dark)
 		"ember_lance":
 			_box(root, Vector3(0, 0.85, 0), Vector3(0.08, 2.1, 0.08), Color(0.16, 0.12, 0.14))
-			var blade := _box(root, Vector3(0, 2.05, 0), Vector3(0.06, 0.75, 0.22), Color(0.2, 0.16, 0.2))
+			var _blade := _box(root, Vector3(0, 2.05, 0), Vector3(0.06, 0.75, 0.22), Color(0.2, 0.16, 0.2))
 			var core := _sphere(root, Vector3(0, 1.72, 0), 0.14, Color.WHITE)
 			core.mesh.material = _emissive(Color(1.0, 0.35, 0.12), 2.8)
 			glow_mats.append(core.mesh.material)
@@ -1782,7 +1788,7 @@ func _code_weapon(code: String) -> Node3D:
 			var tip := _box(root, Vector3(0, 1.72, 0), Vector3(0.05, 0.18, 0.15), Color.WHITE)
 			tip.mesh.material = bm
 			tip.rotation.x = 0.3
-			_box(root, Vector3(0, 0.3, 0), Vector3(0.42, 0.08, 0.13), gold)
+			_box(root, Vector3(0, 0.3, 0), Vector3(0.42, 0.08, 0.13), gold_col)
 			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.3, 0.09), dark)
 			var gem := _sphere(root, Vector3(0, 0.3, 0.09), 0.07, Color.WHITE)
 			gem.mesh.material = _emissive(blade_color.lightened(0.3), 2.4)
@@ -1790,7 +1796,7 @@ func _code_weapon(code: String) -> Node3D:
 			_box(root, Vector3(0, 0.62, 0), Vector3(0.09, 1.45, 0.09), Color(0.4, 0.27, 0.15))
 			_box(root, Vector3(0, 1.32, 0), Vector3(0.34, 0.42, 0.72), steel)
 			for side in [-1.0, 1.0]:
-				_box(root, Vector3(0, 1.32, side * 0.4), Vector3(0.38, 0.46, 0.1), gold)
+				_box(root, Vector3(0, 1.32, side * 0.4), Vector3(0.38, 0.46, 0.1), gold_col)
 			var rune := _sphere(root, Vector3(0.19, 1.32, 0), 0.09, Color.WHITE)
 			rune.mesh.material = _emissive(Color(1.0, 0.6, 0.25), 2.0)
 			glow_mats.append(rune.mesh.material)
@@ -1861,7 +1867,7 @@ func _code_shield(code: String) -> Node3D:
 func _code_helmet(code: String) -> Node3D:
 	var root := Node3D.new()
 	var steel := Color(0.72, 0.76, 0.82)
-	var gold := Color(0.85, 0.62, 0.22)
+	var gold_col := Color(0.85, 0.62, 0.22)
 	match code:
 		"great_helm":
 			var helm := MeshInstance3D.new()
@@ -1882,12 +1888,12 @@ func _code_helmet(code: String) -> Node3D:
 			bm2.outer_radius = 0.36
 			bm2.rings = 18
 			bm2.ring_segments = 6
-			bm2.material = _mat(gold)
+			bm2.material = _mat(gold_col)
 			band.mesh = bm2
 			band.rotation.x = PI / 2.0
 			band.position.y = 0.6
 			root.add_child(band)
-			_box(root, Vector3(0, 0.68, 0), Vector3(0.1, 0.12, 0.55), gold)
+			_box(root, Vector3(0, 0.68, 0), Vector3(0.1, 0.12, 0.55), gold_col)
 		"hood":
 			var hood := _sphere(root, Vector3(0, 0.36, -0.05), 0.4, Color(0.24, 0.32, 0.28))
 			hood.scale = Vector3(1.0, 1.12, 1.05)
@@ -1909,7 +1915,7 @@ func _code_helmet(code: String) -> Node3D:
 			bm2.outer_radius = 0.33
 			bm2.rings = 20
 			bm2.ring_segments = 6
-			bm2.material = _mat(gold)
+			bm2.material = _mat(gold_col)
 			band.mesh = bm2
 			band.rotation.x = PI / 2.0 - 0.18
 			band.position.y = 0.52
@@ -1975,14 +1981,14 @@ func _apply_gear() -> void:
 	var weapon: Dictionary = WEAPON_REGISTRY[clampi(appearance.weapon, 0, WEAPON_REGISTRY.size() - 1)]
 	var shield: Dictionary = SHIELD_REGISTRY[clampi(appearance.shield, 0, SHIELD_REGISTRY.size() - 1)]
 	var helmet: Dictionary = HELMET_REGISTRY[clampi(appearance.helmet, 0, HELMET_REGISTRY.size() - 1)]
-	var show := {}
+	var show_set := {}
 	if weapon.has("node"):
-		show[weapon.node] = true
+		show_set[weapon.node] = true
 	if weapon.has("nodes"):
 		for n in weapon.nodes:
-			show[n] = true
+			show_set[n] = true
 	if shield.get("kind", "") == "node":
-		show[shield.node] = true
+		show_set[shield.node] = true
 	var attachments := ["1H_Sword", "1H_Sword_Offhand", "2H_Sword", "Round_Shield",
 		"Badge_Shield", "Rectangle_Shield", "Spike_Shield", "Knife", "Knife_Offhand",
 		"1H_Crossbow", "2H_Crossbow", "Throwable", "1H_Axe", "2H_Axe", "Staff", "Wand",
@@ -1990,7 +1996,7 @@ func _apply_gear() -> void:
 	for node_name in attachments:
 		var node := player_model.find_child(node_name, true, false)
 		if node:
-			node.visible = show.has(node_name)
+			node.visible = show_set.has(node_name)
 	# Remove previously attached code gear.
 	for gear_name in ["CodeWeapon", "CodeShield", "CodeHelmet", "PauldronL", "PauldronR", "RoninHair"]:
 		var old := player_model.find_child(gear_name, true, false)
@@ -2230,15 +2236,15 @@ func _stone_gate(parent: Node, pos: Vector3, rot_y: float, gate_name: String) ->
 		colliders.append({"pos": pos + Basis(Vector3.UP, rot_y) * Vector3(side * 3.1, 0, 0),
 			"radius": 1.0})
 	_box(root, Vector3(0, 5.6, 0), Vector3(7.8, 1.1, 1.6), stone)
-	var sign := Label3D.new()
-	sign.text = gate_name
-	sign.font_size = 64
-	sign.pixel_size = 0.009
-	sign.modulate = Color(1.0, 0.93, 0.78)
-	sign.outline_size = 9
-	sign.outline_modulate = Color(0.12, 0.08, 0.04, 0.9)
-	sign.position = Vector3(0, 6.7, 0)
-	root.add_child(sign)
+	var sign_node := Label3D.new()
+	sign_node.text = gate_name
+	sign_node.font_size = 64
+	sign_node.pixel_size = 0.009
+	sign_node.modulate = Color(1.0, 0.93, 0.78)
+	sign_node.outline_size = 9
+	sign_node.outline_modulate = Color(0.12, 0.08, 0.04, 0.9)
+	sign_node.position = Vector3(0, 6.7, 0)
+	root.add_child(sign_node)
 	var doors: Array = []
 	for side in [-1.0, 1.0]:
 		var pivot := Node3D.new()
@@ -2413,7 +2419,7 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 	palace_built = true
 	var stone := Color(0.78, 0.74, 0.68)
 	var stone_dark := Color(0.55, 0.52, 0.48)
-	var gold := Color(0.85, 0.62, 0.22)
+	var gold_col := Color(0.85, 0.62, 0.22)
 	var roof := Color(0.32, 0.28, 0.55)
 	# Courtyard + grand staircase up to the palace terrace (palace at z=-34).
 	_box(root, Vector3(0, 0.06, 8), Vector3(46, 0.12, 52), Color(0.6, 0.57, 0.52))
@@ -2467,7 +2473,7 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 		spire.mesh = sm
 		spire.position = Vector3(tx, tower_h + 7.3, -34)
 		root.add_child(spire)
-		_sphere(root, Vector3(tx, tower_h + 11.2, -34), 0.5, gold)
+		_sphere(root, Vector3(tx, tower_h + 11.2, -34), 0.5, gold_col)
 		colliders.append({"pos": centre + Vector3(tx, 0, -34), "radius": 4.4})
 	# Windows (emissive), banners, pillars inside, throne, chandeliers.
 	for wx in [-18, -13, -8, 8, 13, 18]:
@@ -2476,7 +2482,7 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 			win.mesh.material = _emissive(Color(1.0, 0.8, 0.5), 1.15)
 	for bx in [-6.5, 6.5]:
 		_box(root, Vector3(bx, 13.5, -32.8), Vector3(2.4, 8.5, 0.18), Color(0.55, 0.16, 0.2))
-		_sphere(root, Vector3(bx, 15.5, -32.6), 0.75, gold)
+		_sphere(root, Vector3(bx, 15.5, -32.6), 0.75, gold_col)
 	for px in [-15.0, -7.5, 7.5, 15.0]:
 		for pz in [-50.0, -42.0, -36.0]:
 			var pillar := MeshInstance3D.new()
@@ -2493,8 +2499,8 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 	# Throne on a dais + lore plaque + chandeliers.
 	_box(root, Vector3(0, 4.4, -52), Vector3(10, 1.0, 5), stone_dark)
 	_box(root, Vector3(0, 5.6, -52.5), Vector3(2.6, 1.4, 2.2), Color(0.55, 0.16, 0.2))
-	_box(root, Vector3(0, 8.6, -53.4), Vector3(2.8, 5.2, 0.6), gold)
-	_sphere(root, Vector3(0, 11.6, -53.4), 0.65, gold)
+	_box(root, Vector3(0, 8.6, -53.4), Vector3(2.8, 5.2, 0.6), gold_col)
+	_sphere(root, Vector3(0, 11.6, -53.4), 0.65, gold_col)
 	for cz in [-48.0, -40.0]:
 		var ring := MeshInstance3D.new()
 		var rm := TorusMesh.new()
@@ -2502,7 +2508,7 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 		rm.outer_radius = 2.0
 		rm.rings = 20
 		rm.ring_segments = 8
-		rm.material = _mat(gold)
+		rm.material = _mat(gold_col)
 		ring.mesh = rm
 		ring.rotation.x = PI / 2.0
 		ring.position = Vector3(0, 15.5, cz)
@@ -2663,17 +2669,17 @@ func _build_minimap(layer: CanvasLayer) -> void:
 	# Parchment minimap (custom-drawn, echoes the treasure map style).
 	minimap_canvas = load("res://scripts/map_canvas.gd").new()
 	minimap_canvas.mode = "minimap"
-	minimap_canvas.position = Vector2(1064, 14)
-	minimap_canvas.size = Vector2(200, 200)
+	minimap_canvas.position = Vector2(1114, 14)
+	minimap_canvas.size = Vector2(150, 150)
 	minimap_canvas.clip_contents = true
 	layer.add_child(minimap_canvas)
-	minimap_frame_ui = UiKit.make_minimap_frame(200.0)
-	minimap_frame_ui.position = Vector2(1064, 14)
-	minimap_frame_ui.size = Vector2(200, 200)
+	minimap_frame_ui = UiKitRef.make_minimap_frame(150.0)
+	minimap_frame_ui.position = Vector2(1114, 14)
+	minimap_frame_ui.size = Vector2(150, 150)
 	layer.add_child(minimap_frame_ui)
 	var click_area := Button.new()
-	click_area.position = Vector2(1064, 14)
-	click_area.size = Vector2(200, 200)
+	click_area.position = Vector2(1114, 14)
+	click_area.size = Vector2(150, 150)
 	click_area.modulate.a = 0.0
 	click_area.tooltip_text = "Open world map [M]"
 	click_area.pressed.connect(func() -> void:
@@ -2681,10 +2687,15 @@ func _build_minimap(layer: CanvasLayer) -> void:
 			_toggle_map(true))
 	layer.add_child(click_area)
 	# Hint in its own zone between minimap and quest panel (never under it).
-	_panel(layer, Vector2(1094, 214), Vector2(140, 24),
+	var hint_panel := _panel(layer, Vector2(1130, 168), Vector2(118, 22),
 		Color(0.05, 0.07, 0.1, 0.62))
-	minimap_hint = _label(layer, Vector2(1064, 216), 13)
-	minimap_hint.size = Vector2(200, 20)
+	minimap_hint = _label(layer, Vector2(1114, 170), 12)
+	minimap_hint.size = Vector2(150, 18)
+	if layer.has_meta("ui"):
+		var hud_ui: Dictionary = layer.get_meta("ui")
+		hud_ui["minimap_click"] = click_area
+		hud_ui["minimap_hint_panel"] = hint_panel
+	_layout_hud()
 	minimap_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	minimap_hint.text = "Click / [M] map"
 	minimap_hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.8))
@@ -3214,7 +3225,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 func _hurt_player(amount: float, from_dir: Vector3) -> void:
 	if dead or hurt_cooldown > 0.0 or dash_timer > 0.0:
 		return
-	if dodge_timer > 0.0 and CombatFX.dodge_invulnerable(0.42 - dodge_timer):
+	if dodge_timer > 0.0 and CombatFXRef.dodge_invulnerable(0.42 - dodge_timer):
 		_show_message("Dodged!")
 		return
 	hurt_cooldown = 0.5
@@ -3222,15 +3233,15 @@ func _hurt_player(amount: float, from_dir: Vector3) -> void:
 	if blocking:
 		var shield: Dictionary = SHIELD_REGISTRY[clampi(appearance.shield, 0, SHIELD_REGISTRY.size() - 1)]
 		var reduction := 0.78 if shield.kind != "none" else 0.45
-		var resolved: Dictionary = CombatFX.resolve_block(true, block_press_time, elapsed, reduction)
+		var resolved: Dictionary = CombatFXRef.resolve_block(true, block_press_time, elapsed, reduction)
 		dealt = amount * float(resolved.get("damage_mult", 1.0 - reduction))
 		if str(resolved.get("result", "")) == "parry":
-			CombatFX.parry_flash(self, player.position + Vector3(0, 1.4, 0), -from_dir)
+			CombatFXRef.parry_flash(self, player.position + Vector3(0, 1.4, 0), -from_dir)
 			_show_message("PARRY!")
 			if audio:
 				audio.play_parry()
 		else:
-			CombatFX.block_spark(self, player.position + Vector3(0, 1.4, 0), -from_dir)
+			CombatFXRef.block_spark(self, player.position + Vector3(0, 1.4, 0), -from_dir)
 			if audio:
 				audio.play_block()
 		stamina = maxf(0.0, stamina - 12.0)
@@ -3244,7 +3255,7 @@ func _hurt_player(amount: float, from_dir: Vector3) -> void:
 		shake = minf(shake + 0.55, 1.0)
 		hurt_flash_alpha = 0.42
 		_hitstop(0.045)
-	dealt = maxf(1.0, dealt - float(BBEconomy.UPGRADE_TIERS[clampi(armor_tier, 0, BBEconomy.UPGRADE_TIERS.size() - 1)].defense_bonus))
+	dealt = maxf(1.0, dealt - float(BBEconomyRef.UPGRADE_TIERS[clampi(armor_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].defense_bonus))
 	player_hp -= dealt
 	knockback_vel = from_dir.normalized() * (2.0 if blocking else 5.5)
 	_damage_number(player.position + Vector3(0, 2.7, 0), dealt, Color(1.0, 0.35, 0.3))
@@ -3255,7 +3266,7 @@ func _hurt_player(amount: float, from_dir: Vector3) -> void:
 		stats.deaths = int(stats.deaths) + 1
 		_play_anim(player_anim, "Death_A")
 		if not death_screen:
-			death_screen = UiKit.make_death_screen(
+			death_screen = UiKitRef.make_death_screen(
 				{"floor": floor_num, "cause": "Slain in battle",
 				"xp_penalty": 0, "gold_penalty": 0},
 				{"respawn": func() -> void: get_tree().reload_current_scene()})
@@ -3453,41 +3464,44 @@ var adventurers: Array = []
 
 
 func _build_chat(layer: CanvasLayer) -> void:
-	chat_panel = _panel(layer, Vector2(16, 540), Vector2(424, 126), Color(0.05, 0.07, 0.1, 0.66))
-	chat_label = _label(layer, Vector2(28, 548), 14)
-	chat_label.size = Vector2(400, 76)
+	chat_panel = _panel(layer, Vector2(16, 606), Vector2(320, 98), Color(0.05, 0.07, 0.1, 0.66))
+	chat_label = _label(layer, Vector2(28, 614), 13)
+	chat_label.size = Vector2(296, 54)
 	chat_label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	chat_label.clip_text = true
 	chat_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	chat_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.88))
 	chat_input = LineEdit.new()
-	chat_input.position = Vector2(28, 628)
-	chat_input.size = Vector2(400, 32)
+	chat_input.position = Vector2(28, 668)
+	chat_input.size = Vector2(296, 28)
 	chat_input.placeholder_text = "Press Enter to chat..."
+	UiKitRef.style_line_edit(chat_input, 13)
 	chat_input.visible = false
 	chat_input.text_submitted.connect(_on_chat_submitted)
 	layer.add_child(chat_input)
-	_panel(layer, Vector2(16, 160), Vector2(252, 104), Color(0.05, 0.07, 0.1, 0.6))
-	party_label = _label(layer, Vector2(28, 166), 15)
-	party_label.size = Vector2(232, 94)
+	var party_legacy := _panel(layer, Vector2(16, 126), Vector2(190, 84), Color(0.05, 0.07, 0.1, 0.6))
+	party_legacy.visible = false
+	party_label = _label(layer, Vector2(28, 132), 13)
+	party_label.size = Vector2(168, 72)
 	party_label.add_theme_color_override("font_color", Color(0.85, 0.95, 1.0, 0.92))
-	party_frames_ui = UiKit.make_party_frames(
+	party_frames_ui = UiKitRef.make_party_frames(
 		[{"name": player_name, "level": level, "hp_frac": 1.0,
-		"mp_frac": 1.0, "glyph": "⚔"}], 252.0)
-	party_frames_ui.position = Vector2(16, 160)
+		"mp_frac": 1.0, "glyph": "⚔"}], 190.0)
+	party_frames_ui.position = Vector2(16, 132)
 	layer.add_child(party_frames_ui)
 	party_label.modulate.a = 0.0
 	_chat_system("Welcome. [Enter] chat · [M] map · [E] interact")
 	_update_party()
+	_layout_hud()
 
 
 func _push_chat(line: String) -> void:
 	# Word-wrap long lines into the 4-line chat budget (no ellipsis loss).
 	var rest := line
-	while rest.length() > 54:
-		var cut := rest.rfind(" ", 54)
-		if cut < 20:
-			cut = 54
+	while rest.length() > 38:
+		var cut := rest.rfind(" ", 38)
+		if cut < 14:
+			cut = 38
 		chat_lines.append(rest.substr(0, cut))
 		rest = "    " + rest.substr(cut).strip_edges()
 	chat_lines.append(rest)
@@ -3541,7 +3555,7 @@ func _update_party() -> void:
 		for peer_id in remote_players:
 			members.append({"name": remote_players[peer_id].label.text.replace("\n", " "),
 				"level": 1, "hp_frac": 1.0, "mp_frac": 1.0, "glyph": "◆"})
-		var fresh := UiKit.make_party_frames(members, 252.0)
+		var fresh := UiKitRef.make_party_frames(members, 190.0)
 		fresh.position = party_frames_ui.position
 		fresh.visible = party_frames_ui.visible
 		party_frames_ui.get_parent().add_child(fresh)
@@ -3878,7 +3892,7 @@ func _toggle_inventory() -> void:
 	inventory_layer.visible = open
 	skills_layer.visible = false
 	if open:
-		var c := _current_character()
+		var _c := _current_character()
 		inventory_label.text = "◆ INVENTORY\n\n%s · Lv%d · Floor %d\n◉ Gold: %d\n\n✚ HP Potions [4]: x%d\n◆ MP Potions [5]: x%d\n\n⚔ Weapon: %s\n◈ Shield: %s\n▲ Helmet: %s\n◆ Cape: %s · Pauldrons: %s\n\nHP %d/%d · MP %d/%d · XP %d/%d\n\n[I] Close" % [
 			player_name, level, floor_num, gold, hp_potions, mp_potions,
 			WEAPON_REGISTRY[appearance.weapon].name,
@@ -4264,24 +4278,24 @@ func _apply_weapon_visibility() -> void:
 	if not player_model:
 		return
 	var knight: bool = appearance.character == 0
-	var show := {}
+	var show_set := {}
 	if knight:
 		match appearance.weapon:
-			0: show = {"1H_Sword": true}
-			1: show = {"2H_Sword": true}
-			2: show = {"1H_Sword": true, "Round_Shield": true}
+			0: show_set = {"1H_Sword": true}
+			1: show_set = {"2H_Sword": true}
+			2: show_set = {"1H_Sword": true, "Round_Shield": true}
 	else:
 		match appearance.weapon:
-			0: show = {"Knife": true}
-			1: show = {"Knife": true, "Knife_Offhand": true}
-			2: show = {"1H_Crossbow": true}
+			0: show_set = {"Knife": true}
+			1: show_set = {"Knife": true, "Knife_Offhand": true}
+			2: show_set = {"1H_Crossbow": true}
 	var attachments := ["1H_Sword", "1H_Sword_Offhand", "2H_Sword", "Round_Shield",
 		"Badge_Shield", "Rectangle_Shield", "Spike_Shield", "Knife", "Knife_Offhand",
 		"1H_Crossbow", "2H_Crossbow", "Throwable"]
 	for node_name in attachments:
 		var node := player_model.find_child(node_name, true, false)
 		if node:
-			node.visible = show.has(node_name)
+			node.visible = show_set.has(node_name)
 	for cape_name in ["Knight_Cape", "Rogue_Cape"]:
 		var cape := player_model.find_child(cape_name, true, false)
 		if cape:
@@ -4424,32 +4438,107 @@ func _update_enemy_bar(enemy: Dictionary, delta: float, dist: float) -> void:
 		else Color(0.05, 0.04, 0.07, enemy.bar_alpha * 0.92)
 
 
+func _creator_glyph(char_name: String) -> String:
+	var n := char_name.to_lower()
+	if "mage" in n or "sorceress" in n or "gunner" in n:
+		return "✹"
+	if "rogue" in n or "rapier" in n:
+		return "➤"
+	if "barbarian" in n or "dwarf" in n:
+		return "▲"
+	if "ranger" in n or "elf" in n:
+		return "❄"
+	if "catfolk" in n:
+		return "✚"
+	if "raven" in n:
+		return "☾"
+	if "mercenary" in n:
+		return "◈"
+	return "⚔"
+
+
 func _build_creator() -> void:
 	creator_layer = CanvasLayer.new()
 	add_child(creator_layer)
-	# Dark Valkyrie-style select: roster left, live preview centre,
-	# stats + skills right, gear + CHOOSE bottom. No overlapping zones.
-	var title := _label(creator_layer, Vector2(390, 18), 42)
-	title.size = Vector2(500, 52)
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.text = "BLADEBOUND"
-	title.add_theme_color_override("font_color", Color(1.0, 0.88, 0.55))
-	var sub := _label(creator_layer, Vector2(390, 70), 19)
-	sub.size = Vector2(500, 28)
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.text = "Floating Castle — Choose Your Climber"
-	_panel(creator_layer, Vector2(16, 108), Vector2(316, 428), Color(0.05, 0.06, 0.1, 0.88))
-	var roster_title := _label(creator_layer, Vector2(32, 118), 17)
-	roster_title.text = "◆ CLIMBERS ◆"
-	roster_title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.45))
+	# Responsive ancient select (Valkyrie batch6): roster plaques left,
+	# live preview centre, medallion stats + gear right, CHOOSE banner
+	# bottom-centre. Every rect is computed in _layout_creator() from
+	# the live viewport size (stretch=canvas_items/aspect=expand in
+	# project.godot), so nothing clips at any window size/aspect.
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	creator_layer.add_child(root)
+	var ui := {}
+	ui["root"] = root
+	# Warm dim over the 3D backdrop + bronze corner frame.
+	var dim := ColorRect.new()
+	dim.color = Color(0.05, 0.035, 0.02, 0.20)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(dim)
+	ui["dim"] = dim
+	# Ribbon title + subtitle.
+	var ribbon := UiKitRef.make_title_ribbon("Bladebound", 520.0, false, 30)
+	root.add_child(ribbon)
+	ui["ribbon"] = ribbon
+	var sub := UiKitRef.label("Floating Castle — Choose Your Climber", 16,
+		Color(1.0, 0.88, 0.58),
+		{"serif": true, "italic": true,
+		"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true,
+		"outline": 4})
+	root.add_child(sub)
+	ui["sub"] = sub
+	# --- Left: roster panel with scrolling ancient plaques ---
+	var roster_panel := UiKitRef.make_ancient_panel("leather", 0.96)
+	var rp_style := roster_panel.get_theme_stylebox("panel") as StyleBox
+	rp_style.content_margin_left = 18.0
+	rp_style.content_margin_right = 14.0
+	rp_style.content_margin_top = 16.0
+	rp_style.content_margin_bottom = 16.0
+	root.add_child(roster_panel)
+	ui["roster_panel"] = roster_panel
+	var roster_v := VBoxContainer.new()
+	roster_v.add_theme_constant_override("separation", 6)
+	roster_panel.add_child(roster_v)
+	roster_v.add_child(UiKitRef.label("◆ CLIMBERS ◆", 16,
+		UiKitRef.GOLD_BRIGHT, {"title": true, "weight": 800,
+		"spacing": 2.0, "align": HORIZONTAL_ALIGNMENT_CENTER,
+		"shadow": true, "outline": 3}))
+	roster_v.add_child(UiKitRef.gold_rule())
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	roster_v.add_child(scroll)
+	ui["roster_scroll"] = scroll
+	var vbar := scroll.get_v_scroll_bar()
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(0.10, 0.07, 0.04, 0.9)
+	track.set_corner_radius_all(3)
+	track.content_margin_left = 5.0
+	track.content_margin_right = 5.0
+	vbar.add_theme_stylebox_override("scroll", track)
+	var grab := StyleBoxFlat.new()
+	grab.bg_color = UiKitRef.BRONZE
+	grab.border_color = UiKitRef.BRONZE_LIGHT
+	grab.set_border_width_all(1)
+	grab.set_corner_radius_all(3)
+	grab.content_margin_left = 5.0
+	grab.content_margin_right = 5.0
+	vbar.add_theme_stylebox_override("grabber", grab)
+	vbar.add_theme_stylebox_override("grabber_highlight", grab)
+	vbar.add_theme_stylebox_override("grabber_pressed", grab)
+	var roster_box := VBoxContainer.new()
+	roster_box.add_theme_constant_override("separation", 6)
+	roster_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(roster_box)
+	ui["roster_box"] = roster_box
+	var roster_plaques: Array = []
 	for i in roster.size():
-		var rb := Button.new()
-		rb.position = Vector2(28 + (i % 2) * 152, 148 + int(i / 2.0) * 42)
-		rb.custom_minimum_size = Vector2(146, 36)
-		rb.size = Vector2(146, 36)
-		rb.add_theme_font_size_override("font_size", 12)
-		rb.text = roster[i].name
-		rb.clip_text = false
+		var rb := UiKitRef.make_roster_plaque(str(roster[i].name),
+			_creator_glyph(str(roster[i].name)),
+			i == appearance.character, 15)
+		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var idx := i
 		rb.pressed.connect(func() -> void:
 			appearance.character = idx
@@ -4457,76 +4546,236 @@ func _build_creator() -> void:
 			_refresh_creator_info()
 			hud_layer.visible = false
 			_play_sfx("ui_click"))
-		creator_layer.add_child(rb)
-	_panel(creator_layer, Vector2(952, 108), Vector2(312, 362), Color(0.05, 0.06, 0.1, 0.88))
-	creator_info = _label(creator_layer, Vector2(970, 118), 14)
-	creator_info.size = Vector2(276, 340)
-	creator_info.clip_text = true
-	creator_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var rows := [["Character", "character"], ["Weapon", "weapon"], ["Shield", "shield"],
-		["Helmet", "helmet"], ["Cape", "cape"], ["Pauldrons", "pauldrons"]]
+		roster_box.add_child(rb)
+		roster_plaques.append(rb)
+	ui["roster_plaques"] = roster_plaques
+	# --- Right: medallion stats / skills / gear panel ---
+	var info_panel := UiKitRef.make_ancient_panel("leather", 0.96)
+	var ip_style := info_panel.get_theme_stylebox("panel") as StyleBox
+	ip_style.content_margin_left = 20.0
+	ip_style.content_margin_right = 20.0
+	ip_style.content_margin_top = 16.0
+	ip_style.content_margin_bottom = 16.0
+	root.add_child(info_panel)
+	ui["info_panel"] = info_panel
+	var info_v := VBoxContainer.new()
+	info_v.add_theme_constant_override("separation", 6)
+	info_panel.add_child(info_v)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 12)
+	info_v.add_child(head)
+	var medallion := UiKitRef.make_medallion("⚔", 1, 58.0)
+	medallion.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(medallion)
+	ui["medallion"] = medallion
+	var head_v := VBoxContainer.new()
+	head_v.add_theme_constant_override("separation", 2)
+	head_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head_v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(head_v)
+	var info_name := UiKitRef.label("", 19, UiKitRef.GOLD_BRIGHT,
+		{"title": true, "weight": 800, "spacing": 1.0,
+		"shadow": true, "outline": 4, "wrap": true})
+	head_v.add_child(info_name)
+	ui["info_name"] = info_name
+	var info_class := UiKitRef.label("", 12, UiKitRef.TEXT_DIM,
+		{"serif": true, "italic": true, "wrap": true, "shadow": true})
+	head_v.add_child(info_class)
+	ui["info_class"] = info_class
+	info_v.add_child(UiKitRef.gold_rule())
+	# Medallion stat chips: diamond glyph + value, two columns.
+	var stat_grid := GridContainer.new()
+	stat_grid.columns = 2
+	stat_grid.add_theme_constant_override("h_separation", 14)
+	stat_grid.add_theme_constant_override("v_separation", 4)
+	info_v.add_child(stat_grid)
+	var stat_labels: Array = []
+	for glyph in ["❤", "◆", "⚔", "◈", "»"]:
+		var chip := HBoxContainer.new()
+		chip.add_theme_constant_override("separation", 7)
+		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var dia := UiKitRef.make_diamond_icon(glyph, false, 25.0)
+		dia.custom_minimum_size = Vector2(25, 25)
+		dia.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		dia.focus_mode = Control.FOCUS_NONE
+		dia.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		chip.add_child(dia)
+		var sl := UiKitRef.label("", 14, UiKitRef.TEXT,
+			{"bold": true, "shadow": true, "outline": 3})
+		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		chip.add_child(sl)
+		stat_grid.add_child(chip)
+		stat_labels.append(sl)
+	ui["stat_labels"] = stat_labels
+	creator_info = UiKitRef.label("", 13, Color(0.94, 0.89, 0.78),
+		{"wrap": true, "shadow": true})
+	creator_info.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	info_v.add_child(creator_info)
+	# --- Centre-bottom: gear plaques (3x2) + CHOOSE banner ---
+	var gear_box := GridContainer.new()
+	gear_box.columns = 3
+	gear_box.add_theme_constant_override("h_separation", 8)
+	gear_box.add_theme_constant_override("v_separation", 8)
+	root.add_child(gear_box)
+	ui["gear_box"] = gear_box
+	creator_buttons.clear()
+	var rows := [["Character", "character"], ["Weapon", "weapon"],
+		["Shield", "shield"], ["Helmet", "helmet"],
+		["Cape", "cape"], ["Pauldrons", "pauldrons"]]
 	for i in rows.size():
-		var button := Button.new()
-		button.custom_minimum_size = Vector2(192, 40)
-		button.add_theme_font_size_override("font_size", 17)
-		button.text = "Change %s" % rows[i][0]
-		button.position = Vector2(348 + (i % 3) * 202, 548 + int(i / 3.0) * 48)
+		var button := UiKitRef.button(rows[i][0], Vector2(170, 42),
+			false, 13)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var key: String = rows[i][1]
 		button.pressed.connect(func() -> void: _cycle_appearance(key))
-		creator_layer.add_child(button)
+		gear_box.add_child(button)
 		creator_buttons.append(button)
-	# MMORPG menu: name + host/join (isolated; single-player untouched).
+	# --- Right-bottom: name + host/join plaques & fields ---
 	var name_field := LineEdit.new()
-	name_field.position = Vector2(952, 478)
-	name_field.size = Vector2(312, 38)
 	name_field.placeholder_text = "Your name"
+	UiKitRef.style_line_edit(name_field, 15)
 	name_field.text_changed.connect(func(t: String) -> void:
 		player_name = t.strip_edges() if t.strip_edges() != "" else "Climber")
-	creator_layer.add_child(name_field)
-	var host_button := Button.new()
-	host_button.position = Vector2(952, 524)
-	host_button.custom_minimum_size = Vector2(152, 38)
-	host_button.size = Vector2(152, 38)
-	host_button.text = "Host Game"
+	root.add_child(name_field)
+	ui["name_field"] = name_field
+	var host_button := UiKitRef.button("Host Game", Vector2(140, 38),
+		false, 15)
 	host_button.pressed.connect(_mp_host)
-	creator_layer.add_child(host_button)
+	root.add_child(host_button)
+	ui["host_button"] = host_button
 	var ip_field := LineEdit.new()
-	ip_field.position = Vector2(1112, 524)
-	ip_field.size = Vector2(152, 38)
 	ip_field.placeholder_text = "Host IP"
-	creator_layer.add_child(ip_field)
-	var join_button := Button.new()
-	join_button.position = Vector2(952, 570)
-	join_button.custom_minimum_size = Vector2(312, 38)
-	join_button.size = Vector2(312, 38)
-	join_button.text = "Join Game"
+	UiKitRef.style_line_edit(ip_field, 15)
+	root.add_child(ip_field)
+	ui["ip_field"] = ip_field
+	var join_button := UiKitRef.button("◆ Join Game ◆", Vector2(280, 42),
+		true, 16)
 	join_button.pressed.connect(func() -> void: _mp_join(ip_field.text))
-	creator_layer.add_child(join_button)
-	var start := Button.new()
-	start.position = Vector2(448, 650)
-	start.custom_minimum_size = Vector2(384, 56)
-	start.add_theme_font_size_override("font_size", 26)
-	start.text = "◆ CHOOSE — DIVE IN ◆"
+	root.add_child(join_button)
+	ui["join_button"] = join_button
+	var mp_hint := UiKitRef.label("Host: share your IP · Join: enter host IP",
+		12, Color(0.92, 0.85, 0.68),
+		{"serif": true, "italic": true,
+		"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true,
+		"outline": 3})
+	root.add_child(mp_hint)
+	ui["mp_hint"] = mp_hint
+	var start := UiKitRef.button("◆ CHOOSE — DIVE IN ◆", Vector2(420, 54),
+		true, 23)
 	start.pressed.connect(_start_dive)
-	creator_layer.add_child(start)
+	root.add_child(start)
+	ui["start"] = start
+	# Bronze corner frame over everything (mouse-transparent).
+	var frame := UiKitRef.corner_brackets()
+	frame.set_anchors_preset(Control.PRESET_FULL_RECT)
+	frame.offset_left = 10.0
+	frame.offset_top = 10.0
+	frame.offset_right = -10.0
+	frame.offset_bottom = -10.0
+	root.add_child(frame)
+	ui["frame"] = frame
+	creator_layer.set_meta("ui", ui)
+	# Warm preview light so the climber reads against the town backdrop
+	# (no shadow; stays as a soft spawn-town glow after the dive).
+	var preview_light := OmniLight3D.new()
+	preview_light.name = "CreatorPreviewLight"
+	preview_light.light_color = Color(1.0, 0.85, 0.62)
+	preview_light.light_energy = 0.55
+	preview_light.omni_range = 9.0
+	preview_light.shadow_enabled = false
+	preview_light.position = player.position + Vector3(2.2, 3.2, 2.6)
+	add_child(preview_light)
 	dive_overlay = ColorRect.new()
 	dive_overlay.color = Color(0.02, 0.05, 0.12, 0.0)
 	dive_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	dive_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	creator_layer.add_child(dive_overlay)
-	respawn_button = Button.new()
-	respawn_button.position = Vector2(490, 560)
-	respawn_button.custom_minimum_size = Vector2(300, 56)
-	respawn_button.add_theme_font_size_override("font_size", 24)
-	respawn_button.text = "RESPAWN"
+	respawn_button = UiKitRef.button("RESPAWN", Vector2(300, 54), true, 22)
 	respawn_button.visible = false
-	respawn_button.pressed.connect(func() -> void: get_tree().reload_current_scene())
+	respawn_button.pressed.connect(
+		func() -> void: get_tree().reload_current_scene())
 	creator_layer.add_child(respawn_button)
 	dive_label = _label(creator_layer, Vector2(240, 300), 54)
-	dive_label.size = Vector2(800, 80)
 	dive_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	if not get_viewport().size_changed.is_connected(_on_viewport_resized):
+		get_viewport().size_changed.connect(_on_viewport_resized)
+	_layout_creator()
+	_layout_hud()
+	call_deferred("_layout_hud")
+	call_deferred("_layout_creator")
 	_refresh_creator_info()
 	hud_layer.visible = false
+
+
+func _on_viewport_resized() -> void:
+	_layout_creator()
+	_layout_hud()
+
+
+## All creator rects derive from the live viewport (logical canvas
+## size under stretch/expand, always >= 1280x720) with >= 24px logical
+## margins, so panels/fields never crop at 1024x600 .. 1920x1080+.
+func _layout_creator() -> void:
+	if not creator_layer or not creator_layer.has_meta("ui"):
+		return
+	var ui: Dictionary = creator_layer.get_meta("ui")
+	var v := get_viewport().get_visible_rect().size
+	var m := 24.0
+	var ribbon_w := clampf(v.x * 0.42, 440.0, 640.0)
+	(ui.ribbon as Control).position = Vector2((v.x - ribbon_w) * 0.5, m - 8.0)
+	(ui.ribbon as Control).size = Vector2(ribbon_w, 54)
+	(ui.sub as Control).position = Vector2((v.x - ribbon_w) * 0.5, m + 48.0)
+	(ui.sub as Control).size = Vector2(ribbon_w, 24)
+	var top := m + 84.0
+	var bottom := v.y - m
+	var choose_h := 54.0
+	var gear_h := 92.0
+	var gear_y := bottom - choose_h - 10.0 - gear_h
+	var col_bottom := gear_y + gear_h
+	var left_w := clampf(v.x * 0.245, 272.0, 348.0)
+	var right_w := clampf(v.x * 0.255, 288.0, 368.0)
+	var center_x := m + left_w + 16.0
+	var center_w := v.x - center_x - right_w - m - 16.0
+	var right_x := v.x - m - right_w
+	(ui.roster_panel as Control).position = Vector2(m, top)
+	(ui.roster_panel as Control).size = Vector2(left_w, col_bottom - top)
+	# Right column stack, bottom-aligned with the gear grid.
+	var hint_h := 18.0
+	var join_h := 42.0
+	var row_h := 38.0
+	var hint_y := col_bottom - hint_h
+	var join_y := hint_y - 6.0 - join_h
+	var host_y := join_y - 8.0 - row_h
+	var name_y := host_y - 8.0 - row_h
+	(ui.info_panel as Control).position = Vector2(right_x, top)
+	(ui.info_panel as Control).size = Vector2(right_w, name_y - 10.0 - top)
+	(ui.name_field as Control).position = Vector2(right_x, name_y)
+	(ui.name_field as Control).size = Vector2(right_w, row_h)
+	var half := (right_w - 8.0) * 0.5
+	(ui.host_button as Control).position = Vector2(right_x, host_y)
+	(ui.host_button as Control).size = Vector2(half, row_h)
+	(ui.ip_field as Control).position = Vector2(right_x + half + 8.0, host_y)
+	(ui.ip_field as Control).size = Vector2(half, row_h)
+	(ui.join_button as Control).position = Vector2(right_x, join_y)
+	(ui.join_button as Control).size = Vector2(right_w, join_h)
+	(ui.mp_hint as Control).position = Vector2(right_x, hint_y)
+	(ui.mp_hint as Control).size = Vector2(right_w, hint_h)
+	# Centre gear grid + CHOOSE banner.
+	(ui.gear_box as Control).position = Vector2(center_x, gear_y)
+	(ui.gear_box as Control).size = Vector2(center_w, gear_h)
+	var cell_w := (center_w - 16.0) / 3.0
+	for b in creator_buttons:
+		(b as Button).custom_minimum_size = Vector2(cell_w, 42)
+	var choose_w := clampf(center_w, 340.0, 460.0)
+	(ui.start as Control).position = Vector2(
+		center_x + (center_w - choose_w) * 0.5, bottom - choose_h)
+	(ui.start as Control).size = Vector2(choose_w, choose_h)
+	if respawn_button:
+		respawn_button.position = Vector2((v.x - 300.0) * 0.5, v.y - 160.0)
+		respawn_button.size = Vector2(300, 54)
+	if dive_label:
+		dive_label.position = Vector2((v.x - 800.0) * 0.5, v.y * 0.42)
+		dive_label.size = Vector2(800, 80)
 
 
 func _cycle_appearance(key: String) -> void:
@@ -4547,8 +4796,39 @@ func _refresh_creator_info() -> void:
 	var c := _current_character()
 	var atk := int(14.0 + c.hp * 0.06 + c.speed * 8.0)
 	var def := int(c.hp * 0.11)
-	creator_info.text = "%s\n%s · Lv1\n◆ STATS\n❤ HP %d   ◆ MP %d\n⚔ Attack %d   ◈ Defense %d\n» Speed %d%%\n◆ SKILLS\n✹ Fireball · ❄ Frost Nova\n⚡ Lightning · ➤ Dash Slash\nHold RMB: FPP catapult aim\n◆ GEAR\n⚔ %s\n◈ %s · ▲ %s\nCape %s · Pauldrons %s" % [
-		c.name, c.class, int(c.hp), int(c.mana), atk, def, int(c.speed * 100.0),
+	if creator_layer and creator_layer.has_meta("ui"):
+		var ui: Dictionary = creator_layer.get_meta("ui")
+		(ui.info_name as Label).text = str(c.name)
+		(ui.info_class as Label).text = str(c.class)
+		(ui.medallion as Control).set("glyph",
+			_creator_glyph(str(c.name)))
+		(ui.medallion as Control).queue_redraw()
+		var stat_texts := ["HP  %d" % int(c.hp), "MP  %d" % int(c.mana),
+			"Attack  %d" % atk, "Defense  %d" % def,
+			"Speed  %d%%" % int(c.speed * 100.0)]
+		var labels: Array = ui.stat_labels
+		for i in mini(stat_texts.size(), labels.size()):
+			(labels[i] as Label).text = stat_texts[i]
+		var plaque_list: Array = ui.roster_plaques
+		for i in plaque_list.size():
+			UiKitRef.set_roster_plaque_selected(plaque_list[i],
+				i == appearance.character)
+		if appearance.character >= 0 \
+				and appearance.character < plaque_list.size():
+			(ui.roster_scroll as ScrollContainer).ensure_control_visible(
+				plaque_list[appearance.character])
+		var gear_names := [str(c.name),
+			str(WEAPON_REGISTRY[appearance.weapon].name),
+			str(SHIELD_REGISTRY[appearance.shield].name),
+			str(HELMET_REGISTRY[appearance.helmet].name),
+			"On" if appearance.cape == 1 else "Off",
+			"On" if appearance.pauldrons == 1 else "Off"]
+		var gear_titles := ["CHARACTER", "WEAPON", "SHIELD", "HELMET",
+			"CAPE", "PAULDRONS"]
+		for i in mini(gear_names.size(), creator_buttons.size()):
+			(creator_buttons[i] as Button).text = "%s\n%s" % [
+				gear_titles[i], gear_names[i]]
+	creator_info.text = "◆ SKILLS\n✹ Fireball · ❄ Frost Nova\n⚡ Lightning · ➤ Dash Slash\nHold RMB: FPP catapult aim\n◆ GEAR\n⚔ %s\n◈ %s · ▲ %s\nCape %s · Pauldrons %s" % [
 		WEAPON_REGISTRY[appearance.weapon].name,
 		SHIELD_REGISTRY[appearance.shield].name,
 		HELMET_REGISTRY[appearance.helmet].name,
@@ -4612,7 +4892,7 @@ func _panel(parent: Node, pos: Vector2, size: Vector2,
 	panel.size = size
 	# Ancient kit: parchment for light panels, tooled leather otherwise.
 	panel.add_theme_stylebox_override("panel",
-		UiKit.panel_style(false, bg.r > 0.5, clampf(bg.a, 0.35, 1.0)))
+		UiKitRef.panel_style(false, bg.r > 0.5, clampf(bg.a, 0.35, 1.0)))
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(panel)
 	return panel
@@ -4643,92 +4923,92 @@ func _build_hud() -> void:
 	hurt_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hurt_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(hurt_flash)
-	# --- Top-left player frame ---
-	hud_frame = _panel(layer, Vector2(16, 14), Vector2(344, 138))
-	var portrait := _label(layer, Vector2(28, 22), 34)
+	# Compact HUD (~28% smaller than the old 344px frame): every rect
+	# is placed by _layout_hud() from the live viewport size, so edge
+	# panels stay pinned with 16px margins at any aspect.
+	var ui := {}
+	# --- Top-left player frame (legacy nodes kept, alpha 0) ---
+	hud_frame = _panel(layer, Vector2(16, 14), Vector2(262, 104))
+	var portrait := _label(layer, Vector2(28, 22), 26)
 	portrait.text = "⚔"
-	portrait.add_theme_color_override("font_color", Color(1.0, 0.85, 0.45))
-	hud_label = _label(layer, Vector2(74, 20), 20)
-	hud_label.size = Vector2(276, 28)
-	var bar_x := 74.0
-	hp_fill = _make_bar(layer, Vector2(bar_x, 52), Color(0.35, 0.85, 0.4), 268.0, 17.0)
-	mana_fill = _make_bar(layer, Vector2(bar_x, 75), Color(0.3, 0.55, 1.0), 268.0, 13.0)
-	stamina_fill = _make_bar(layer, Vector2(bar_x, 94), Color(0.55, 0.9, 0.35), 268.0, 11.0)
-	xp_fill = _make_bar(layer, Vector2(28, 128), Color(0.55, 0.8, 1.0), 314.0, 8.0)
-	stamina_label = _label(layer, Vector2(28, 106), 14)
-	stamina_label.size = Vector2(314, 20)
-	stamina_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.82))
+	hud_label = _label(layer, Vector2(74, 20), 15)
+	hud_label.size = Vector2(180, 22)
+	hp_fill = _make_bar(layer, Vector2(74, 48), Color(0.35, 0.85, 0.4), 176.0, 13.0)
+	mana_fill = _make_bar(layer, Vector2(74, 66), Color(0.3, 0.55, 1.0), 176.0, 10.0)
+	stamina_fill = _make_bar(layer, Vector2(74, 80), Color(0.55, 0.9, 0.35), 176.0, 9.0)
+	xp_fill = _make_bar(layer, Vector2(28, 98), Color(0.55, 0.8, 1.0), 222.0, 7.0)
+	stamina_label = _label(layer, Vector2(28, 86), 12)
+	stamina_label.size = Vector2(230, 18)
 	# --- Top-centre compass only ---
-	_panel(layer, Vector2(452, 12), Vector2(376, 32), Color(0.06, 0.08, 0.12, 0.62))
-	compass_label = _label(layer, Vector2(452, 15), 19)
-	compass_label.size = Vector2(376, 28)
+	var compass_panel := _panel(layer, Vector2(496, 12), Vector2(288, 26),
+		Color(0.06, 0.08, 0.12, 0.62))
+	ui["compass_panel"] = compass_panel
+	compass_label = _label(layer, Vector2(496, 15), 15)
+	compass_label.size = Vector2(288, 22)
 	compass_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	# --- Boss bar under compass, only in a boss fight ---
-	boss_label = _label(layer, Vector2(390, 50), 20)
-	boss_label.size = Vector2(500, 28)
+	boss_label = _label(layer, Vector2(420, 50), 16)
+	boss_label.size = Vector2(440, 24)
 	boss_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	boss_label.add_theme_color_override("font_color", Color(1.0, 0.75, 0.6))
 	boss_bar_label = boss_label
-	boss_bar_fill = _make_bar(layer, Vector2(415, 80), Color(0.85, 0.2, 0.2), 450.0, 16.0)
+	boss_bar_fill = _make_bar(layer, Vector2(440, 78), Color(0.85, 0.2, 0.2), 400.0, 13.0)
 	boss_bar_bg = boss_bar_fill.get_meta("bg")
 	# --- Objective tracker panel (under minimap, top-right) ---
-	objective_panel = _panel(layer, Vector2(1008, 246), Vector2(256, 76))
-	var quest_title := _label(layer, Vector2(1022, 252), 15)
+	objective_panel = _panel(layer, Vector2(1068, 198), Vector2(196, 88))
+	var quest_title := _label(layer, Vector2(1082, 204), 13)
 	quest_title.text = "QUEST"
-	quest_title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.45))
-	objective_label = _label(layer, Vector2(1022, 272), 16)
-	objective_label.size = Vector2(232, 46)
+	objective_label = _label(layer, Vector2(1082, 222), 13)
+	objective_label.size = Vector2(172, 40)
 	objective_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	objective_label.add_theme_color_override("font_color", Color(1.0, 0.95, 0.85))
-	# --- Bottom-centre ability hotbar ---
+	# --- Bottom-centre ability hotbar (legacy slots alpha 0) ---
 	hotbar_slots.clear()
 	var slot_specs := [["1", "✹", "fire"], ["2", "❄", "frost"], ["3", "⚡", "lightning"],
 		["F", "➤", "dash"], ["4", "✚", "hp"], ["5", "◆", "mp"]]
 	for i in slot_specs.size():
-		var sx := 448.0 + i * 66.0
-		var slot := _panel(layer, Vector2(sx, 646), Vector2(58, 58),
+		var sx := 484.0 + i * 50.0
+		var slot := _panel(layer, Vector2(sx, 646), Vector2(44, 44),
 			Color(0.08, 0.1, 0.16, 0.88))
-		var icon := _label(layer, Vector2(sx, 652), 26)
-		icon.size = Vector2(58, 34)
+		var icon := _label(layer, Vector2(sx, 650), 20)
+		icon.size = Vector2(44, 28)
 		icon.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		icon.text = slot_specs[i][1]
-		var key_label := _label(layer, Vector2(sx + 4, 682), 14)
+		var key_label := _label(layer, Vector2(sx + 3, 672), 12)
 		key_label.text = slot_specs[i][0]
-		key_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.55))
-		var count := _label(layer, Vector2(sx + 30, 682), 14)
-		count.size = Vector2(24, 18)
+		var count := _label(layer, Vector2(sx + 22, 672), 12)
+		count.size = Vector2(20, 16)
 		count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		var cd := ColorRect.new()
-		cd.position = Vector2(sx + 3, 649)
-		cd.size = Vector2(52, 0)
+		cd.position = Vector2(sx + 2, 648)
+		cd.size = Vector2(40, 0)
 		cd.color = Color(0.02, 0.02, 0.05, 0.72)
 		cd.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		layer.add_child(cd)
 		hotbar_slots.append({"panel": slot, "icon": icon, "cd": cd,
-			"count": count, "kind": slot_specs[i][2]})
-	power_label = _label(layer, Vector2(428, 602), 14)
-	power_label.size = Vector2(424, 22)
+			"count": count, "kind": slot_specs[i][2], "key": key_label})
+	power_label = _label(layer, Vector2(410, 617), 13)
+	power_label.size = Vector2(460, 20)
 	power_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	power_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
 	power_label.text = "Hold RMB: FPP aim · pull LMB: charge · release: launch"
 	# --- Message + interact pills (own zones, never over chat/hotbar) ---
-	message_panel = _panel(layer, Vector2(455, 584), Vector2(500, 36),
+	message_panel = _panel(layer, Vector2(430, 581), Vector2(420, 32),
 		Color(0.06, 0.08, 0.12, 0.72))
-	message_label = _label(layer, Vector2(465, 590), 17)
-	message_label.size = Vector2(480, 28)
+	message_label = _label(layer, Vector2(440, 587), 15)
+	message_label.size = Vector2(400, 24)
 	message_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	interact_panel = _panel(layer, Vector2(490, 538), Vector2(300, 36),
+	interact_panel = _panel(layer, Vector2(510, 543), Vector2(260, 32),
 		Color(0.1, 0.09, 0.05, 0.8))
-	interact_label = _label(layer, Vector2(495, 544), 18)
-	interact_label.size = Vector2(290, 28)
+	interact_label = _label(layer, Vector2(515, 549), 16)
+	interact_label.size = Vector2(250, 24)
 	interact_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	interact_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.7))
 	# SAO-style crosshair (custom-drawn ring/ticks/dot, gold on lock-on).
 	crosshair_node = load("res://scripts/crosshair.gd").new()
 	crosshair_node.set_anchors_preset(Control.PRESET_FULL_RECT)
 	layer.add_child(crosshair_node)
-	level_banner = _label(layer, Vector2(340, 104), 42)
-	level_banner.size = Vector2(600, 120)
+	level_banner = _label(layer, Vector2(360, 104), 36)
+	level_banner.size = Vector2(560, 100)
 	level_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	level_banner.add_theme_color_override("font_color", Color(1.0, 0.88, 0.45))
 	level_banner.visible = false
@@ -4743,33 +5023,129 @@ func _build_hud() -> void:
 	lock_marker.scale = Vector3(1.0, 1.6, 1.0)
 	lock_marker.visible = false
 	add_child(lock_marker)
-	# --- Ancient UI kit overlays (legacy nodes kept, alpha 0) ---
-	player_frame_ui = UiKit.make_player_frame(player_name, level)
-	player_frame_ui.position = Vector2(16, 14)
-	player_frame_ui.size = Vector2(344, 138)
+	# --- Ancient UI kit overlays, compact (legacy nodes alpha 0) ---
+	player_frame_ui = UiKitRef.make_player_frame(player_name, level, "⚔", 0.72)
+	player_frame_ui.size = Vector2(262, 104)
 	layer.add_child(player_frame_ui)
-	quest_tracker_ui = UiKit.make_quest_tracker([], 256.0)
-	quest_tracker_ui.position = Vector2(1008, 246)
+	quest_tracker_ui = UiKitRef.make_quest_tracker([], 216.0)
 	layer.add_child(quest_tracker_ui)
-	boss_bar_ui = UiKit.make_boss_bar("BOSS", 1, 560.0)
-	boss_bar_ui.position = Vector2(360, 44)
+	boss_bar_ui = UiKitRef.make_boss_bar("BOSS", 1, 440.0)
 	boss_bar_ui.visible = false
 	layer.add_child(boss_bar_ui)
-	hotbar_tray_ui = UiKit.make_hotbar([["1", "✹", -1], ["2", "❄", -1],
+	hotbar_tray_ui = UiKitRef.make_hotbar([["1", "✹", -1], ["2", "❄", -1],
 		["3", "⚡", -1], ["F", "➤", -1], ["4", "✚", hp_potions],
-		["5", "◆", mp_potions]], 58.0)
-	hotbar_tray_ui.position = Vector2(432, 630)
+		["5", "◆", mp_potions]], 44.0)
 	layer.add_child(hotbar_tray_ui)
+	layer.set_meta("ui", ui)
 	for legacy in [hud_frame, hud_label, stamina_label, objective_panel,
-			objective_label, boss_label]:
+			objective_label, boss_label, portrait, quest_title]:
 		if legacy:
 			legacy.modulate.a = 0.0
+	# Legacy bars must not poke out from under the compact kit frame.
+	for fill in [hp_fill, mana_fill, stamina_fill, xp_fill, boss_bar_fill]:
+		if fill:
+			fill.modulate.a = 0.0
+			for part in ["bg", "border", "ghost", "tick1", "tick2",
+					"tick3", "tick4"]:
+				if fill.has_meta(part):
+					(fill.get_meta(part) as CanvasItem).modulate.a = 0.0
 	for slot in hotbar_slots:
 		slot.panel.modulate.a = 0.0
 		slot.icon.modulate.a = 0.0
 		slot.count.modulate.a = 0.0
 		slot.cd.modulate.a = 0.0
+		slot.key.modulate.a = 0.0
+	_layout_hud()
 	_update_hud()
+
+
+## Pin every HUD zone to the live viewport edges (16px margins) at the
+## compact sizes; called on build and on viewport resize.
+func _layout_hud() -> void:
+	if not hud_layer:
+		return
+	var v := get_viewport().get_visible_rect().size
+	var m := 16.0
+	if player_frame_ui:
+		player_frame_ui.position = Vector2(m, 14)
+		player_frame_ui.size = Vector2(268, 110)
+	if party_frames_ui:
+		party_frames_ui.position = Vector2(m, 132)
+		party_frames_ui.size.x = 190.0
+	if chat_panel:
+		chat_panel.position = Vector2(m, v.y - m - 98.0)
+		chat_panel.size = Vector2(320, 98)
+	if chat_label:
+		chat_label.position = Vector2(m + 12.0, v.y - m - 88.0)
+		chat_label.size = Vector2(296, 54)
+	if chat_input:
+		chat_input.position = Vector2(m + 12.0, v.y - m - 38.0)
+		chat_input.size = Vector2(296, 28)
+	var map_d := 150.0
+	var map_x := v.x - m - map_d
+	if minimap_canvas:
+		minimap_canvas.position = Vector2(map_x, 14)
+		minimap_canvas.size = Vector2(map_d, map_d)
+	if minimap_frame_ui:
+		minimap_frame_ui.position = Vector2(map_x, 14)
+		minimap_frame_ui.size = Vector2(map_d, map_d)
+	if hud_layer.has_meta("ui"):
+		var ui: Dictionary = hud_layer.get_meta("ui")
+		if ui.has("minimap_click"):
+			(ui.minimap_click as Control).position = Vector2(map_x, 14)
+			(ui.minimap_click as Control).size = Vector2(map_d, map_d)
+		if ui.has("minimap_hint_panel"):
+			(ui.minimap_hint_panel as Control).position = Vector2(
+				map_x + (map_d - 118.0) * 0.5, 168)
+			(ui.minimap_hint_panel as Control).size = Vector2(118, 22)
+		if ui.has("compass_panel"):
+			(ui.compass_panel as Control).position = Vector2(
+				(v.x - 288.0) * 0.5, 12)
+			(ui.compass_panel as Control).size = Vector2(288, 26)
+	if minimap_hint:
+		minimap_hint.position = Vector2(map_x, 170)
+		minimap_hint.size = Vector2(map_d, 18)
+	if quest_tracker_ui:
+		quest_tracker_ui.position = Vector2(v.x - m - 216.0, 198)
+		quest_tracker_ui.size = Vector2(216.0, 196.0)
+	if compass_label:
+		compass_label.position = Vector2((v.x - 288.0) * 0.5, 15)
+		compass_label.size = Vector2(288, 22)
+	if boss_bar_ui:
+		boss_bar_ui.size = Vector2(440.0, clampf(
+			boss_bar_ui.get_combined_minimum_size().y, 64.0, 104.0))
+		boss_bar_ui.position = Vector2(
+			(v.x - boss_bar_ui.size.x) * 0.5, 44)
+	var tray_h := 65.0
+	if hotbar_tray_ui:
+		var tray_min := hotbar_tray_ui.get_combined_minimum_size()
+		tray_h = tray_min.y
+		hotbar_tray_ui.position = Vector2((v.x - tray_min.x) * 0.5,
+			v.y - 14.0 - tray_h)
+		hotbar_tray_ui.size = tray_min
+	var stack_y := v.y - 14.0 - tray_h
+	if power_label:
+		power_label.position = Vector2((v.x - 460.0) * 0.5, stack_y - 24.0)
+		power_label.size = Vector2(460, 20)
+	if message_panel:
+		message_panel.position = Vector2((v.x - 420.0) * 0.5,
+			stack_y - 60.0)
+		message_panel.size = Vector2(420, 32)
+	if message_label:
+		message_label.position = Vector2((v.x - 400.0) * 0.5,
+			stack_y - 54.0)
+		message_label.size = Vector2(400, 24)
+	if interact_panel:
+		interact_panel.position = Vector2((v.x - 260.0) * 0.5,
+			stack_y - 98.0)
+		interact_panel.size = Vector2(260, 32)
+	if interact_label:
+		interact_label.position = Vector2((v.x - 250.0) * 0.5,
+			stack_y - 92.0)
+		interact_label.size = Vector2(250, 24)
+	if level_banner:
+		level_banner.position = Vector2((v.x - 560.0) * 0.5, 104)
+		level_banner.size = Vector2(560, 100)
 
 
 func _update_hotbar() -> void:
@@ -4953,7 +5329,7 @@ func _update_bars(delta := 0.016) -> void:
 				var nl := boss_bar_ui.find_child("BossName", true, false) as Label
 				if nl:
 					nl.text = bname
-			UiKit.set_boss_bar(boss_bar_ui, clampf(boss.hp / boss.max_hp, 0.0, 1.0))
+			UiKitRef.set_boss_bar(boss_bar_ui, clampf(boss.hp / boss.max_hp, 0.0, 1.0))
 	_update_hotbar()
 	_update_compass()
 
@@ -4988,7 +5364,7 @@ func _update_compass() -> void:
 		var qsig := "%d|%s|%d" % [floor_num, _objective_text, int(to_obj.length())]
 		if qsig != _quest_cache:
 			_quest_cache = qsig
-			UiKit.update_quest_tracker(quest_tracker_ui,
+			UiKitRef.update_quest_tracker(quest_tracker_ui,
 				[{"title": "Floor %d" % floor_num, "objective": _objective_text,
 				"distance_m": to_obj.length(), "main": true}])
 
@@ -5001,7 +5377,7 @@ func _label(parent: Node, pos: Vector2, size: int) -> Label:
 	# (shadow/outline applied below after creation)
 	var label := Label.new()
 	label.position = pos
-	label.add_theme_font_override("font", UiKit.body_font())
+	label.add_theme_font_override("font", UiKitRef.body_font())
 	label.add_theme_font_size_override("font_size", size)
 	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.65))
 	label.add_theme_constant_override("shadow_offset_x", 2)
@@ -5013,14 +5389,14 @@ func _label(parent: Node, pos: Vector2, size: int) -> Label:
 func _update_nameplates() -> void:
 	# Distance-capped nameplates: shrink when close (no giant cropped text),
 	# fade far away, hidden entirely in creator/menus.
-	var show := game_state == "playing"
+	var show_flag := game_state == "playing"
 	for adv in adventurers:
 		var label: Label3D = adv.get("label")
 		if not label or not is_instance_valid(label):
 			continue
 		var dist: float = adv.node.position.distance_to(camera.global_position) \
 			if camera else 99.0
-		label.visible = show and dist > 7.0 and dist < 55.0
+		label.visible = show_flag and dist > 7.0 and dist < 55.0
 		if label.visible:
 			label.pixel_size = 0.0072 * clampf(dist / 16.0, 0.22, 1.0)
 			label.modulate.a = clampf(1.6 - dist / 40.0, 0.25, 1.0)
@@ -5030,7 +5406,7 @@ func _update_nameplates() -> void:
 			continue
 		var dist2: float = enemy.node.position.distance_to(camera.global_position) \
 			if camera else 99.0
-		plate.visible = show and dist2 < 60.0
+		plate.visible = show_flag and dist2 < 60.0
 		if plate.visible:
 			plate.pixel_size = 0.008 * clampf(dist2 / 18.0, 0.22, 1.0)
 			plate.modulate.a = clampf(1.6 - dist2 / 45.0, 0.25, 1.0)
@@ -5039,7 +5415,7 @@ func _update_nameplates() -> void:
 		if rlabel and is_instance_valid(rlabel):
 			var dist3: float = remote_players[peer_id].node.position \
 				.distance_to(camera.global_position) if camera else 99.0
-			rlabel.visible = show and dist3 < 55.0
+			rlabel.visible = show_flag and dist3 < 55.0
 			if rlabel.visible:
 				rlabel.pixel_size = 0.0075 * clampf(dist3 / 16.0, 0.22, 1.0)
 
@@ -5102,12 +5478,13 @@ func _process(delta: float) -> void:
 		if game_state == "playing" and player_hp / player_max_hp < 0.25 and not dead:
 			low_hp = 0.16 + sin(elapsed * 6.0) * 0.09
 		hurt_flash.color.a = maxf(hurt_flash_alpha, low_hp)
-	for entry in damage_numbers.duplicate():
+	for di in range(damage_numbers.size() - 1, -1, -1):
+		var entry: Dictionary = damage_numbers[di]
 		entry.ttl -= delta
 		entry.node.position.y += delta * 1.7
 		entry.node.modulate.a = clampf(entry.ttl / 0.9, 0.0, 1.0)
 		if entry.ttl <= 0.0:
-			damage_numbers.erase(entry)
+			damage_numbers.remove_at(di)
 			entry.node.queue_free()
 	if _banner_timer > 0.0:
 		_banner_timer -= delta
@@ -5149,9 +5526,12 @@ func _process(delta: float) -> void:
 		_update_chunks(delta)
 		_update_loot(delta)
 		_update_xp_orbs(delta)
-		var interact := _nearest_interact()
-		if interact_label:
-			interact_label.text = interact.get("prompt", "")
+		_interact_timer -= delta
+		if _interact_timer <= 0.0:
+			_interact_timer = 0.1
+			_interact_prompt = _nearest_interact().get("prompt", "")
+		if interact_label and interact_label.text != _interact_prompt:
+			interact_label.text = _interact_prompt
 	_update_projectiles(delta)
 	_update_effects(delta)
 	_update_mp(delta)
@@ -5193,7 +5573,7 @@ func _update_swarm(delta: float) -> void:
 		if sun_light:
 			sun_light.shadow_enabled = bool(q.get("shadow_enabled", true))
 			sun_light.directional_shadow_max_distance = minf(float(q.get("view_distance", 140.0)), 125.0)
-		CombatFX.quality_scale = float(q.get("particle_scale", 1.0))
+		CombatFXRef.quality_scale = float(q.get("particle_scale", 1.0))
 	if dodge_timer > 0.0:
 		dodge_timer = maxf(0.0, dodge_timer - delta)
 		if player and game_state == "playing":
@@ -5272,10 +5652,10 @@ func _resolve_collisions_once(node: Node3D, body_radius: float,
 	for collider in nearby:
 		if collider.has("door_house") and collider.door_house.door_open > 0.55:
 			continue
-		var offset: Vector3 = node.position - collider.pos
-		offset.y = 0
-		var min_dist: float = collider.radius + body_radius
-		var pen := min_dist - offset.length()
+		var cand_offset: Vector3 = node.position - collider.pos
+		cand_offset.y = 0
+		var cand_min_dist: float = collider.radius + body_radius
+		var pen := cand_min_dist - cand_offset.length()
 		if pen > worst_pen:
 			worst_pen = pen
 			worst = collider
@@ -5539,11 +5919,11 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 		stats.max_combo = maxi(int(stats.max_combo), int(combo_res.get("hits", 0)))
 		if int(combo_res.get("hits", 0)) >= 5:
 			_show_message("%d-hit combo — Rank %s" % [int(combo_res.hits), str(combo_res.rank)])
-	CombatFX.hit_spark(self, enemy.node.position + Vector3(0, 1.2, 0),
+	CombatFXRef.hit_spark(self, enemy.node.position + Vector3(0, 1.2, 0),
 		(enemy.node.position - player.position).normalized(),
 		Color(1.0, 0.85, 0.3) if crit else Color(1.0, 0.95, 0.8), crit)
 	if crit and by_player:
-		CombatFX.crit_burst(self, enemy.node.position + Vector3(0, 1.4, 0),
+		CombatFXRef.crit_burst(self, enemy.node.position + Vector3(0, 1.4, 0),
 			(enemy.node.position - player.position).normalized())
 		if audio:
 			audio.play_crit()
@@ -5552,7 +5932,7 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 	_damage_number(enemy.node.position + Vector3(0, 2.6, 0), damage,
 		Color(1.0, 0.9, 0.45) if by_player else Color(0.75, 0.75, 0.75))
 	if by_player:
-		var feel: Dictionary = CombatFX.impact_feel(damage, crit, enemy.hp <= 0.0, enemy.boss)
+		var feel: Dictionary = CombatFXRef.impact_feel(damage, crit, enemy.hp <= 0.0, enemy.boss)
 		if float(feel.get("hitstop", 0.0)) > 0.0:
 			_hitstop(float(feel.hitstop))
 		shake = maxf(shake, float(feel.get("shake", 0.0)))
@@ -5613,7 +5993,7 @@ func _attack() -> void:
 		var reach := 3.4 if enemy.boss else 2.7
 		if to_enemy.length() < reach and facing.dot(to_enemy.normalized()) > 0.25:
 			hit_any = true
-			var damage := (16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)) * float(BBEconomy.UPGRADE_TIERS[clampi(weapon_tier, 0, BBEconomy.UPGRADE_TIERS.size() - 1)].damage_mult)
+			var damage := (16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)) * float(BBEconomyRef.UPGRADE_TIERS[clampi(weapon_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].damage_mult)
 			_damage_enemy(enemy, damage, to_enemy.normalized() * 0.8,
 				Color(0.95, 0.8, 0.35))
 	for animal in animals.duplicate():
@@ -5980,7 +6360,7 @@ func _close_ui_screens() -> void:
 
 func _open_pause() -> void:
 	if not pause_screen:
-		pause_screen = UiKit.make_pause_screen({
+		pause_screen = UiKitRef.make_pause_screen({
 			"resume": func() -> void: _close_ui_screens(),
 			"settings": func() -> void: _open_settings(),
 			"help": func() -> void: _toggle_help(),
@@ -5999,7 +6379,7 @@ func _open_pause() -> void:
 
 func _open_settings() -> void:
 	if not settings_screen:
-		settings_screen = UiKit.make_settings_screen({}, {
+		settings_screen = UiKitRef.make_settings_screen({}, {
 			"back": func() -> void: _close_ui_screens(),
 			"apply": func() -> void: _close_ui_screens(),
 			"reset": func() -> void: _close_ui_screens(),
@@ -6032,7 +6412,7 @@ func _toggle_quest_log() -> void:
 	var entries: Array = quests.log_entries() if quests and quests.has_method("log_entries") else []
 	if quest_log_screen:
 		quest_log_screen.queue_free()
-	quest_log_screen = UiKit.make_quest_log_screen(entries,
+	quest_log_screen = UiKitRef.make_quest_log_screen(entries,
 		{"back": func() -> void: _close_ui_screens()})
 	ui_layer.add_child(quest_log_screen)
 	quest_log_screen.visible = true
@@ -6048,7 +6428,7 @@ func _toggle_help() -> void:
 		_close_ui_screens()
 		return
 	if not help_screen:
-		help_screen = UiKit.make_help_screen([],
+		help_screen = UiKitRef.make_help_screen([],
 			{"back": func() -> void: _close_ui_screens()})
 		ui_layer.add_child(help_screen)
 	help_screen.visible = true
@@ -6066,7 +6446,7 @@ func _save_game() -> void:
 		"achievements": achievements.to_dict() if achievements and achievements.has_method("to_dict") else {},
 		"weapon_tier": weapon_tier, "armor_tier": armor_tier,
 		"skill_tree": skill_tree.to_dict() if skill_tree else {}}
-	var save_res: Dictionary = BBSaveSystem.save_game(1, state)
+	var save_res: Dictionary = BBSaveSystemRef.save_game(1, state)
 	var ok: bool = bool(save_res.get("ok", false))
 	_show_message("Game saved (slot 1)." if ok else "Save failed.")
 	if audio:
@@ -6074,7 +6454,7 @@ func _save_game() -> void:
 
 
 func _load_game() -> void:
-	var load_res: Dictionary = BBSaveSystem.load_game(1)
+	var load_res: Dictionary = BBSaveSystemRef.load_game(1)
 	if not bool(load_res.get("ok", false)):
 		_show_message("No save found in slot 1.")
 		return
@@ -6108,8 +6488,8 @@ func _dodge_roll() -> void:
 	stamina_regen_delay = 0.8
 	dodge_timer = 0.42
 	dodge_dir = Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
-	CombatFX.dodge_dust(self, player.position, dodge_dir)
-	CombatFX.spawn_afterimage(self, player_model, Color(0.6, 0.85, 1.0), 0.35)
+	CombatFXRef.dodge_dust(self, player.position, dodge_dir)
+	CombatFXRef.spawn_afterimage(self, player_model, Color(0.6, 0.85, 1.0), 0.35)
 	if audio:
 		audio.play_sfx("dash_slash", 1.3, -14.0)
 
@@ -6476,8 +6856,8 @@ func _ensure_traj_nodes() -> void:
 
 
 func _update_trajectory() -> void:
-	var show: bool = aiming and game_state == "playing" and not map_open
-	if not show:
+	var show_flag: bool = aiming and game_state == "playing" and not map_open
+	if not show_flag:
 		for dot in traj_dots:
 			dot.visible = false
 		if traj_ring: traj_ring.visible = false

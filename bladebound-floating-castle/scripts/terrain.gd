@@ -835,7 +835,7 @@ void fragment() {
 	col *= 0.82 + 0.18 * vcol.r;
 	ALBEDO = col;
 	ROUGHNESS = mix(0.96, 0.82, snow_w);
-	SPECULAR = 0.22;
+	SPECULAR = 0.12;
 	vec3 nmap = mix(texture(grass_n, wp.xz * 0.135).rgb,
 		texture(rock_n, wp.xz * 0.16).rgb, rock_w);
 	NORMAL_MAP = nmap;
@@ -955,7 +955,7 @@ static func lod_for_distance(chunk_dist: int) -> int:
 
 
 static func lod_cells(lod: int) -> int:
-	return [24, 12, 6][clampi(lod, 0, 2)]
+	return [20, 10, 5][clampi(lod, 0, 2)]  # -31% tris + gen samples
 
 
 ## Build one 40 m terrain chunk. Indexed mesh, shared material, skirt
@@ -1062,6 +1062,7 @@ static func build_chunk(coord: Vector2i, lod: int) -> MeshInstance3D:
 	mesh.surface_set_material(0, material())
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.position = Vector3(ox, 0.0, oz)
 	mi.set_meta("coord", coord)
 	mi.set_meta("lod", lod)
@@ -1108,15 +1109,14 @@ static func chunk_scatter_points(coord: Vector2i,
 		(coord.y + 0.5) * CHUNK_SIZE)
 	var out := {"trees": [], "rocks": [], "tufts": [], "flowers": [],
 		"bushes": []}
-	var plan := [["trees", "tree", rng.randi_range(14, 22), 18.0],
-		["rocks", "rock", rng.randi_range(4, 8), 18.0],
-		["tufts", "grass", 130, 19.5],
-		["flowers", "flower", 18, 19.0],
-		["bushes", "bush", 10, 18.5]]
+	var plan := [["trees", "tree", rng.randi_range(11, 16), 18.0],
+		["rocks", "rock", rng.randi_range(4, 7), 18.0],
+		["tufts", "grass", 80, 19.5],
+		["flowers", "flower", 12, 19.0]]  # bushes dropped: main never used them
 	for entry in plan:
 		var placed := 0
 		var attempts := 0
-		while placed < entry[2] and attempts < entry[2] * 4:
+		while placed < entry[2] and attempts < entry[2] * 3:
 			attempts += 1
 			var px := centre.x + rng.randf_range(-entry[3], entry[3])
 			var pz := centre.y + rng.randf_range(-entry[3], entry[3])
@@ -1699,7 +1699,7 @@ static func build_caves(parent: Node) -> Dictionary:
 				"radius": 0.85})
 		# --- treasure chest against the chamber back wall.
 		var chest_pos: Vector2 = chamber - facing * (cave.chamber_r - 1.8)
-		var chest := _box(root, Vector3(chest_pos.x, chamber_y + 0.42,
+		var _chest := _box(root, Vector3(chest_pos.x, chamber_y + 0.42,
 			chest_pos.y), Vector3(1.5, 0.85, 0.95), wood,
 			atan2(facing.x, facing.y))
 		_box(root, Vector3(chest_pos.x, chamber_y + 0.98, chest_pos.y),

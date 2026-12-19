@@ -44,7 +44,7 @@ extends RefCounted
 ##   state["skill_tree"] = skill_tree.to_dict()        # save
 ##   skill_tree.from_dict(state.get("skill_tree", {}), level)  # load
 
-const UiKit = preload("res://scripts/ui_kit.gd")
+const UiKitRef = preload("res://scripts/ui_kit.gd")
 
 signal points_changed(available: int, total: int)
 signal node_unlocked(node_id: String)
@@ -523,8 +523,9 @@ class Screen:
 	func _input(event: InputEvent) -> void:
 		if not visible:
 			return
-		if event is InputEventKey and event.pressed and not event.echo \
-				and event.keycode in [KEY_ESCAPE, KEY_K]:
+		var key_event := event as InputEventKey
+		if key_event != null and key_event.pressed and not key_event.echo \
+				and key_event.keycode in [KEY_ESCAPE, KEY_K]:
 			close()
 			get_viewport().set_input_as_handled()
 
@@ -545,10 +546,10 @@ class Screen:
 		add_child(bg)
 		var panel := PanelContainer.new()
 		panel.add_theme_stylebox_override("panel",
-			UiKit.panel_style(true, true))
+			UiKitRef.panel_style(true, true))
 		_place(panel, 16, 12, 1248, 696)
 		panel.mouse_filter = MOUSE_FILTER_IGNORE
-		var brackets := UiKit.corner_brackets(UiKit.GOLD_DIM)
+		var brackets := UiKitRef.corner_brackets(UiKitRef.GOLD_DIM)
 		brackets.set_anchors_preset(Control.PRESET_TOP_LEFT)
 		_place(brackets, 16, 12, 1248, 696)
 
@@ -556,18 +557,18 @@ class Screen:
 		# All surfaces go through UiKit builders/styles/fonts so the
 		# Lane 7 ui_kit restyle flows through at integration.
 		var ribbon := PanelContainer.new()
-		var ribbon_style := UiKit.panel_style(true)
+		var ribbon_style := UiKitRef.panel_style(true) as AncientStyleBox
 		ribbon_style.bg_color = Color(0.16, 0.10, 0.06, 0.98)
 		ribbon_style.set_corner_radius_all(4)
 		ribbon.add_theme_stylebox_override("panel", ribbon_style)
 		ribbon.mouse_filter = MOUSE_FILTER_IGNORE
 		_place(ribbon, 330, 12, 620, 42)
-		var title := UiKit.label("SKILL TREE", 30, UiKit.GOLD_BRIGHT,
+		var title := UiKitRef.label("SKILL TREE", 30, UiKitRef.GOLD_BRIGHT,
 			{"title": true, "weight": 700, "spacing": 6.0,
 				"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true})
 		_place(title, 330, 16, 620, 36)
 		var seal := PanelContainer.new()
-		var seal_style := UiKit.panel_style(true)
+		var seal_style := UiKitRef.panel_style(true) as AncientStyleBox
 		seal_style.bg_color = Color(0.55, 0.12, 0.10, 0.98)
 		seal_style.border_color = Color(0.35, 0.07, 0.06)
 		seal_style.set_corner_radius_all(23)
@@ -575,11 +576,11 @@ class Screen:
 		seal.add_theme_stylebox_override("panel", seal_style)
 		seal.mouse_filter = MOUSE_FILTER_IGNORE
 		_place(seal, 1192, 10, 46, 46)
-		var seal_mark := UiKit.label("✦", 22, Color(0.95, 0.82, 0.60),
+		var seal_mark := UiKitRef.label("✦", 22, Color(0.95, 0.82, 0.60),
 			{"serif": true, "align": HORIZONTAL_ALIGNMENT_CENTER})
 		seal_mark.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		_place(seal_mark, 1192, 10, 46, 46)
-		_points_label = UiKit.label("", 17, Color(0.42, 0.30, 0.12),
+		_points_label = UiKitRef.label("", 17, Color(0.42, 0.30, 0.12),
 			{"serif": true, "align": HORIZONTAL_ALIGNMENT_CENTER})
 		_place(_points_label, 40, 57, 1200, 24)
 
@@ -592,7 +593,7 @@ class Screen:
 			var branch_color := Color(c[0], c[1], c[2])
 			var key_text := "[%s]" % branch.key \
 				if branch.key != "passive" else "(passive)"
-			var header := UiKit.label("%s %s %s" % [branch.icon,
+			var header := UiKitRef.label("%s %s %s" % [branch.icon,
 				str(branch.title).to_upper(), key_text], 17, branch_color,
 				{"title": true, "weight": 700, "spacing": 1.0,
 					"align": HORIZONTAL_ALIGNMENT_CENTER})
@@ -601,7 +602,7 @@ class Screen:
 				var node_id := "%s_%d" % [branch.id, tier]
 				var def := BBSkillTree.node_def(node_id)
 				var b := Button.new()
-				b.add_theme_font_override("font", UiKit.body_font(true))
+				b.add_theme_font_override("font", UiKitRef.body_font(true))
 				b.add_theme_font_size_override("font_size", 15)
 				b.add_theme_constant_override("line_spacing", 2)
 				b.clip_text = true
@@ -617,22 +618,22 @@ class Screen:
 
 		_wire_focus_neighbours()
 		var detail_panel := PanelContainer.new()
-		var detail_style := UiKit.panel_style(false, false, 0.92)
+		var detail_style := UiKitRef.panel_style(false, false, 0.92)
 		detail_panel.add_theme_stylebox_override("panel", detail_style)
 		detail_panel.mouse_filter = MOUSE_FILTER_IGNORE
 		_place(detail_panel, 40, 536, 1198, 88)
-		_detail_title = UiKit.label("", 18, UiKit.GOLD_BRIGHT,
+		_detail_title = UiKitRef.label("", 18, UiKitRef.GOLD_BRIGHT,
 			{"title": true, "weight": 700})
 		_place(_detail_title, 88, 548, 1102, 26)
-		_detail_body = UiKit.label("", 15, UiKit.TEXT, {"wrap": true})
+		_detail_body = UiKitRef.label("", 15, UiKitRef.TEXT, {"wrap": true})
 		_detail_body.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 		_place(_detail_body, 88, 576, 1102, 44)
 
-		_respec_button = UiKit.button("Respec (free)",
+		_respec_button = UiKitRef.button("Respec (free)",
 			Vector2(270, 46), false, 16)
 		_respec_button.pressed.connect(_on_respec_pressed)
 		_place(_respec_button, 40, 636, 270, 46)
-		_status_label = UiKit.label(
+		_status_label = UiKitRef.label(
 			"Click an available node to unlock it.", 15,
 			Color(0.42, 0.30, 0.12),
 			{"serif": true, "italic": true,
@@ -640,7 +641,7 @@ class Screen:
 		_status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		_status_label.clip_text = true
 		_place(_status_label, 330, 636, 620, 46)
-		var close_button := UiKit.button("Close  [Esc / K]",
+		var close_button := UiKitRef.button("Close  [Esc / K]",
 			Vector2(268, 46), true, 16)
 		close_button.pressed.connect(close)
 		_place(close_button, 970, 636, 268, 46)
@@ -704,7 +705,7 @@ class Screen:
 	## Bronze medallion: UiKit button style as the base surface, pill
 	## radius + bronze rim. Lane 7 restyle replaces the base here only.
 	func _node_style(bg: Color, border: Color, width: int) -> StyleBoxFlat:
-		var s := UiKit.button_style("normal")
+		var s := UiKitRef.button_style("normal")
 		s.bg_color = bg
 		s.border_color = border
 		s.set_border_width_all(width)
@@ -759,7 +760,7 @@ class Screen:
 				if unlocked_node:
 					# Lit bronze medallion, gold rim.
 					bg = Color(0.23, 0.30, 0.14, 0.98)
-					border = UiKit.GOLD_BRIGHT
+					border = UiKitRef.GOLD_BRIGHT
 					font_color = Color(0.98, 0.94, 0.82)
 				elif available:
 					# Dark bronze, branch-colour rim: ready to claim.
@@ -774,7 +775,7 @@ class Screen:
 				for state in ["normal", "hover", "pressed", "focus"]:
 					var style := _node_style(
 						bg.lightened(0.10) if state == "hover" else bg,
-						UiKit.GOLD_BRIGHT if state in ["hover", "focus"]
+						UiKitRef.GOLD_BRIGHT if state in ["hover", "focus"]
 							else border,
 						2 if unlocked_node or state != "normal" else 1)
 					b.add_theme_stylebox_override(state, style)
@@ -790,7 +791,7 @@ class Screen:
 					_connectors.segments.append({
 						"a": Vector2(cx, y0 + 1.0),
 						"b": Vector2(cx, y0 + ROW_PITCH - NODE_H - 1.0),
-						"color": UiKit.GOLD if unlocked_node
+						"color": UiKitRef.GOLD if unlocked_node
 							else Color(0.55, 0.45, 0.30, 0.75),
 						"width": 3.0 if unlocked_node else 2.0})
 		_connectors.queue_redraw()

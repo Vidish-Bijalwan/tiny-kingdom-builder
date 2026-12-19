@@ -105,6 +105,15 @@ static func _normal_texture(key: String, albedo: Image, strength: float) -> Text
 	if ResourceLoader.exists(png_path):
 		var loaded: Texture2D = load(png_path)
 		if loaded:
+			# Shipped .import has mipmaps off: re-upload with a mip chain
+			# or normal detail aliases into bright striping at grazing angles.
+			var nimg := loaded.get_image()
+			if nimg:
+				nimg = nimg.duplicate()
+				nimg.generate_mipmaps()
+				var ntex := ImageTexture.create_from_image(nimg)
+				_tex_cache[ck] = ntex
+				return ntex
 			_tex_cache[ck] = loaded
 			return loaded
 	var size := albedo.get_width()
@@ -605,6 +614,21 @@ static func texture(kind: String) -> Texture2D:
 	if ResourceLoader.exists(png_path):
 		var loaded: Texture2D = load(png_path)
 		if loaded:
+			# Shipped .import files have mipmaps/generate=false while the
+			# materials request LINEAR_WITH_MIPMAPS_ANISOTROPIC: without a
+			# mip chain, path/plaza/ground minify-alias into bright white
+			# horizontal striping. Re-upload once with mipmaps generated.
+			var limg := loaded.get_image()
+			if limg:
+				limg = limg.duplicate()
+				if limg.get_format() != Image.FORMAT_RGB8 \
+						and limg.get_format() != Image.FORMAT_RGBA8:
+					limg.convert(Image.FORMAT_RGBA8)
+				limg.generate_mipmaps()
+				var ltex := ImageTexture.create_from_image(limg)
+				_tex_cache[kind] = ltex
+				_tex_cache[kind + "_img"] = limg
+				return ltex
 			_tex_cache[kind] = loaded
 			_tex_cache[kind + "_img"] = loaded.get_image()
 			return loaded
@@ -666,13 +690,16 @@ static func _make_mat(key: String, kind: String, tint: Color, uv_scale: float,
 	m.albedo_color = tint
 	m.roughness = rough
 	m.metallic = 0.0
+	# Default metallic_specular 0.5 puts a white sun sheen on flat matte
+	# ground/path/plaza at grazing angles (washed-white look). Matte = low.
+	m.metallic_specular = 0.16
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	m.set("texture_repeat", 1)  # TEXTURE_REPEAT_ENABLED (enum absent in 4.3)
 	m.uv1_scale = Vector3(uv_scale, uv_scale, uv_scale)
 	if normal_strength > 0.0:
 		m.normal_enabled = true
 		m.normal_texture = _normal_texture(kind, _tex_cache[kind + "_img"], normal_strength)
-		m.normal_scale = clampf(normal_strength, 0.2, 2.0)
+		m.normal_scale = clampf(normal_strength, 0.2, 0.85)  # >0.85 sparkles/stripes
 	_mat_cache[key] = m
 	return m
 
@@ -684,11 +711,11 @@ static func ground_material(tint: Color = Color(0.86, 0.90, 0.84), uv_scale: flo
 	return _make_mat("ground_%s_%f" % [tint.to_html(), uv_scale], "grass", tint, uv_scale, 0.96, 0.35)
 
 
-static func path_material(tint: Color = Color(0.84, 0.80, 0.74), uv_scale: float = 6.0) -> StandardMaterial3D:
+static func path_material(tint: Color = Color(0.72, 0.66, 0.58), uv_scale: float = 6.0) -> StandardMaterial3D:
 	return _make_mat("path_%s_%f" % [tint.to_html(), uv_scale], "dirt", tint, uv_scale, 0.98, 0.4)
 
 
-static func cobble_material(tint: Color = Color.WHITE, uv_scale: float = 5.0) -> StandardMaterial3D:
+static func cobble_material(tint: Color = Color(0.82, 0.80, 0.78), uv_scale: float = 5.0) -> StandardMaterial3D:
 	return _make_mat("cobble_%s_%f" % [tint.to_html(), uv_scale], "cobble", tint, uv_scale, 0.9, 1.4)
 
 
@@ -823,19 +850,19 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.62, 0.72, 0.86)
 	env.fog_light_energy = 0.9
-	env.fog_sun_scatter = 0.35
-	env.fog_density = 0.0026
+	env.fog_sun_scatter = 0.2
+	env.fog_density = 0.0021
 	env.fog_height = 26.0
-	env.fog_height_density = 0.004
+	env.fog_height_density = 0.0012  # was milking the ground white
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 1.02
-	env.tonemap_white = 1.1
+	env.tonemap_exposure = 0.86  # 1.02 washed noon white
+	env.tonemap_white = 1.0
 	env.adjustment_enabled = true
-	env.adjustment_brightness = 1.0
-	env.adjustment_contrast = 1.07
-	env.adjustment_saturation = 1.06
+	env.adjustment_brightness = 0.98
+	env.adjustment_contrast = 1.10
+	env.adjustment_saturation = 1.12
 	env.glow_enabled = true
-	env.glow_intensity = 0.35
+	env.glow_intensity = 0.22
 	env.glow_strength = 0.75
 	env.glow_bloom = 0.06
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
@@ -850,14 +877,14 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 		psm.sun_curve = 0.06
 	if sun:
 		sun.light_color = Color(1.0, 0.93, 0.82)
-		sun.light_energy = 1.06
+		sun.light_energy = 0.92
 		sun.light_angular_distance = 0.6
 		sun.shadow_enabled = true
-		sun.shadow_bias = 0.04
-		sun.shadow_normal_bias = 0.7
-		sun.shadow_blur = 1.4
+		sun.shadow_bias = 0.06
+		sun.shadow_normal_bias = 1.1
+		sun.shadow_blur = 1.1
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-		sun.directional_shadow_max_distance = 125.0
+		sun.directional_shadow_max_distance = 100.0
 		sun.directional_shadow_split_1 = 0.18
 		sun.directional_shadow_fade_start = 0.85
 
@@ -1417,7 +1444,7 @@ static func grass_field(parent: Node, centre: Vector3, radius: float,
 	_ensure_batcher(parent)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
-	count = clampi(count, 0, 20000)
+	count = clampi(count, 0, 5200)  # UHD prim budget
 	var xf: Array = []
 	var cols: Array = []
 	# Patchiness: density noise via rejection against cluster centres.
@@ -1442,7 +1469,7 @@ static func grass_field(parent: Node, centre: Vector3, radius: float,
 		var warm := rng.randf_range(-0.04, 0.10)
 		cols.append(Color(v * (0.92 + warm), v, v * (0.88 - warm * 0.4)))
 	return _add_multimesh(parent, _tuft_mesh(), xf, cols, false,
-		radius + 95.0)
+		radius + 60.0)
 
 
 # ------------------------------------------------------------------ water --
@@ -1615,7 +1642,11 @@ static func path_strip(parent: Node, from: Vector3, to: Vector3, width: float,
 	var border := MeshInstance3D.new()
 	var bmesh := PlaneMesh.new()
 	bmesh.size = Vector2(width + 0.9, length + 0.4)
-	bmesh.material = path_material(Color(0.52, 0.50, 0.44), maxf(2.0, length / 7.0))
+	var bmat := path_material(Color(0.46, 0.44, 0.39)).duplicate() as StandardMaterial3D
+	# Non-uniform UV: uniform uv1_scale squashed dirt tiles to 0.33 m wide
+	# x 7 m long on the 5x106 m town path = bright horizontal striping.
+	bmat.uv1_scale = Vector3((width + 0.9) / 3.2, (length + 0.4) / 3.2, 1.0)
+	bmesh.material = bmat
 	border.mesh = bmesh
 	border.position = Vector3(mid.x, maxf(from.y, to.y) + 0.045, mid.z)
 	border.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -1624,7 +1655,9 @@ static func path_strip(parent: Node, from: Vector3, to: Vector3, width: float,
 	var mi := MeshInstance3D.new()
 	var mesh := PlaneMesh.new()
 	mesh.size = Vector2(width, length)
-	mesh.material = mat if mat else path_material(Color.WHITE, maxf(2.0, length / 7.0))
+	var pmat := (mat if mat else path_material(Color(0.78, 0.72, 0.64))).duplicate() as StandardMaterial3D
+	pmat.uv1_scale = Vector3(width / 3.2, length / 3.2, 1.0)  # square ~3.2 m tiles
+	mesh.material = pmat
 	mi.mesh = mesh
 	# 95 mm proud of the ground with a 45 mm border step: reads as a
 	# built path edge, and the 50 mm layer gap survives depth-buffer
@@ -1643,13 +1676,13 @@ static func plaza_disc(parent: Node, centre: Vector3, radius: float) -> Node3D:
 	parent.add_child(root)
 	var disc := MeshInstance3D.new()
 	disc.mesh = _disc_mesh(radius, 48)
-	disc.mesh.surface_set_material(0, cobble_material(Color.WHITE, radius / 1.6))
+	disc.mesh.surface_set_material(0, cobble_material(Color(0.80, 0.79, 0.77), radius / 1.6))
 	disc.position.y = 0.10
 	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(disc)
 	var trim := MeshInstance3D.new()
 	trim.mesh = _ring_mesh(radius * 0.99, radius * 1.07, 48)
-	trim.mesh.surface_set_material(0, stone_material(Color(0.8, 0.8, 0.82), 6.0))
+	trim.mesh.surface_set_material(0, stone_material(Color(0.66, 0.66, 0.68), 6.0))
 	trim.position.y = 0.145
 	trim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(trim)
@@ -1953,12 +1986,13 @@ static func _ensure_batcher(parent: Node) -> void:
 class Batcher:
 	extends Node
 
-	const CELL := 64.0
+	const CELL := 96.0  # fewer merged groups/draws; vis range still culls
 	const SCAN_INTERVAL := 0.6
 
 	var host: Node
 	var shared_mat_ids := {}
 	var _scan_t := 1.0
+	var _quiet_scans := 0  # scans that merged nothing -> back off interval
 	var _configured := false
 	var _seen := {}          # instance_id -> Transform3D at first sight
 	var _groups := {}        # key -> group Dictionary
@@ -1970,7 +2004,11 @@ class Batcher:
 		_scan_t -= delta
 		if _scan_t > 0.0:
 			return
-		_scan_t = SCAN_INTERVAL
+		# Full-tree scan every 0.6 s forever = periodic hitch. Once the
+		# world is merged and scans come up quiet, back off to 2.4 s;
+		# any new merge (chunk stream-in) snaps back to 0.6 s.
+		_scan_t = SCAN_INTERVAL if _quiet_scans < 2 else \
+			(1.2 if _quiet_scans < 5 else 2.4)
 		if host == null or not is_instance_valid(host):
 			return
 		if not _configured:
@@ -1988,12 +2026,12 @@ class Batcher:
 		if sun:
 			sun.directional_shadow_mode = \
 				DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-			sun.directional_shadow_max_distance = 125.0
+			sun.directional_shadow_max_distance = 100.0
 			sun.directional_shadow_split_1 = 0.16
 			sun.directional_shadow_fade_start = 0.82
-			sun.shadow_bias = 0.04
-			sun.shadow_normal_bias = 0.7
-			sun.shadow_blur = 1.2
+			sun.shadow_bias = 0.06
+			sun.shadow_normal_bias = 1.1
+			sun.shadow_blur = 1.1
 		if cam:
 			cam.near = 0.12
 			cam.far = 460.0
@@ -2116,8 +2154,13 @@ class Batcher:
 			elif node is MultiMeshInstance3D:
 				_tune_multimesh(node as MultiMeshInstance3D)
 			elif node is Label3D:
-				_tune_label(node as Label3D, 85.0)
+				_tune_label(node as Label3D, 65.0)
+		var merged_before := _merged_total
 		_flush_groups()
+		if _merged_total == merged_before:
+			_quiet_scans += 1
+		else:
+			_quiet_scans = 0
 		_tune_actors()
 		if not _reported and _merged_total > 0:
 			_reported = true
@@ -2167,11 +2210,11 @@ class Batcher:
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if mmi.visibility_range_end <= 0.0 and spread < 62.0:
 			if inst_h < 1.0:
-				mmi.visibility_range_end = 85.0
+				mmi.visibility_range_end = 70.0
 			elif inst_h < 2.6:
-				mmi.visibility_range_end = 135.0
+				mmi.visibility_range_end = 110.0
 			else:
-				mmi.visibility_range_end = 195.0
+				mmi.visibility_range_end = 165.0
 
 	func _tune_actors() -> void:
 		var player: Node3D = host.get("player")
@@ -2182,16 +2225,35 @@ class Batcher:
 			if not root.has_meta("wv_actor_tuned"):
 				root.set_meta("wv_actor_tuned", true)
 				var stack: Array = [root]
+				var parts: Array = []
 				while not stack.is_empty():
 					var n: Node = stack.pop_back()
 					for c in n.get_children():
 						stack.append(c)
 					if n is MeshInstance3D:
 						var mi := n as MeshInstance3D
+						parts.append(mi)
 						if mi.visibility_range_end <= 0.0:
-							mi.visibility_range_end = 175.0
+							mi.visibility_range_end = 150.0
 					elif n is Label3D:
-						_tune_label(n as Label3D, 75.0)
+						_tune_label(n as Label3D, 60.0)
+				# Shadow-pass trim: a KayKit actor is 10-20 meshes, each
+				# drawn again in both shadow splits. Keep casting on the
+				# single largest part (body) only; the silhouette shadow
+				# survives, ~90% of actor shadow draws do not.
+				var biggest: MeshInstance3D = null
+				var biggest_vol := -1.0
+				for mi in parts:
+					if mi.mesh:
+						var sz: Vector3 = mi.mesh.get_aabb().size
+						var vol := sz.x * sz.y * sz.z
+						if vol > biggest_vol:
+							biggest_vol = vol
+							biggest = mi
+				for mi in parts:
+					if mi != biggest:
+						mi.cast_shadow = \
+							GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			# Freeze far-away skeletal animation (CPU skinning + anim
 			# evaluation); boss/villain poses stay live as landmarks.
 			var anim: Variant = entry.get("anim")
@@ -2237,15 +2299,21 @@ class Batcher:
 					if light.visible != near:
 						light.visible = near
 
+	func _qcol(c: Color) -> String:
+		# Quantise to 1/24 steps so near-identical flat colours share one
+		# merged group (first item's material wins; shift <= ~0.02).
+		return Color(snappedf(c.r, 0.0417), snappedf(c.g, 0.0417),
+			snappedf(c.b, 0.0417), snappedf(c.a, 0.0417)).to_html()
+
 	func _mat_key(mat: Material) -> String:
 		if mat is StandardMaterial3D:
 			var m := mat as StandardMaterial3D
 			return "std|%s|%d|%.3f|%.3f|%d|%s|%.2f|%d|%d|%.2f|%d|%d|%s|%d|%d|%.2f|%d|%d|%d|%d" % [
-				m.albedo_color.to_html(),
+				_qcol(m.albedo_color),
 				m.albedo_texture.get_instance_id() if m.albedo_texture else 0,
 				m.roughness, m.metallic,
 				1 if m.emission_enabled else 0,
-				m.emission.to_html(), m.emission_energy_multiplier,
+				_qcol(m.emission), m.emission_energy_multiplier,
 				m.shading_mode, m.transparency, m.alpha_scissor_threshold,
 				m.cull_mode, 1 if m.vertex_color_use_as_albedo else 0,
 				m.uv1_scale, m.texture_filter,
@@ -2436,9 +2504,9 @@ class Batcher:
 		if group.big:
 			mi.visibility_range_end = 0.0
 		elif group.interior:
-			mi.visibility_range_end = 115.0
+			mi.visibility_range_end = 95.0
 		elif not group.cast and float(group.max_dim) < 2.0:
-			mi.visibility_range_end = 180.0
+			mi.visibility_range_end = 150.0
 		else:
-			mi.visibility_range_end = 235.0
+			mi.visibility_range_end = 205.0
 		mi.visibility_range_end_margin = 12.0

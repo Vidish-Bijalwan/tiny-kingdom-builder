@@ -347,8 +347,8 @@ func play_footstep(surface: String, speed := 6.8) -> bool:
 ## weight01: 0 dagger .. 1 greatsword/axe (pitch + layer choice).
 func play_swing(weight01: float) -> bool:
 	var w := clampf(weight01, 0.0, 1.0)
-	var name := "swing_light" if w < 0.35 else ("swing_medium" if w < 0.7 else "swing_heavy")
-	return play_sfx(name, lerpf(1.18, 0.82, w), lerpf(-3.0, 1.0, w))
+	var sfx_name := "swing_light" if w < 0.35 else ("swing_medium" if w < 0.7 else "swing_heavy")
+	return play_sfx(sfx_name, lerpf(1.18, 0.82, w), lerpf(-3.0, 1.0, w))
 
 
 func play_clank(heavy := false) -> bool:

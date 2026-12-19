@@ -827,6 +827,88 @@ static func make_diamond_icon(glyph := "◆", selected := false,
 	return DiamondIcon.new(glyph, selected, px)
 
 
+## Ancient text field: dark tooled-leather inset, bronze rule border,
+## parchment ink, gold caret. Used for creator name / host IP + chat.
+static func style_line_edit(edit: LineEdit, font_size := 15) -> LineEdit:
+	edit.add_theme_font_override("font", body_font())
+	edit.add_theme_font_size_override("font_size", font_size)
+	edit.add_theme_color_override("font_color", Color(0.97, 0.92, 0.80))
+	edit.add_theme_color_override("font_placeholder_color",
+		Color(0.80, 0.70, 0.52, 0.85))
+	edit.add_theme_color_override("font_selected_color",
+		Color(1.0, 0.96, 0.86))
+	edit.add_theme_color_override("selection_color",
+		Color(0.55, 0.20, 0.14, 0.85))
+	edit.add_theme_color_override("caret_color", GOLD_BRIGHT)
+	for state in ["normal", "focus", "read_only"]:
+		var fs := StyleBoxFlat.new()
+		fs.bg_color = Color(0.13, 0.09, 0.055, 0.97) \
+			if state != "focus" else Color(0.19, 0.13, 0.075, 0.98)
+		fs.border_color = GOLD_BRIGHT if state == "focus" else BRONZE
+		fs.set_border_width_all(2)
+		fs.set_corner_radius_all(3)
+		fs.content_margin_left = 14.0
+		fs.content_margin_right = 12.0
+		fs.content_margin_top = 7.0
+		fs.content_margin_bottom = 7.0
+		fs.shadow_color = Color(0, 0, 0, 0.5)
+		fs.shadow_size = 3
+		fs.shadow_offset = Vector2(0, 2)
+		edit.add_theme_stylebox_override(state, fs)
+	return edit
+
+
+## Valkyrie roster plaque: wood/bronze (wax-red when selected) button
+## with a class diamond glyph + full name. Meta: "diamond", "name_label".
+static func make_roster_plaque(char_name: String, glyph := "◆",
+		selected := false, font_size := 15) -> Button:
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(0, 38)
+	b.clip_text = false
+	b.add_theme_font_override("font", title_font(700, 0.5))
+	b.add_theme_font_size_override("font_size", font_size)
+	b.tooltip_text = char_name
+	var h := HBoxContainer.new()
+	h.set_anchors_preset(Control.PRESET_FULL_RECT)
+	h.offset_left = 10.0
+	h.offset_right = -12.0
+	h.offset_top = 4.0
+	h.offset_bottom = -4.0
+	h.add_theme_constant_override("separation", 9)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(h)
+	var dia := make_diamond_icon(glyph, selected, 28.0)
+	dia.custom_minimum_size = Vector2(28, 28)
+	dia.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dia.focus_mode = Control.FOCUS_NONE
+	dia.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	h.add_child(dia)
+	var nl := label(char_name, font_size, Color(0.97, 0.90, 0.74),
+		{"title": true, "weight": 700, "shadow": true, "outline": 3})
+	nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	nl.clip_text = false
+	h.add_child(nl)
+	b.set_meta("diamond", dia)
+	b.set_meta("name_label", nl)
+	set_roster_plaque_selected(b, selected)
+	return b
+
+
+static func set_roster_plaque_selected(b: Button,
+		selected: bool) -> void:
+	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+		b.add_theme_stylebox_override(state,
+			plaque_style(state, selected))
+	var dia = b.get_meta("diamond", null)
+	if dia:
+		dia.set_selected(selected)
+	var nl = b.get_meta("name_label", null)
+	if nl:
+		nl.add_theme_color_override("font_color",
+			GOLD_BRIGHT if selected else Color(0.97, 0.90, 0.74))
+
+
 static func key_cap(key_text: String) -> PanelContainer:
 	var p := PanelContainer.new()
 	var ks := plaque_style("normal", false)
@@ -1044,28 +1126,39 @@ class PlayerFrame:
 	var stamina_bar: StatBar
 	var xp_bar: StatBar
 
-	func _init(player_name := "Hero", level := 1, glyph := "⚔") -> void:
-		add_theme_stylebox_override("panel",
-			UiKit.panel_style_kind("leather", 0.96))
+	func _init(player_name := "Hero", level := 1, glyph := "⚔",
+			ui_scale := 1.0) -> void:
+		var ps := UiKit.panel_style_kind("leather", 0.96)
+		ps.content_margin_left = 16.0 * ui_scale + 4.0
+		ps.content_margin_right = 16.0 * ui_scale + 4.0
+		ps.content_margin_top = 12.0 * ui_scale + 3.0
+		ps.content_margin_bottom = 12.0 * ui_scale + 3.0
+		add_theme_stylebox_override("panel", ps)
 		mouse_filter = MOUSE_FILTER_IGNORE
 		var h := HBoxContainer.new()
-		h.add_theme_constant_override("separation", 10)
+		h.add_theme_constant_override("separation",
+			int(round(10.0 * ui_scale)))
 		add_child(h)
-		medallion = UiKit.make_medallion(glyph, level, 76.0)
+		medallion = UiKit.make_medallion(glyph, level, 76.0 * ui_scale)
 		medallion.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		h.add_child(medallion)
 		var v := VBoxContainer.new()
 		v.add_theme_constant_override("separation", 4)
 		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		h.add_child(v)
-		name_label = UiKit.label(player_name, 19, UiKit.GOLD_BRIGHT,
+		name_label = UiKit.label(player_name,
+			maxi(13, int(round(19.0 * ui_scale))), UiKit.GOLD_BRIGHT,
 			{"title": true, "weight": 800, "spacing": 1.0,
 			"shadow": true, "outline": 4})
+		name_label.clip_text = true
 		v.add_child(name_label)
-		hp_bar = UiKit.make_stat_bar("hp", 1.0, 240.0, 19.0)
-		mp_bar = UiKit.make_stat_bar("mp", 1.0, 240.0, 14.0)
-		stamina_bar = UiKit.make_stat_bar("stamina", 1.0, 240.0, 12.0)
-		xp_bar = UiKit.make_xp_strip(0.0, 240.0)
+		hp_bar = UiKit.make_stat_bar("hp", 1.0, 240.0 * ui_scale,
+			maxf(12.0, 19.0 * ui_scale))
+		mp_bar = UiKit.make_stat_bar("mp", 1.0, 240.0 * ui_scale,
+			maxf(10.0, 14.0 * ui_scale))
+		stamina_bar = UiKit.make_stat_bar("stamina", 1.0,
+			240.0 * ui_scale, maxf(9.0, 12.0 * ui_scale))
+		xp_bar = UiKit.make_xp_strip(0.0, 240.0 * ui_scale)
 		for b in [hp_bar, mp_bar, stamina_bar, xp_bar]:
 			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			v.add_child(b)
@@ -1094,8 +1187,8 @@ class PlayerFrame:
 
 
 static func make_player_frame(player_name := "Hero", level := 1,
-		glyph := "⚔") -> PlayerFrame:
-	return PlayerFrame.new(player_name, level, glyph)
+		glyph := "⚔", ui_scale := 1.0) -> PlayerFrame:
+	return PlayerFrame.new(player_name, level, glyph, ui_scale)
 
 
 # ---- Hotbar ---------------------------------------------------------------------
@@ -1113,7 +1206,7 @@ class HotbarSlot:
 	var _icon: Label
 	var _cd_label: Label
 
-	func _init(p_key := "1", icon := "✹", p_count := -1,
+	func _init(p_key := "1", p_icon := "✹", p_count := -1,
 			px := 60.0) -> void:
 		key_text = p_key
 		count = p_count
@@ -1128,7 +1221,7 @@ class HotbarSlot:
 			elif state == "disabled":
 				tint = Color(0.55, 0.55, 0.55)
 			add_theme_stylebox_override(state, UiKit.slot_style(tint))
-		_icon = UiKit.label(icon, int(px * 0.44), UiKit.TEXT,
+		_icon = UiKit.label(p_icon, int(px * 0.44), UiKit.TEXT,
 			{"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true,
 			"outline": 5})
 		_icon.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -1142,8 +1235,8 @@ class HotbarSlot:
 		add_child(_cd_label)
 		resized.connect(queue_redraw)
 
-	func set_icon(icon: String) -> void:
-		_icon.text = icon
+	func set_icon(p_icon: String) -> void:
+		_icon.text = p_icon
 
 	func set_count(n: int) -> void:
 		count = n
@@ -1191,9 +1284,9 @@ class HotbarSlot:
 				Color(1.0, 0.93, 0.78))
 
 
-static func make_hotbar_slot(key := "1", icon := "✹", count := -1,
+static func make_hotbar_slot(key := "1", p_icon := "✹", count := -1,
 		px := 60.0) -> HotbarSlot:
-	return HotbarSlot.new(key, icon, count, px)
+	return HotbarSlot.new(key, p_icon, count, px)
 
 
 ## Wooden tray holding slots. specs: [[key, icon, count], ...]
@@ -1201,13 +1294,15 @@ static func make_hotbar_slot(key := "1", icon := "✹", count := -1,
 static func make_hotbar(specs: Array, px := 60.0) -> PanelContainer:
 	var tray := make_ancient_panel("wood", 0.96)
 	var ts := tray.get_theme_stylebox("panel") as StyleBox
-	ts.content_margin_left = 16.0
-	ts.content_margin_right = 16.0
-	ts.content_margin_top = 14.0
-	ts.content_margin_bottom = 14.0
+	var pad := clampf(px / 60.0, 0.6, 1.0)
+	ts.content_margin_left = 16.0 * pad
+	ts.content_margin_right = 16.0 * pad
+	ts.content_margin_top = 14.0 * pad
+	ts.content_margin_bottom = 14.0 * pad
 	tray.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 7)
+	h.add_theme_constant_override("separation",
+		maxi(4, int(round(7.0 * pad))))
 	tray.add_child(h)
 	var slots: Array = []
 	for spec in specs:
@@ -1314,12 +1409,26 @@ static func make_minimap_frame(diameter := 200.0) -> MinimapFrame:
 static func make_quest_tracker(quests: Array, width := 264.0,
 		max_shown := 3) -> PanelContainer:
 	var panel := make_ancient_panel("scroll", 0.97)
+	var qs := panel.get_theme_stylebox("panel") as StyleBox
+	qs.content_margin_left = 34.0
+	qs.content_margin_right = 34.0
+	qs.content_margin_top = 32.0
+	qs.content_margin_bottom = 26.0
 	panel.custom_minimum_size.x = width
+	panel.set_meta("tracker_width", width)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# Holder with zero min-height: wrapping row labels report a huge
+	# min-height before the container first sorts them, which would
+	# clamp the panel to ~700px tall. Rows clip inside the holder.
+	var holder := Control.new()
+	holder.clip_contents = true
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(holder)
 	var v := VBoxContainer.new()
 	v.name = "Rows"
+	v.set_anchors_preset(Control.PRESET_FULL_RECT)
 	v.add_theme_constant_override("separation", 5)
-	panel.add_child(v)
+	holder.add_child(v)
 	(panel as AncientPanel).seal_glyph = "Q"
 	panel.set_meta("max_shown", max_shown)
 	update_quest_tracker(panel, quests)
@@ -1328,14 +1437,15 @@ static func make_quest_tracker(quests: Array, width := 264.0,
 
 static func update_quest_tracker(panel: PanelContainer,
 		quests: Array) -> void:
-	var v := panel.get_node_or_null("Rows") as VBoxContainer
+	var v := panel.find_child("Rows", true, false) as VBoxContainer
 	if v == null:
 		return
 	for child in v.get_children():
 		v.remove_child(child)
 		child.free()
 	var max_shown := int(panel.get_meta("max_shown", 3))
-	v.add_child(label("QUESTS", 14, INK, {"title": true,
+	var compact: bool = float(panel.get_meta("tracker_width", 264.0)) < 220.0
+	v.add_child(label("QUESTS", 12 if compact else 14, INK, {"title": true,
 		"weight": 800, "spacing": 3.0}))
 	v.add_child(gold_rule())
 	if quests.is_empty():
@@ -1346,7 +1456,7 @@ static func update_quest_tracker(panel: PanelContainer,
 		var q: Dictionary = quests[i]
 		var head := ("◆ " if q.get("main", false) else "◇ ") \
 			+ str(q.get("title", "Quest"))
-		v.add_child(label(head, 15,
+		v.add_child(label(head, 13 if compact else 15,
 			WAX if q.get("main", false) else INK,
 			{"title": true, "weight": 700, "wrap": true}))
 		var obj := str(q.get("objective", ""))
@@ -1357,7 +1467,7 @@ static func update_quest_tracker(panel: PanelContainer,
 			obj += "  ·  %dm" % int(round(dist))
 		if q.get("turn_in", false):
 			obj += "  ·  ◆ TURN IN"
-		v.add_child(label(obj, 14, INK_SOFT,
+		v.add_child(label(obj, 12 if compact else 14, INK_SOFT,
 			{"serif": true, "wrap": true}))
 	if quests.size() > max_shown:
 		v.add_child(label("+%d more — [J] quest log" \
@@ -1372,12 +1482,20 @@ static func update_quest_tracker(panel: PanelContainer,
 static func make_party_frames(members: Array,
 		width := 252.0) -> PanelContainer:
 	var panel := make_ancient_panel("leather", 0.92)
+	var pscale := clampf(width / 252.0, 0.68, 1.0)
+	var pbs := panel.get_theme_stylebox("panel") as StyleBox
+	pbs.content_margin_left = 18.0 * pscale + 2.0
+	pbs.content_margin_right = 18.0 * pscale + 2.0
+	pbs.content_margin_top = 20.0 * pscale + 6.0
+	pbs.content_margin_bottom = 12.0 * pscale + 4.0
 	panel.custom_minimum_size.x = width
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 7)
+	v.add_theme_constant_override("separation",
+		maxi(4, int(round(7.0 * pscale))))
 	panel.add_child(v)
-	v.add_child(label("PARTY", 13, GOLD, {"title": true,
+	v.add_child(label("PARTY", maxi(11, int(round(13.0 * pscale))),
+		GOLD, {"title": true,
 		"weight": 800, "spacing": 3.0}))
 	for m in members:
 		var dim: bool = m.get("out_of_range", false)
@@ -1387,7 +1505,7 @@ static func make_party_frames(members: Array,
 		h.modulate.a = a
 		v.add_child(h)
 		var med := make_medallion(str(m.get("glyph", "◆")),
-			int(m.get("level", 1)), 44.0)
+			int(m.get("level", 1)), 44.0 * pscale)
 		med.set_hp_arc(float(m.get("hp_frac", 1.0)))
 		h.add_child(med)
 		var mv := VBoxContainer.new()
@@ -1397,15 +1515,16 @@ static func make_party_frames(members: Array,
 		var head := str(m.get("name", "?"))
 		if float(m.get("distance_m", -1.0)) >= 0.0:
 			head += "  ·  %dm" % int(m.distance_m)
-		mv.add_child(label(head, 14, TEXT, {"bold": true,
+		mv.add_child(label(head, maxi(12, int(round(14.0 * pscale))),
+			TEXT, {"bold": true,
 			"shadow": true, "outline": 3}))
 		var hp := make_stat_bar("hp", float(m.get("hp_frac", 1.0)),
-			width - 92.0, 11.0)
+			width - 92.0 * pscale, maxf(9.0, 11.0 * pscale))
 		hp.segments = 8
 		hp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		mv.add_child(hp)
 		var mp := make_stat_bar("mp", float(m.get("mp_frac", 1.0)),
-			width - 92.0, 8.0)
+			width - 92.0 * pscale, maxf(7.0, 8.0 * pscale))
 		mp.segments = 8
 		mp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		mv.add_child(mp)
@@ -1591,8 +1710,8 @@ static func make_tooltip(item: Dictionary, width := 280.0) -> PanelContainer:
 	var compare: Dictionary = item.get("compare", {})
 	for k in compare:
 		var d := float(compare[k])
-		var sign := "+" if d > 0 else ""
-		v.add_child(label("(%s%s %s vs equipped)" % [sign,
+		var sign_str := "+" if d > 0 else ""
+		v.add_child(label("(%s%s %s vs equipped)" % [sign_str,
 			str(compare[k]), k], 13,
 			Color(0.22, 0.48, 0.20) if d > 0 else WAX))
 	if item.has("flavour"):
@@ -1685,6 +1804,11 @@ class GemPip:
 static func make_boss_bar(boss_name: String, phases := 1,
 		width := 560.0) -> PanelContainer:
 	var panel := make_ancient_panel("leather", 0.94)
+	var bs := panel.get_theme_stylebox("panel") as StyleBox
+	bs.content_margin_left = 20.0
+	bs.content_margin_right = 20.0
+	bs.content_margin_top = 13.0
+	bs.content_margin_bottom = 13.0
 	panel.custom_minimum_size.x = width
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var v := VBoxContainer.new()
@@ -1696,12 +1820,14 @@ static func make_boss_bar(boss_name: String, phases := 1,
 	v.add_child(head)
 	head.add_child(label("☠", 20, Color(0.92, 0.85, 0.72),
 		{"shadow": true, "outline": 4}))
-	var name_l := title_label(boss_name, 21, Color(1.0, 0.84, 0.64), 3.0)
+	var name_l := title_label(boss_name, 15 if width < 500.0 else 21, Color(1.0, 0.84, 0.64), 2.0)
+	name_l.clip_text = true
+	name_l.custom_minimum_size.x = 0.0
 	name_l.name = "BossName"
 	head.add_child(name_l)
 	head.add_child(label("☠", 20, Color(0.92, 0.85, 0.72),
 		{"shadow": true, "outline": 4}))
-	var bar := make_stat_bar("boss", 1.0, width - 44.0, 20.0)
+	var bar := make_stat_bar("boss", 1.0, width - 44.0, 16.0 if width < 500.0 else 20.0)
 	bar.name = "Bar"
 	bar.segments = 12
 	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL

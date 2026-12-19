@@ -202,7 +202,8 @@ static func sanitize(state: Dictionary) -> Dictionary:
 	out.hp_potions = maxi(0, int(out.hp_potions))
 	out.mp_potions = maxi(0, int(out.mp_potions))
 	out.rotation_y = float(out.rotation_y)
-	if not (out.position is Array) or (out.position as Array).size() != 3:
+	var pos: Array = out.position if out.position is Array else []
+	if pos.size() != 3:
 		out.position = [0.0, 0.0, 27.0]
 	else:
 		out.position = [float(out.position[0]), float(out.position[1]),
@@ -235,8 +236,8 @@ static func validate(state: Dictionary) -> Array:
 		problems.append("level below 1")
 	if state.has("gold") and int(state.gold) < 0:
 		problems.append("negative gold")
-	if state.has("position") and not (state.position is Array
-			and (state.position as Array).size() == 3):
+	var state_pos: Array = state.position if state.get("position") is Array else []
+	if state.has("position") and state_pos.size() != 3:
 		problems.append("position must be [x, y, z]")
 	if state.has("version") and int(state.version) > SAVE_VERSION:
 		problems.append("save version %d is newer than supported %d"
