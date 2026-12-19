@@ -31,8 +31,13 @@ const BBDiveIntroRef = preload("res://scripts/dive_intro.gd")
 const WaterFxRef = preload("res://scripts/water_fx.gd")
 const ElementsFxRef = preload("res://scripts/elements_fx.gd")
 const EcosystemRef = preload("res://scripts/ecosystem.gd")
+const EnvRound2Ref = preload("res://scripts/env_round2.gd")  # Lane R1
 const ContentPackRef = preload("res://scripts/content_pack.gd")  # Lane N2
 const AccessibilityRef = preload("res://scripts/accessibility.gd")  # Lane N3
+const BBHousingRef = preload("res://scripts/housing.gd")  # Lane R3
+const BBSocialRef = preload("res://scripts/social_screens.gd")  # Lane R3
+const BBControllerRef = preload("res://scripts/controller_support.gd")  # Lane R3
+const EnemyAIRef = preload("res://scripts/enemy_ai.gd")  # Lane R2 combat/AI feel
 # Round-4 integration state (surface/calendar/clock/dive/floor edge).
 var surface_fx
 var calendar
@@ -49,6 +54,8 @@ var _lod_queue: Array = []
 var water_fx
 var elements_fx
 var ecosystem
+var env_round2
+var env_round2_counts: Dictionary = {}
 var env_terrain_counts: Dictionary = {}
 var env_mist_root: Node3D
 var env_snapshot: Dictionary = {}
@@ -272,6 +279,16 @@ var crafting_screen: CanvasLayer
 var skill_tree
 var skill_mods := {}
 var skill_tree_screen: Control
+# Lane R3: housing / guild / friends / controller.
+var housing
+var social
+var housing_screen: Control
+var guild_screen: Control
+var friends_screen: Control
+var _r3_feedback := ""
+var rested_xp_mult := 1.0
+var rested_until := -1.0
+var controller_profile := ""
 var weapon_tier := 0
 var armor_tier := 0
 var anvil_spots: Array = []
@@ -291,6 +308,13 @@ var _minimap_timer := 0.0
 var _weather_timer := 0.0
 var _music_context := ""
 var block_press_time := -10.0
+# Lane R2 combat feel state.
+var shake_rig = CombatFXRef.ShakeRig.new()
+var dmg_indicator  # CombatFX DamageDirectionIndicator (lazy, hud_layer)
+var combo_ui  # CombatFX ComboUI (lazy, hud_layer)
+var _hitstop_scale := 1.0
+var _riposte_until := -1.0
+var _dodge_ghost_timer := 0.0
 var dodge_timer := 0.0
 var dodge_dir := Vector3.ZERO
 var hud_label: Label
@@ -421,6 +445,14 @@ func _init_swarm_systems() -> void:
 		"close": func(): _refresh_panel_hud()})
 	skill_tree_screen.visible = false
 	ui_layer.add_child(skill_tree_screen)
+	# Lane R3: housing + social state; panels built on open.
+	housing = BBHousingRef.new()
+	social = BBSocialRef.new()
+	controller_profile = BBControllerRef.connected_profile()
+	if controller_profile != "":
+		_chat_system("Controller connected (%s layout). Housing %s · Guild %s."
+			% [controller_profile, BBControllerRef.prompt_line("housing", controller_profile),
+				BBControllerRef.prompt_line("guild", controller_profile)])
 	# Opening main quest is accepted only after onboarding (blacksmith
 	# -> 3 starter skeletons); boss stays late-chain (mq10).
 	_update_objective()
@@ -862,6 +894,12 @@ func _build_env_lanes(avoid: Array, height_fn: Callable) -> void:
 		_show_message("Harvested %s x%d" % [
 			str(result.get("item", "herbs")).replace("_", " "),
 			int(result.get("yield", 1))]))
+	# Lane R1 environment round 2: 91 authored sites (terrain/ground/
+	# water/elements/vegetation), distance-culled MultiMesh batches.
+	env_round2 = EnvRound2Ref.new()
+	add_child(env_round2)
+	colliders.append_array(env_round2.build())
+	env_round2_counts = env_round2.summary()
 
 
 ## 2 Hz environment context: weather/calendar -> elements snapshot,
@@ -932,6 +970,11 @@ func _update_env_context(step: float, force: bool,
 		var day_f := clampf(sin((time_of_day - 0.25) * TAU) * 1.6 + 0.45,
 			0.0, 1.0)
 		ecosystem.set_day_factor(day_f)
+	if env_round2:
+		env_round2.set_context({"season": season,
+			"weather_state": state, "rain01": _env_rain01,
+			"time_of_day": time_of_day, "wetness": _env_wetness,
+			"focus": player.position if player else Vector3.ZERO})
 	if force:
 		_env_timer = 0.0
 
@@ -1868,7 +1911,8 @@ func _update_xp_orbs(delta: float) -> void:
 
 
 func _add_xp(amount: int) -> void:
-	xp += int(round(float(amount) * _mod("xp_mult")))
+	var rested := rested_xp_mult if elapsed < rested_until else 1.0
+	xp += int(round(float(amount) * _mod("xp_mult") * rested))
 	while xp >= xp_next:
 		xp -= xp_next
 		level += 1
@@ -1901,22 +1945,34 @@ func _level_up_moment() -> void:
 # ---- Aiming / soft lock-on ----------------------------------------------------
 
 func _update_aim() -> void:
+	# Lane R2 soft lock: hysteresis cone (acquire tight, keep wide)
+	# + current-target score bonus, so lock never flickers.
+	var previous := locked_target
 	locked_target = {}
 	if game_state != "playing" or not camera:
 		return
 	var forward := -camera.global_transform.basis.z.normalized()
-	var best_score := 0.30
+	var best_score := 999.0
 	for enemy in enemies:
 		var chest: Vector3 = enemy.node.position + Vector3(0, 1.35, 0)
 		var to_enemy := chest - camera.global_position
 		var dist := to_enemy.length()
-		if dist > 46.0 or dist < 0.5:
+		if dist < 0.5:
 			continue
 		var angle := forward.angle_to(to_enemy.normalized())
-		var score := angle - dist * 0.0012
-		if angle < 0.30 and score < best_score:
+		var is_current: bool = not previous.is_empty() and previous == enemy
+		if not EnemyAIRef.lock_kept(angle, dist, is_current):
+			continue
+		var score := EnemyAIRef.lock_score(angle, dist, is_current)
+		if score < best_score:
 			best_score = score
 			locked_target = enemy
+	if aiming and not locked_target.is_empty():
+		# Gentle yaw assist while aiming; capped, never fights mouse.
+		var to_lock: Vector3 = locked_target.node.position - player.position
+		var want_yaw := atan2(-to_lock.x, -to_lock.z)
+		cam_yaw = EnemyAIRef.aim_assist_yaw(cam_yaw, want_yaw,
+			get_process_delta_time())
 	if not locked_target.is_empty():
 		aim_point = locked_target.node.position + Vector3(0, 1.35, 0)
 	else:
@@ -3910,8 +3966,21 @@ func _hurt_player(amount: float, from_dir: Vector3) -> void:
 	if dead or hurt_cooldown > 0.0 or dash_timer > 0.0:
 		return
 	if dodge_timer > 0.0 and CombatFXRef.dodge_invulnerable(0.42 - dodge_timer):
-		_show_message("Dodged!")
+		var pd: Dictionary = CombatFXRef.perfect_dodge(0.42 - dodge_timer)
+		if bool(pd.perfect):
+			_show_message("PERFECT DODGE!")
+			stamina = minf(stamina_max, stamina + float(pd.stamina_refund))
+			_hitstop_kind("perfect_dodge")
+			CombatFXRef.spawn_afterimage(self, player_model,
+				Color(0.75, 0.95, 1.0), 0.45)
+		else:
+			_show_message("Dodged!")
 		return
+	_ensure_combat_hud()
+	if dmg_indicator:
+		dmg_indicator.show_hit(
+			CombatFXRef.damage_bearing(from_dir, cam_yaw),
+			clampf(amount / 22.0, 0.35, 1.3))
 	hurt_cooldown = 0.5
 	var dealt := amount
 	if blocking:
@@ -3921,7 +3990,23 @@ func _hurt_player(amount: float, from_dir: Vector3) -> void:
 		dealt = amount * float(resolved.get("damage_mult", 1.0 - reduction))
 		if str(resolved.get("result", "")) == "parry":
 			CombatFXRef.parry_flash(self, player.position + Vector3(0, 1.4, 0), -from_dir)
-			_show_message("PARRY!")
+			var tier: Dictionary = CombatFXRef.parry_tier(block_press_time, elapsed)
+			_show_message("PERFECT PARRY!" if str(tier.tier) == "perfect" else "PARRY!")
+			stamina = minf(stamina_max, stamina + float(tier.stamina_refund))
+			_riposte_until = elapsed + float(tier.riposte_window)
+			_hitstop_kind("parry")
+			shake_rig.add(0.32, from_dir)
+			# Stagger attackers in front: cancels their wind-up.
+			for foe in enemies:
+				var to_foe: Vector3 = foe.node.position - player.position
+				to_foe.y = 0.0
+				if to_foe.length() < 4.2:
+					foe["stagger_timer"] = float(tier.stagger)
+					foe["windup_timer"] = 0.0
+					if foe.has("telegraph") and is_instance_valid(foe.telegraph):
+						foe.telegraph.finish()
+						foe.erase("telegraph")
+					_play_anim(foe.anim, "Hit_A", 1.1)
 			if audio:
 				audio.play_parry()
 		else:
@@ -3932,13 +4017,14 @@ func _hurt_player(amount: float, from_dir: Vector3) -> void:
 		_play_anim(player_anim, "Block_Hit", 1.5)
 		_play_sfx("hit_metal", 1.15)
 		_burst(player.position + Vector3(0, 1.4, 0), Color(1.0, 0.9, 0.55))
-		shake = minf(shake + 0.25, 1.0)
+		shake_rig.add(0.22, from_dir)
+		_hitstop_kind("block")
 	else:
 		_play_anim(player_anim, "Hit_A", 1.4)
 		_play_sfx("hurt")
-		shake = minf(shake + 0.55, 1.0)
-		hurt_flash_alpha = 0.42
-		_hitstop(0.045)
+		shake_rig.add(clampf(0.3 + amount / 55.0, 0.3, 0.85), from_dir)
+		hurt_flash_alpha = clampf(0.3 + amount / 90.0, 0.3, 0.62)
+		_hitstop_kind("hurt", amount)
 	dealt = maxf(1.0, dealt - float(BBEconomyRef.UPGRADE_TIERS[clampi(armor_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].defense_bonus))
 	player_hp -= dealt
 	knockback_vel = from_dir.normalized() * (2.0 if blocking else 5.5)
@@ -4707,7 +4793,10 @@ func _refresh_panel_hud() -> void:
 		or (skills_layer and skills_layer.visible) \
 		or (shop_screen and shop_screen.is_open) \
 		or (crafting_screen and crafting_screen.is_open()) \
-		or (skill_tree_screen and skill_tree_screen.visible)
+		or (skill_tree_screen and skill_tree_screen.visible) \
+		or (housing_screen and housing_screen.visible) \
+		or (guild_screen and guild_screen.visible) \
+		or (friends_screen and friends_screen.visible)
 	for node in [chat_panel, power_label, power_panel]:
 		if node:
 			node.visible = not panels_open and game_state == "playing"
@@ -4751,6 +4840,218 @@ func _toggle_skills() -> void:
 			skill_tree.set_level(level)
 		skill_tree_screen.open()
 	_refresh_panel_hud()
+
+# ---- Lane R3: housing / guild / friends panels -------------------------
+# Shift+H housing (H stays horse), G guild, O friends. Panels pause the
+# tree like the quest log; the panel roots are PROCESS_MODE_ALWAYS and
+# handle Esc themselves. Every action rebuilds the panel so gold, lease
+# days, comfort and storage counts are always live.
+
+func _r3_ctx() -> Dictionary:
+	return {"gold": gold, "level": level, "inventory": inventory,
+		"feedback": _r3_feedback, "player_name": player_name}
+
+
+func _r3_close() -> void:
+	for scr in [housing_screen, guild_screen, friends_screen]:
+		if scr:
+			scr.queue_free()
+	housing_screen = null
+	guild_screen = null
+	friends_screen = null
+	_r3_feedback = ""
+	get_tree().paused = false
+	if game_state == "playing":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_refresh_panel_hud()
+	_update_hud()
+
+
+func _r3_open(kind: String) -> void:
+	for scr in [housing_screen, guild_screen, friends_screen]:
+		if scr:
+			scr.queue_free()
+	housing_screen = null
+	guild_screen = null
+	friends_screen = null
+	inventory_layer.visible = false
+	skills_layer.visible = false
+	if skill_tree_screen:
+		skill_tree_screen.visible = false
+	var panel: Control
+	match kind:
+		"housing":
+			panel = housing.make_panel(_r3_ctx(), {
+				"close": func() -> void: _r3_close(),
+				"buy_house": func(id: String) -> void: _housing_action("buy", id),
+				"rent_house": func(id: String) -> void: _housing_action("rent", id),
+				"sell_house": func(id: String) -> void: _housing_action("sell", id),
+				"set_home": func(id: String) -> void: _housing_action("set_home", id),
+				"rest": func(id: String) -> void: _housing_action("rest", id),
+				"buy_furniture": func(id: String) -> void: _housing_action("buy_furniture", id),
+				"place_furniture": func(id: String) -> void: _housing_action("place_furniture", id),
+				"remove_last": func(id: String) -> void: _housing_action("remove_last", id),
+				"deposit": func(id: String) -> void: _housing_action("deposit", id),
+				"withdraw": func(id: String) -> void: _housing_action("withdraw", id),
+			})
+			housing_screen = panel
+		"guild":
+			panel = social.make_guild_panel(_r3_ctx(), {
+				"close": func() -> void: _r3_close(),
+				"join_guild": func(id: String) -> void: _social_action("join", id),
+				"leave_guild": func() -> void: _social_action("leave", ""),
+				"donate": func(id: String) -> void: _social_action("donate", id),
+			})
+			guild_screen = panel
+		_:
+			panel = social.make_friends_panel(_r3_ctx(), {
+				"close": func() -> void: _r3_close(),
+				"add_friend": func(id: String) -> void: _social_action("add", id),
+				"remove_friend": func(id: String) -> void: _social_action("remove", id),
+				"accept_request": func(id: String) -> void: _social_action("accept", id),
+				"decline_request": func(id: String) -> void: _social_action("decline", id),
+				"message_friend": func(id: String) -> void: _social_action("message", id),
+			})
+			friends_screen = panel
+	ui_layer.add_child(panel)
+	panel.visible = true
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_focus_first_button(panel)
+	_refresh_panel_hud()
+	if audio:
+		audio.play_ui("open")
+
+
+func _toggle_housing() -> void:
+	if housing_screen and housing_screen.visible:
+		_r3_close()
+	elif housing:
+		_r3_feedback = ""
+		_r3_open("housing")
+
+
+func _toggle_guild() -> void:
+	if guild_screen and guild_screen.visible:
+		_r3_close()
+	elif social:
+		_r3_feedback = ""
+		_r3_open("guild")
+
+
+func _toggle_friends() -> void:
+	if friends_screen and friends_screen.visible:
+		_r3_close()
+	elif social:
+		_r3_feedback = ""
+		_r3_open("friends")
+
+
+func _sync_potion_vars() -> void:
+	hp_potions = int(inventory.get("hp_potion", 0))
+	mp_potions = int(inventory.get("mp_potion", 0))
+
+
+func _housing_action(action: String, id: String) -> void:
+	var result: Dictionary = {"ok": false, "msg": ""}
+	match action:
+		"buy":
+			result = housing.buy_house(id, gold, level)
+			gold = int(result.get("gold", gold))
+		"rent":
+			result = housing.rent_house(id, gold, level, 7)
+			gold = int(result.get("gold", gold))
+		"sell":
+			result = housing.sell_house(id, gold)
+			gold = int(result.get("gold", gold))
+		"set_home":
+			result = housing.set_active_house(id)
+		"buy_furniture":
+			result = housing.buy_furniture(id, gold)
+			gold = int(result.get("gold", gold))
+		"place_furniture":
+			result = housing.place_furniture_auto(housing.active_house, id)
+		"remove_last":
+			var pieces: Array = housing.placed_pieces(id)
+			if pieces.is_empty():
+				result = {"ok": false, "msg": "Nothing placed to remove."}
+			else:
+				result = housing.remove_piece(id,
+					int(pieces[pieces.size() - 1].uid))
+		"deposit":
+			inventory["hp_potion"] = hp_potions
+			inventory["mp_potion"] = mp_potions
+			result = housing.deposit_item(housing.active_house,
+				inventory, id, 1)
+			_sync_potion_vars()
+		"withdraw":
+			result = housing.withdraw_item(housing.active_house,
+				inventory, id, 1)
+			_sync_potion_vars()
+		"rest":
+			result = housing.rest(id)
+			if bool(result.get("ok", false)):
+				player_hp = maxf(player_hp,
+					player_max_hp * float(result.hp_frac))
+				mana = maxf(mana, mana_max * float(result.mp_frac))
+				stamina = maxf(stamina,
+					stamina_max * float(result.stamina_frac))
+				rested_xp_mult = float(result.xp_mult)
+				rested_until = elapsed + float(result.duration_sec)
+				_chat_system(str(result.msg))
+				_show_message(str(result.msg))
+				if audio:
+					audio.play_ui("quest_complete")
+				_r3_close()
+				return
+	_r3_feedback = str(result.get("msg", ""))
+	if audio:
+		audio.play_ui("open" if bool(result.get("ok", false)) else "error")
+	_update_hud()
+	_r3_open("housing")
+
+
+func _social_action(action: String, id: String) -> void:
+	var result: Dictionary = {"ok": false, "msg": ""}
+	var reopen := "guild"
+	match action:
+		"join":
+			result = social.join_guild(id, level)
+			if bool(result.get("ok", false)):
+				var perks: Dictionary = social.guild_perks()
+				_chat_system("%s Perk: +%d%% XP at %s rank."
+					% [result.msg,
+						int(round((float(perks.xp_mult) - 1.0) * 100.0)),
+						perks.rank])
+		"leave":
+			result = social.leave_guild()
+		"donate":
+			result = social.donate(gold, 50)
+			gold = int(result.get("gold", gold))
+		"add":
+			reopen = "friends"
+			result = social.add_friend(id)
+		"remove":
+			reopen = "friends"
+			result = social.remove_friend(id)
+		"accept":
+			reopen = "friends"
+			result = social.accept_request(id)
+		"decline":
+			reopen = "friends"
+			result = social.decline_request(id)
+		"message":
+			reopen = "friends"
+			var where := str(BBSocialRef.climber_def(id).get("where", "town"))
+			result = {"ok": true,
+				"msg": "You wave at %s (%s). They wave back." % [id, where]}
+			_chat_system("%s: \"See you at %s, %s.\"" % [id, where, player_name])
+	_r3_feedback = str(result.get("msg", ""))
+	if audio:
+		audio.play_ui("open" if bool(result.get("ok", false)) else "error")
+	_update_hud()
+	_r3_open(reopen)
+
 
 # Horse mount: procedural code-built horse, gallop leg animation, hoof
 # sounds via footstep SFX pitched down. [H] summon/mount/dismount.
@@ -6404,7 +6705,10 @@ func _update_crosshair() -> void:
 		or (skills_layer and skills_layer.visible) \
 		or (shop_screen and shop_screen.is_open) \
 		or (crafting_screen and crafting_screen.is_open()) \
-		or (skill_tree_screen and skill_tree_screen.visible)
+		or (skill_tree_screen and skill_tree_screen.visible) \
+		or (housing_screen and housing_screen.visible) \
+		or (guild_screen and guild_screen.visible) \
+		or (friends_screen and friends_screen.visible)
 	crosshair_node.visible = game_state == "playing" and not map_open \
 		and not lore_open and not panels_open and not dead
 	crosshair_node.locked = not locked_target.is_empty()
@@ -6439,6 +6743,7 @@ func _process(delta: float) -> void:
 		hitstop_timer -= delta / maxf(Engine.time_scale, 0.01)
 		if hitstop_timer <= 0.0:
 			Engine.time_scale = 1.0
+			_hitstop_scale = 1.0
 	shake = maxf(0.0, shake - delta * 2.6)
 	cam_dip = maxf(0.0, cam_dip - delta * 2.2)
 	hurt_flash_alpha = maxf(0.0, hurt_flash_alpha - delta * 1.6)
@@ -6462,6 +6767,7 @@ func _process(delta: float) -> void:
 			level_banner.modulate.a = clampf(_banner_timer / 0.8, 0.0, 1.0)
 			if _banner_timer <= 0.0:
 				level_banner.visible = false
+	_update_combat_feel(delta)
 	_update_day_night(delta)
 	if calendar:
 		calendar.advance_game_seconds(delta)
@@ -6629,6 +6935,9 @@ func _update_swarm(delta: float) -> void:
 			_bounty_day = calendar.day_of_year()
 			quests.refresh_bounty_board(_bounty_day)
 			_chat_system("A new day — the bounty board has fresh posters.")
+			if housing:
+				for rent_event in housing.tick_day():
+					_chat_system(str(rent_event))
 	if achievements and game_state == "playing":
 		stats.level = level
 		stats.floor = floor_num
@@ -6931,9 +7240,43 @@ func _damage_number(pos: Vector3, amount: float, color: Color) -> void:
 	damage_numbers.append({"node": label, "ttl": 0.9})
 
 
-func _hitstop(duration: float) -> void:
+func _hitstop(duration: float, scale := 0.12) -> void:
+	# Strongest freeze wins; a weaker later hit never thaws a kill-stop.
+	if duration <= 0.0:
+		return
+	if hitstop_timer <= 0.0 or scale < _hitstop_scale:
+		_hitstop_scale = scale
 	hitstop_timer = maxf(hitstop_timer, duration)
-	Engine.time_scale = 0.12
+	Engine.time_scale = _hitstop_scale
+
+
+func _hitstop_kind(kind: String, damage := 0.0) -> void:
+	var prof: Dictionary = CombatFXRef.hitstop_profile(kind, damage)
+	_hitstop(float(prof.duration), float(prof.time_scale))
+
+
+func _ensure_combat_hud() -> void:
+	if dmg_indicator or not hud_layer:
+		return
+	dmg_indicator = CombatFXRef.DamageDirectionIndicator.new()
+	hud_layer.add_child(dmg_indicator)
+	combo_ui = CombatFXRef.ComboUI.new()
+	combo_ui.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	combo_ui.position = Vector2(-214, 36)  # below quest panel
+	hud_layer.add_child(combo_ui)
+
+
+func _update_combat_feel(delta: float) -> void:
+	_ensure_combat_hud()
+	combo_tracker.tick(elapsed)
+	if combo_ui:
+		combo_ui.set_data(combo_tracker.ui_data(elapsed))
+	if dodge_timer > 0.0 and player_model:
+		_dodge_ghost_timer -= delta
+		if _dodge_ghost_timer <= 0.0:
+			_dodge_ghost_timer = CombatFXRef.DODGE_GHOST_INTERVAL
+			CombatFXRef.spawn_afterimage(self, player_model,
+				Color(0.6, 0.85, 1.0), 0.3)
 
 
 func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
@@ -6947,6 +7290,10 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 	var crit := randf() < 0.12
 	if crit:
 		damage *= 1.6
+	if by_player and elapsed <= _riposte_until:
+		damage *= 1.65
+		_riposte_until = -1.0
+		_show_message("RIPOSTE!")
 	enemy.hp -= damage
 	enemy.bar_ghost_delay = 0.45
 	if by_player:
@@ -6968,9 +7315,31 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 		Color(1.0, 0.9, 0.45) if by_player else Color(0.75, 0.75, 0.75))
 	if by_player:
 		var feel: Dictionary = CombatFXRef.impact_feel(damage, crit, enemy.hp <= 0.0, enemy.boss)
-		if float(feel.get("hitstop", 0.0)) > 0.0:
-			_hitstop(float(feel.hitstop))
-		shake = maxf(shake, float(feel.get("shake", 0.0)))
+		var kind := "kill" if enemy.hp <= 0.0 else \
+			("crit" if crit else ("boss_hit" if enemy.boss else "hit"))
+		_hitstop_kind(kind, damage)
+		shake_rig.add(float(feel.get("shake", 0.0)) * 0.55,
+			enemy.node.position - player.position)
+	if enemy.boss and enemy.hp > 0.0:
+		var trans: Dictionary = EnemyAIRef.phase_transition(
+			int(enemy.get("ai_phase", 1)), enemy.hp / enemy.max_hp)
+		if bool(trans.changed):
+			enemy["ai_phase"] = int(trans.phase)
+			var pd2: Dictionary = trans.data
+			var boss_name := str(enemy.villain.name) if enemy.has("villain") \
+				else "Floor Boss"
+			_show_message("%s — Phase %d: %s!" % [boss_name,
+				int(trans.phase), str(pd2.name)])
+			_burst(enemy.node.position + Vector3(0, 2.0, 0),
+				Color(1.0, 0.45, 0.25))
+			shake_rig.add(0.45)
+			if not enemy.has("villain"):
+				# Villains get stats from their enrage; plain bosses
+				# scale by phase ratio so it never double-applies.
+				var prev: Dictionary = EnemyAIRef.boss_phase(
+					0.5 if int(trans.phase) == 3 else 1.0)
+				enemy.speed *= float(pd2.speed_mult) / float(prev.speed_mult)
+				enemy.damage *= float(pd2.damage_mult) / float(prev.damage_mult)
 	if enemy.hp > 0.0:
 		_play_anim(enemy.anim, "Hit_A", 1.4)
 	enemy.node.position += knockback * (0.3 if enemy.boss else 1.0)
@@ -7022,6 +7391,9 @@ func _attack() -> void:
 		_update_hud()
 		return
 	var hit_any := false
+	if not locked_target.is_empty() and is_instance_valid(locked_target.node):
+		player.position = EnemyAIRef.melee_lunge(player.position,
+			locked_target.node.position, 3.4 if locked_target.boss else 2.7)
 	for enemy in enemies.duplicate():
 		var to_enemy: Vector3 = enemy.node.position - player.position
 		to_enemy.y = 0
@@ -7067,6 +7439,8 @@ func _kill_enemy(enemy: Dictionary, credited := true) -> void:
 		locked_target = {}
 	if enemy.has("bar_root") and is_instance_valid(enemy.bar_root):
 		enemy.bar_root.queue_free()
+	if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+		enemy.telegraph.finish()
 	_play_anim(enemy.anim, "Death_C_Skeletons")
 	var corpse: Node3D = enemy.node
 	get_tree().create_timer(1.2).timeout.connect(
@@ -7098,14 +7472,37 @@ func _kill_enemy(enemy: Dictionary, credited := true) -> void:
 
 
 func _update_enemies(delta: float) -> void:
+	# Lane R2 pack context, computed once per frame: flank slots for
+	# non-boss members near the player + attack tokens (max 2 swings
+	# at once; the rest circle). Index = position in `enemies`.
+	var pack_candidates: Array = []
+	var token_candidates: Array = []
+	for i in enemies.size():
+		var e: Dictionary = enemies[i]
+		var d := Vector2(e.node.position.x - player.position.x,
+			e.node.position.z - player.position.z).length()
+		pack_candidates.append({"pos": e.node.position, "boss": e.boss})
+		token_candidates.append({"index": i, "dist": d, "boss": e.boss,
+			"ready": d < 6.0 and float(e.get("attack_cd", 0.0)) <= 0.0
+				and float(e.get("stagger_timer", 0.0)) <= 0.0})
+	var pack := EnemyAIRef.assign_pack(pack_candidates, player.position)
+	var tokens := EnemyAIRef.assign_attack_tokens(token_candidates, 2)
 	for enemy in enemies.duplicate():
+		var enemy_index := enemies.find(enemy)
+		if enemy_index < 0:
+			continue
 		var node: Node3D = enemy.node
+		if not enemy.has("home"):
+			enemy["home"] = node.position
 		var to_player: Vector3 = player.position - node.position
 		to_player.y = 0
 		var dist := to_player.length()
 		var aggro := 26.0 if enemy.boss else 17.0
+		var attack_range := 2.9 if enemy.boss else 1.7
 		enemy.attack_cd = maxf(0.0, enemy.attack_cd - delta)
 		enemy.slow_timer = maxf(0.0, enemy.get("slow_timer", 0.0) - delta)
+		enemy["stagger_timer"] = maxf(0.0,
+			float(enemy.get("stagger_timer", 0.0)) - delta)
 		_update_enemy_bar(enemy, delta, dist)
 		if enemy.get("wild", false) and dist > 135.0:
 			enemies.erase(enemy)
@@ -7113,11 +7510,15 @@ func _update_enemies(delta: float) -> void:
 				locked_target = {}
 			if enemy.has("bar_root"):
 				enemy.bar_root.queue_free()
+			if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+				enemy.telegraph.finish()
 			node.queue_free()
 			continue
 		if dist > 75.0 and not enemy.boss:
 			continue
 		var eff_speed: float = enemy.speed * (0.35 if enemy.slow_timer > 0.0 else 1.0)
+		var phase_data: Dictionary = EnemyAIRef.boss_phase(
+			enemy.hp / maxf(enemy.max_hp, 1.0)) if enemy.boss else {}
 		if enemy.has("villain"):
 			if dist < 30.0 and not enemy.introduced:
 				enemy.introduced = true
@@ -7139,16 +7540,119 @@ func _update_enemies(delta: float) -> void:
 				_show_message("%s is ENRAGED!" % enemy.villain.name)
 				_burst(node.position + Vector3(0, 2.0, 0), Color(1.0, 0.4, 0.25))
 			enemy.ability_cd -= delta
-			if dist < 26.0 and enemy.ability_cd <= 0.0:
-				enemy.ability_cd = randf_range(3.2, 4.6) * (0.7 if enemy.enraged else 1.0)
-				_villain_ability(enemy, dist)
-		if dist < aggro and dist > (2.6 if enemy.boss else 1.45):
-			node.position += to_player.normalized() * eff_speed * delta
+			# Telegraph first, ability on release (dodgeable/parryable).
+			if float(enemy.get("ability_windup", 0.0)) > 0.0:
+				enemy["ability_windup"] = float(enemy.ability_windup) - delta
+				if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+					enemy.telegraph.position = node.position
+					enemy.telegraph.set_progress(1.0
+						- float(enemy.ability_windup)
+						/ maxf(float(enemy.get("ability_windup_total", 0.72)), 0.01))
+				if float(enemy.ability_windup) <= 0.0:
+					if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+						enemy.telegraph.finish()
+						enemy.erase("telegraph")
+					_villain_ability(enemy, dist)
+			elif dist < 26.0 and enemy.ability_cd <= 0.0 \
+					and float(enemy.stagger_timer) <= 0.0:
+				enemy.ability_cd = randf_range(3.2, 4.6) \
+					* (0.7 if enemy.enraged else 1.0) \
+					* float(phase_data.get("ability_cd_mult", 1.0))
+				var wind := EnemyAIRef.ability_windup(
+					int(enemy.get("ai_phase", 1)))
+				enemy["ability_windup"] = wind
+				enemy["ability_windup_total"] = wind
+				enemy["telegraph"] = EnemyAIRef.telegraph(self,
+					node.position, 6.5, enemy.villain.accent)
+				_play_anim(enemy.anim, "Spellcast_Raise", 1.1)
+		# --- movement state machine (Lane R2) ---
+		var slot_info: Dictionary = pack.get(enemy_index, {})
+		var allies := maxi(0, int(slot_info.get("count", 1)) - 1)
+		var hp_frac: float = enemy.hp / maxf(enemy.max_hp, 1.0)
+		var fleeing: bool = elapsed < float(enemy.get("flee_until", -1.0))
+		if not fleeing and dist < aggro and EnemyAIRef.should_flee(
+				hp_frac, enemy.boss, allies):
+			enemy["flee_until"] = elapsed + 4.0
+			fleeing = true
+			enemy["windup_timer"] = 0.0
+			if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+				enemy.telegraph.finish()
+				enemy.erase("telegraph")
+		var winding: bool = float(enemy.get("windup_timer", 0.0)) > 0.0
+		if float(enemy.stagger_timer) > 0.0:
+			pass  # parried: rooted, Hit anim already playing
+		elif winding:
+			enemy["windup_timer"] = float(enemy.windup_timer) - delta
 			node.rotation.y = lerp_angle(node.rotation.y,
-				atan2(to_player.x, to_player.z), 1.0 - exp(-6.0 * delta))
-			if enemy.attack_cd < 0.75:
-				_play_anim(enemy.anim, "Running_A", clampf(enemy.speed / 3.2, 0.7, 1.3))
-		if dist >= aggro and enemy.attack_cd < 0.75:
+				atan2(to_player.x, to_player.z), 1.0 - exp(-3.2 * delta))
+			if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+				enemy.telegraph.position = node.position
+				enemy.telegraph.set_progress(1.0
+					- float(enemy.windup_timer)
+					/ maxf(float(enemy.get("windup_total", 0.46)), 0.01))
+			if float(enemy.windup_timer) <= 0.0:
+				if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+					enemy.telegraph.finish()
+					enemy.erase("telegraph")
+				var facing := Vector3(sin(node.rotation.y), 0,
+					cos(node.rotation.y))
+				enemy.attack_cd = 1.15 * float(
+					phase_data.get("attack_cd_mult", 1.0))
+				_play_anim(enemy.anim, "1H_Melee_Attack_Chop", 1.45)
+				_play_sfx("enemy_attack")
+				if dist <= attack_range * 1.3 and dist > 0.01 \
+						and facing.dot(to_player.normalized()) > 0.25:
+					_hurt_player(enemy.damage, -to_player)
+		elif fleeing and dist < aggro * 1.6:
+			var flee_dir := EnemyAIRef.flee_direction(node.position,
+				player.position, enemy.home)
+			node.position += flee_dir * eff_speed * 1.38 * delta
+			node.rotation.y = lerp_angle(node.rotation.y,
+				atan2(flee_dir.x, flee_dir.z), 1.0 - exp(-7.0 * delta))
+			_play_anim(enemy.anim, "Running_A", 1.25)
+		elif dist < aggro:
+			var has_token: bool = bool(tokens.get(enemy_index, enemy.boss))
+			var move_target := player.position
+			var speed_mult := 1.0
+			if not slot_info.is_empty() and int(slot_info.count) > 1 \
+					and dist > attack_range + 0.4:
+				move_target = EnemyAIRef.flank_target(player.position,
+					float(slot_info.slot_angle), int(slot_info.count), dist)
+			if not has_token and dist < 4.2 and not enemy.boss:
+				# Circle at striking distance, waiting for a token.
+				var strafe := EnemyAIRef.strafe_direction(node.position,
+					player.position, int(slot_info.get("slot", 0)))
+				var radial: Vector3 = (node.position - player.position)
+				radial.y = 0.0
+				var hold := radial.normalized() * clampf(
+					(3.1 - dist) * 1.4, -1.0, 1.0) if dist > 0.01 else Vector3.ZERO
+				node.position += (strafe + hold).normalized() \
+					* eff_speed * 0.72 * delta
+				node.rotation.y = lerp_angle(node.rotation.y,
+					atan2(to_player.x, to_player.z), 1.0 - exp(-6.0 * delta))
+				_play_anim(enemy.anim, "Walking_A", 1.1)
+			elif dist > (2.6 if enemy.boss else 1.45):
+				var to_target: Vector3 = move_target - node.position
+				to_target.y = 0.0
+				if to_target.length() > 0.35:
+					node.position += to_target.normalized() \
+						* eff_speed * speed_mult * delta
+				node.rotation.y = lerp_angle(node.rotation.y,
+					atan2(to_player.x, to_player.z), 1.0 - exp(-6.0 * delta))
+				if enemy.attack_cd < 0.75:
+					_play_anim(enemy.anim, "Running_A",
+						clampf(enemy.speed / 3.2, 0.7, 1.3))
+			# Start a telegraphed swing (token holders + bosses only).
+			if has_token and dist <= attack_range \
+					and enemy.attack_cd <= 0.0 and not fleeing:
+				var wind2 := EnemyAIRef.melee_windup(enemy.boss,
+					int(enemy.get("ai_phase", 1)))
+				enemy["windup_timer"] = wind2
+				enemy["windup_total"] = wind2
+				enemy["telegraph"] = EnemyAIRef.telegraph(self,
+					node.position, attack_range * 1.15)
+				_play_anim(enemy.anim, "1H_Melee_Attack_Chop", 0.55)
+		elif enemy.attack_cd < 0.75:
 			_play_anim(enemy.anim, "Idle")
 		node.position.y = Terrain.ground_height(node.position.x, node.position.z, node.position.y)
 		_resolve_collisions(node, 1.6 if enemy.boss else 0.6)
@@ -7167,12 +7671,6 @@ func _update_enemies(delta: float) -> void:
 			var min_s := 1.5 if (enemy.boss or other.boss) else 1.1
 			if sep.length() < min_s and sep.length() > 0.001:
 				node.position += sep.normalized() * (min_s - sep.length()) * 0.5
-		if dist <= (2.9 if enemy.boss else 1.7) and enemy.attack_cd <= 0.0 \
-				and hurt_cooldown <= 0.0 and dash_timer <= 0.0:
-			enemy.attack_cd = 1.15
-			_play_anim(enemy.anim, "1H_Melee_Attack_Chop", 1.25)
-			_play_sfx("enemy_attack")
-			_hurt_player(enemy.damage, -to_player)
 
 
 func _view_forward() -> Vector3:
@@ -7225,15 +7723,37 @@ func _update_camera(delta: float = 0.016) -> void:
 		var blend := fpp_blend * fpp_blend * (3.0 - 2.0 * fpp_blend)
 		final_pos = cam_pos.lerp(eye, blend)
 		look_target = target.lerp(eye + forward * 12.0, blend)
-	var eff_shake: float = a11y.scaled_shake(shake) if a11y else shake
-	camera.position = final_pos + Vector3(
-		randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * eff_shake * 0.22 \
-		+ Vector3(0, -cam_dip * 0.5, 0)
+	# Lane R2: trauma rig (smooth noise + directional kick + roll);
+	# legacy `shake` feeds trauma so old call sites keep working.
+	if shake > shake_rig.trauma:
+		shake_rig.trauma = shake
+	var shake_scale: float = a11y.scaled_shake(1.0) if a11y else 1.0
+	var sampled: Dictionary = shake_rig.sample(delta, shake_scale)
+	shake = shake_rig.trauma
+	camera.position = final_pos + sampled.offset + Vector3(0, -cam_dip * 0.5, 0)
 	if camera.position.distance_squared_to(look_target) > 0.001:
 		camera.look_at(look_target, Vector3.UP)
+		camera.rotate_object_local(Vector3.FORWARD, float(sampled.roll))
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# Lane R3: joypad buttons route through the same verbs as keys.
+	if event is InputEventJoypadButton and game_state == "playing" \
+			and not _menu_open() and not _chat_active:
+		match BBControllerRef.action_for_event(event):
+			"interact": _interact()
+			"dodge": _dodge_roll()
+			"potion_hp": _drink_potion("hp")
+			"potion_mp": _drink_potion("mp")
+			"map": _toggle_map(true)
+			"inventory": _toggle_inventory()
+			"skills": _toggle_skills()
+			"quest_log": _toggle_quest_log()
+			"housing": _toggle_housing()
+			"guild": _toggle_guild()
+			"friends": _toggle_friends()
+			"horse": _toggle_horse()
+			"pause": _open_pause()
 	if event is InputEventMouseButton and _menu_open() and not map_open:
 		return  # menu clicks belong to the menu; never recapture/attack
 	if event is InputEventMouseButton:
@@ -7324,7 +7844,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_M: _toggle_map(true)
 			KEY_I: _toggle_inventory()
 			KEY_K: _toggle_skills()
-			KEY_H: _toggle_horse()
+			KEY_H:
+				# H is the horse; Shift+H opens housing (Lane R3).
+				if event.shift_pressed:
+					_toggle_housing()
+				else:
+					_toggle_horse()
+			KEY_G: _toggle_guild()
+			KEY_O: _toggle_friends()
 			KEY_J: _toggle_quest_log()
 			KEY_F1: _toggle_help()
 			KEY_F3:
@@ -7372,7 +7899,10 @@ func _menu_open() -> bool:
 		or _chat_active \
 		or (shop_screen and shop_screen.is_open) \
 		or (crafting_screen and crafting_screen.is_open()) \
-		or (skill_tree_screen and skill_tree_screen.visible)
+		or (skill_tree_screen and skill_tree_screen.visible) \
+		or (housing_screen and housing_screen.visible) \
+		or (guild_screen and guild_screen.visible) \
+		or (friends_screen and friends_screen.visible)
 
 
 func _focus_first_button(root: Node) -> void:
@@ -7495,7 +8025,11 @@ func _save_game() -> void:
 		"weapon_tier": weapon_tier, "armor_tier": armor_tier,
 		"calendar": calendar.to_dict() if calendar else {},
 		"dive_appearance": dive_appearance, "dive_language": dive_language,
-		"skill_tree": skill_tree.to_dict() if skill_tree else {}}
+		"skill_tree": skill_tree.to_dict() if skill_tree else {},
+		"housing": housing.to_dict() if housing else {},
+		"social": social.to_dict() if social else {},
+		"rested_xp_mult": rested_xp_mult,
+		"rested_left_sec": maxf(0.0, rested_until - elapsed)}
 	var save_res: Dictionary = BBSaveSystemRef.save_game(1, state)
 	var ok: bool = bool(save_res.get("ok", false))
 	_show_message("Game saved (slot 1)." if ok else "Save failed.")
@@ -7536,6 +8070,12 @@ func _load_game() -> void:
 	_apply_character_stats()
 	if quests and state.has("quests"):
 		quests.from_dict(state.quests)
+	if housing and state.has("housing"):
+		housing.from_dict(state.housing)
+	if social and state.has("social"):
+		social.from_dict(state.social)
+	rested_xp_mult = float(state.get("rested_xp_mult", 1.0))
+	rested_until = elapsed + float(state.get("rested_left_sec", 0.0))
 	_show_message("Save loaded — Level %d, %d gold." % [level, gold])
 	_update_hud()
 
@@ -7543,10 +8083,26 @@ func _load_game() -> void:
 func _dodge_roll() -> void:
 	if game_state != "playing" or dodge_timer > 0.0 or stamina < 15.0:
 		return
+	if not CombatFXRef.dodge_can_cancel(attack_timer):
+		return
+	attack_timer = 0.0  # cancel recovery, never the swing itself
 	stamina -= 15.0
 	stamina_regen_delay = 0.8
 	dodge_timer = 0.42
-	dodge_dir = Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	_dodge_ghost_timer = 0.0
+	# Roll where the player is steering, not only where they face.
+	var steer := Vector2.ZERO
+	if Input.is_key_pressed(KEY_W): steer.y -= 1
+	if Input.is_key_pressed(KEY_S): steer.y += 1
+	if Input.is_key_pressed(KEY_A): steer.x -= 1
+	if Input.is_key_pressed(KEY_D): steer.x += 1
+	if steer.length() > 0.1:
+		var fwd := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
+		var rgt := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
+		dodge_dir = (rgt * steer.x - fwd * steer.y).normalized()
+		player.rotation.y = atan2(dodge_dir.x, dodge_dir.z)
+	else:
+		dodge_dir = Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	CombatFXRef.dodge_dust(self, player.position, dodge_dir)
 	CombatFXRef.spawn_afterimage(self, player_model, Color(0.6, 0.85, 1.0), 0.35)
 	if audio:

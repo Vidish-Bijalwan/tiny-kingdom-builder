@@ -488,6 +488,32 @@ class ComboTracker:
 	func rank() -> String:
 		return CombatFX.rank_for(hits, score)
 
+	## Everything the combo HUD needs in one call (Lane R2): timer
+	## fraction for the decay bar, rank, damage multiplier and
+	## progress toward the next rank so the UI can show a goal.
+	func ui_data(now: float) -> Dictionary:
+		var left := time_left(now)
+		var rank_name := rank()
+		var value := hits * 10.0 + score
+		var thresholds := [70.0, 150.0, 260.0, 420.0]
+		var names := ["C", "B", "A", "S"]
+		var next_rank := ""
+		var progress := 1.0
+		var floor_v := 0.0
+		for i in thresholds.size():
+			if value < thresholds[i]:
+				next_rank = names[i]
+				progress = clampf((value - floor_v)
+					/ maxf(thresholds[i] - floor_v, 1.0), 0.0, 1.0)
+				break
+			floor_v = thresholds[i]
+		return {"hits": hits, "score": score, "rank": rank_name,
+			"multiplier": CombatFX.rank_multiplier(rank_name),
+			"time_left": left, "frac": left / CombatFX.COMBO_WINDOW,
+			"visible": hits >= 2 and left > 0.0,
+			"next_rank": next_rank, "progress_to_next": progress,
+			"best_rank": best_rank}
+
 
 ## True if a hit landing at hit_time is parried by a block pressed at
 ## block_press_time (fresh press only — holding block does not parry).
@@ -611,3 +637,231 @@ static func telegraph_progress(elapsed: float, duration := 0.9) -> Dictionary:
 	var p := clampf(elapsed / maxf(duration, 0.01), 0.0, 1.0)
 	return {"progress": p, "release": p >= 1.0,
 		"flash": p > 0.75 and fmod(elapsed * 10.0, 2.0) < 1.0}
+
+
+# =============================================== LANE R2: combat feel ====
+## Hit-stop profile by event kind. Duration is REAL seconds (the
+## caller counts down unscaled); time_scale is how deep the freeze
+## goes. Crits/kills/parries punch hardest; chip hits barely tick.
+static func hitstop_profile(kind: String, damage := 0.0) -> Dictionary:
+	match kind:
+		"kill":
+			return {"duration": 0.11, "time_scale": 0.05}
+		"crit":
+			return {"duration": 0.085, "time_scale": 0.08}
+		"parry":
+			return {"duration": 0.09, "time_scale": 0.10}
+		"perfect_dodge":
+			return {"duration": 0.34, "time_scale": 0.32}
+		"block":
+			return {"duration": 0.035, "time_scale": 0.22}
+		"hurt":
+			var w := clampf(damage / 45.0, 0.25, 1.4)
+			return {"duration": 0.03 + w * 0.035,
+				"time_scale": clampf(0.3 - w * 0.14, 0.08, 0.3)}
+		"boss_hit":
+			return {"duration": 0.05, "time_scale": 0.14}
+		_:
+			if damage < 14.0:
+				return {"duration": 0.0, "time_scale": 1.0}
+			var w2 := clampf(damage / 60.0, 0.0, 1.4)
+			return {"duration": 0.025 + w2 * 0.04,
+				"time_scale": clampf(0.24 - w2 * 0.1, 0.1, 0.24)}
+
+
+## Trauma-based screen shake: impacts add trauma (0..1), amplitude is
+## trauma^2 so small hits whisper and big hits slam, offset is smooth
+## layered sine noise (no per-frame white-noise jitter) plus a
+## directional kick that decays fast. Caller scales by the a11y
+## camera-shake setting before applying.
+class ShakeRig:
+	extends RefCounted
+	var trauma := 0.0
+	var kick := Vector3.ZERO
+	var _t := 0.0
+	var _phases := [0.0, 2.1, 4.4, 1.3, 5.2, 3.0]
+
+	func add(amount: float, dir := Vector3.ZERO) -> void:
+		trauma = clampf(trauma + amount, 0.0, 1.0)
+		if dir.length() > 0.01:
+			kick += dir.normalized() * amount * 0.16
+
+	## Advance + sample. Returns {offset: Vector3, roll: float}.
+	func sample(delta: float, scale := 1.0) -> Dictionary:
+		_t += delta * 34.0
+		trauma = maxf(0.0, trauma - delta * 1.7)
+		kick = kick.lerp(Vector3.ZERO, 1.0 - exp(-9.0 * delta))
+		var amp := trauma * trauma * 0.30 * clampf(scale, 0.0, 1.5)
+		var offset := Vector3(
+			sin(_t + _phases[0]) + 0.6 * sin(_t * 1.7 + _phases[1]),
+			sin(_t * 1.3 + _phases[2]) + 0.6 * sin(_t * 2.3 + _phases[3]),
+			sin(_t * 0.9 + _phases[4])) * amp * 0.62
+		return {"offset": offset + kick * clampf(scale, 0.0, 1.5),
+			"roll": sin(_t * 1.1 + _phases[5]) * amp * 0.16,
+			"trauma": trauma}
+
+
+## Bearing of the attacker relative to the camera, for the damage
+## direction indicator: 0 = straight ahead (top of screen),
+## +PI/2 = from the right, PI = from behind. `hit_travel_dir` is
+## the direction the hit travelled (attacker -> player), matching
+## main.gd's _hurt_player(from_dir) convention.
+static func damage_bearing(hit_travel_dir: Vector3, cam_yaw: float) -> float:
+	var attacker := -hit_travel_dir
+	attacker.y = 0.0
+	if attacker.length() < 0.01:
+		return 0.0
+	attacker = attacker.normalized()
+	var forward := Vector3(-sin(cam_yaw), 0.0, -cos(cam_yaw))
+	var right := Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw))
+	return atan2(attacker.dot(right), attacker.dot(forward))
+
+
+## Screen-space damage direction wedges around the crosshair.
+## Pool of fading arcs; strongest recent hit wins per direction.
+class DamageDirectionIndicator:
+	extends Control
+	var _hits: Array = []  # {angle, alpha, strength}
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+
+	func show_hit(angle: float, strength := 1.0) -> void:
+		_hits.append({"angle": angle, "alpha": 1.0,
+			"strength": clampf(strength, 0.25, 1.4)})
+		while _hits.size() > 6:
+			_hits.pop_front()
+		queue_redraw()
+
+	func active_count() -> int:
+		return _hits.size()
+
+	func _process(delta: float) -> void:
+		if _hits.is_empty():
+			return
+		for i in range(_hits.size() - 1, -1, -1):
+			_hits[i].alpha -= delta * 0.85
+			if _hits[i].alpha <= 0.0:
+				_hits.remove_at(i)
+		queue_redraw()
+
+	func _draw() -> void:
+		if _hits.is_empty():
+			return
+		var centre := size * 0.5
+		var radius := minf(size.x, size.y) * 0.30
+		for h in _hits:
+			# angle 0 = ahead = up on screen; rotate clockwise.
+			var a := float(h.angle) - PI * 0.5
+			var span := 0.62
+			var col := Color(1.0, 0.22, 0.16,
+				0.95 * float(h.alpha) * float(h.strength))
+			draw_arc(centre, radius, a - span * 0.5, a + span * 0.5,
+				24, col, 16.0, true)
+			var tip := centre + Vector2(cos(a), sin(a)) * (radius + 16.0)
+			var side := Vector2(-sin(a), cos(a)) * 11.0
+			draw_colored_polygon(PackedVector2Array(
+				[tip, tip - Vector2(cos(a), sin(a)) * 20.0 + side,
+				tip - Vector2(cos(a), sin(a)) * 20.0 - side]), col)
+
+
+## Combo HUD: rank letter, hit count, decay bar + next-rank progress.
+## Feed ComboTracker.ui_data() each frame; pulses on new hits.
+class ComboUI:
+	extends Control
+	var _data := {}
+	var _pulse := 0.0
+	var _last_hits := 0
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		custom_minimum_size = Vector2(190, 118)
+		size = Vector2(190, 118)
+
+	func set_data(data: Dictionary) -> void:
+		_data = data
+		var hits := int(data.get("hits", 0))
+		if hits > _last_hits:
+			_pulse = 1.0
+		_last_hits = hits
+		visible = bool(data.get("visible", false))
+		queue_redraw()
+
+	func _process(delta: float) -> void:
+		if _pulse > 0.0:
+			_pulse = maxf(0.0, _pulse - delta * 4.5)
+			queue_redraw()
+
+	func _draw() -> void:
+		if _data.is_empty() or not bool(_data.get("visible", false)):
+			return
+		var font := get_theme_default_font()
+		var rank_name := str(_data.get("rank", "D"))
+		var col := CombatFX.rank_color(rank_name)
+		var frac := clampf(float(_data.get("frac", 0.0)), 0.0, 1.0)
+		var fade := clampf(frac / 0.22, 0.25, 1.0)
+		var scale := 1.0 + _pulse * 0.22
+		# Rank letter (right-aligned block, no panel chrome).
+		draw_string(font, Vector2(112, 62 * scale), rank_name,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, int(58 * scale),
+			Color(col, fade))
+		draw_string(font, Vector2(8, 40), "%d HITS" % int(_data.hits),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 30,
+			Color(1, 0.97, 0.9, fade))
+		var mult := float(_data.get("multiplier", 1.0))
+		if mult > 1.0:
+			draw_string(font, Vector2(8, 64), "x%.2f damage" % mult,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 17,
+				Color(col, fade))
+		# Decay bar: drains with the combo timer, reddens when low.
+		var bar := Rect2(8, 76, 168, 9)
+		draw_rect(bar, Color(0.05, 0.04, 0.06, 0.72 * fade))
+		var bar_col := Color(0.95, 0.3, 0.2) if frac < 0.3 else col
+		draw_rect(Rect2(bar.position, Vector2(bar.size.x * frac, bar.size.y)),
+			Color(bar_col, fade))
+		# Next-rank progress sliver.
+		var nxt := str(_data.get("next_rank", ""))
+		if nxt != "":
+			draw_string(font, Vector2(8, 104), "next rank %s" % nxt,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 15,
+				Color(0.9, 0.86, 0.75, 0.85 * fade))
+			draw_rect(Rect2(96, 94, 80, 6),
+				Color(0.05, 0.04, 0.06, 0.72 * fade))
+			draw_rect(Rect2(96, 94, 80.0 * clampf(
+				float(_data.get("progress_to_next", 0.0)), 0.0, 1.0), 6),
+				Color(col, fade))
+
+
+# -------------------------------------------------- parry / dodge polish
+## Parry quality tiers: a press in the last instant before impact is
+## a perfect parry (longer stagger, stamina refund, riposte window).
+static func parry_tier(block_press_time: float, hit_time: float) -> Dictionary:
+	var dt := hit_time - block_press_time
+	if dt < 0.0 or dt > PARRY_WINDOW:
+		return {"tier": "none", "stagger": 0.0, "stamina_refund": 0.0,
+			"riposte_window": 0.0}
+	if dt <= 0.08:
+		return {"tier": "perfect", "stagger": PARRY_STAGGER * 1.5,
+			"stamina_refund": 18.0, "riposte_window": 2.2}
+	return {"tier": "parry", "stagger": PARRY_STAGGER,
+		"stamina_refund": 8.0, "riposte_window": 1.4}
+
+
+## Perfect dodge: the hit would have landed in the first slice of
+## the roll. Rewards a brief slow-mo + stamina refund.
+static func perfect_dodge(dodge_elapsed: float) -> Dictionary:
+	var perfect := dodge_elapsed >= 0.0 and dodge_elapsed <= 0.16
+	return {"perfect": perfect,
+		"stamina_refund": 14.0 if perfect else 0.0,
+		"slowmo": hitstop_profile("perfect_dodge") if perfect else {}}
+
+
+## Dodge may cancel attack recovery (not the swing itself) so the
+## player is never locked into eating a telegraphed strike.
+static func dodge_can_cancel(attack_timer: float) -> bool:
+	return attack_timer <= 0.20
+
+
+## Afterimage ghost cadence during a roll (seconds between spawns).
+const DODGE_GHOST_INTERVAL := 0.045
