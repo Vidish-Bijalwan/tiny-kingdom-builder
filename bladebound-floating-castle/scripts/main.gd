@@ -2,8 +2,9 @@ extends Node3D
 ## Bladebound: Floating Castle — Floor 1 prototype.
 ## Original floating-castle action RPG: clear the field, level up,
 ## defeat the Floor Boss to open the gate to Floor 2.
-## Controls: WASD move · Shift sprint · Space jump · Left-click sword combo
-##           Right-drag camera · wheel zoom · Q/E rotate · R restart
+## Controls: WASD move · Shift sprint (stamina) · Space jump · Left-click sword combo
+##           1 Fireball · 2 Frost Nova · 3 Lightning · F Dash Slash (mana)
+##           Mouse look (can look up at sky) · wheel zoom · Q/E rotate · R restart
 
 const WORLD_RADIUS := 85.0
 
@@ -36,6 +37,19 @@ var combo := 0
 var hurt_cooldown := 0.0
 var dead := false
 var won := false
+var stamina := 100.0
+var stamina_max := 100.0
+var stamina_regen_delay := 0.0
+var exhausted := false
+var mana := 100.0
+var mana_max := 100.0
+var cooldowns := {"fire": 0.0, "frost": 0.0, "lightning": 0.0, "dash": 0.0}
+var projectiles: Array = []
+var effects: Array = []  # {node, ttl, max_ttl, grow}
+var dash_timer := 0.0
+var dash_dir := Vector3.ZERO
+var dash_hit: Array = []
+var cast_timer := 0.0
 
 var enemies: Array = []  # {node, hp, max_hp, speed, damage, xp, boss, attack_cd, phase}
 var gems: Array = []
@@ -67,6 +81,15 @@ var dive_overlay: ColorRect
 var dive_timer := 0.0
 
 var hud_label: Label
+var hp_fill: ColorRect
+var xp_fill: ColorRect
+var boss_bar_fill: ColorRect
+var boss_bar_bg: ColorRect
+var boss_bar_label: Label
+var stamina_fill: ColorRect
+var mana_fill: ColorRect
+var stamina_label: Label
+var power_label: Label
 var message_label: Label
 var boss_label: Label
 
@@ -451,14 +474,39 @@ func _spawn_enemy(boss: bool) -> void:
 			if anim.has_animation(loop_name):
 				anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 		anim.play("Idle")
+	var bar_bg := _enemy_bar_quad(node, 1.5, 0.2, Color(0.05, 0.05, 0.08, 0.85),
+		4.1 if boss else 2.75)
+	var bar_fg := _enemy_bar_quad(node, 1.42, 0.13, Color(0.4, 0.9, 0.4, 0.95),
+		4.1 if boss else 2.75)
+	bar_bg.visible = false
+	bar_fg.visible = false
 	enemies.append({
 		"node": node, "boss": boss, "anim": anim,
+		"bar_bg": bar_bg, "bar_fg": bar_fg,
 		"hp": 320.0 if boss else 42.0, "max_hp": 320.0 if boss else 42.0,
 		"speed": 2.1 if boss else randf_range(2.6, 3.6),
 		"damage": 22.0 if boss else 8.0,
 		"xp": 120 if boss else 12,
-		"attack_cd": 0.0, "phase": randf() * TAU,
+		"attack_cd": 0.0, "phase": randf() * TAU, "slow_timer": 0.0,
 	})
+
+
+func _enemy_bar_quad(parent: Node, width: float, height: float,
+		color: Color, y: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(width, height)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.albedo_color = color
+	mat.no_depth_test = true
+	quad.material = mat
+	mi.mesh = quad
+	mi.position = Vector3(0, y, 0)
+	parent.add_child(mi)
+	return mi
 
 
 func _build_creator() -> void:
@@ -508,6 +556,7 @@ func _build_creator() -> void:
 	_refresh_creator_info()
 	hud_label.visible = false
 	boss_label.visible = false
+	_set_bars_visible(false)
 
 
 func _cycle_appearance(key: String) -> void:
@@ -519,6 +568,7 @@ func _cycle_appearance(key: String) -> void:
 	_refresh_creator_info()
 	hud_label.visible = false
 	boss_label.visible = false
+	_set_bars_visible(false)
 	_play_sfx("ui_click")
 
 
@@ -558,6 +608,7 @@ func _update_dive(delta: float) -> void:
 		creator_layer.visible = false
 		hud_label.visible = true
 		boss_label.visible = true
+		_set_bars_visible(true)
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		cam_yaw = 0.0
 		cam_pitch = 0.32
@@ -573,10 +624,99 @@ func _build_hud() -> void:
 	boss_label = _label(layer, Vector2(340, 16), 24)
 	boss_label.size = Vector2(600, 36)
 	boss_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hp_fill = _make_bar(layer, Vector2(24, 50), Color(0.35, 0.85, 0.4), 300.0, 18.0)
+	stamina_fill = _make_bar(layer, Vector2(24, 74), Color(0.55, 0.9, 0.35), 264.0, 14.0)
+	mana_fill = _make_bar(layer, Vector2(24, 94), Color(0.3, 0.55, 1.0), 264.0, 14.0)
+	xp_fill = _make_bar(layer, Vector2(24, 114), Color(0.85, 0.65, 0.95), 264.0, 10.0)
+	stamina_label = _label(layer, Vector2(24, 128), 17)
+	boss_bar_label = _label(layer, Vector2(340, 42), 22)
+	boss_bar_label.size = Vector2(600, 30)
+	boss_bar_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	boss_bar_label.text = "SKELETON WARRIOR — FLOOR BOSS"
+	boss_bar_fill = _make_bar(layer, Vector2(390, 74), Color(0.9, 0.25, 0.25), 500.0, 20.0)
+	boss_bar_bg = boss_bar_fill.get_meta("bg")
+	power_label = _label(layer, Vector2(290, 676), 20)
+	power_label.size = Vector2(700, 32)
+	power_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	message_label = _label(layer, Vector2(140, 640), 23)
 	message_label.size = Vector2(1000, 40)
 	message_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_update_hud()
+
+
+func _make_bar(layer: CanvasLayer, pos: Vector2, color: Color,
+		width := 264.0, height := 16.0) -> ColorRect:
+	var border := ColorRect.new()
+	border.position = pos - Vector2(2, 2)
+	border.size = Vector2(width + 4, height + 4)
+	border.color = Color(0.08, 0.08, 0.12, 0.9)
+	layer.add_child(border)
+	var bg := ColorRect.new()
+	bg.position = pos
+	bg.size = Vector2(width, height)
+	bg.color = Color(0.16, 0.16, 0.2, 0.85)
+	layer.add_child(bg)
+	var fill := ColorRect.new()
+	fill.position = pos + Vector2(2, 2)
+	fill.size = Vector2(width - 4, height - 4)
+	fill.color = color
+	fill.set_meta("full_width", width - 4)
+	fill.set_meta("bg", bg)
+	fill.set_meta("border", border)
+	layer.add_child(fill)
+	return fill
+
+
+func _set_bar(fill: ColorRect, frac: float) -> void:
+	if fill:
+		fill.size.x = fill.get_meta("full_width") * clampf(frac, 0.0, 1.0)
+
+
+func _set_bars_visible(v: bool) -> void:
+	for node in [hp_fill, stamina_fill, mana_fill, xp_fill, stamina_label, power_label,
+			boss_bar_fill, boss_bar_bg, boss_bar_label]:
+		if node:
+			node.visible = v
+	for fill in [hp_fill, stamina_fill, mana_fill, xp_fill, boss_bar_fill]:
+		if fill and fill.has_meta("bg"):
+			fill.get_meta("bg").visible = v
+			fill.get_meta("border").visible = v
+
+
+func _update_bars() -> void:
+	if not stamina_fill:
+		return
+	_set_bar(hp_fill, player_hp / player_max_hp)
+	if hp_fill:
+		var hp_frac := clampf(player_hp / player_max_hp, 0.0, 1.0)
+		hp_fill.color = Color(0.9, 0.25, 0.2).lerp(Color(0.35, 0.85, 0.4), hp_frac)
+	_set_bar(xp_fill, float(xp) / float(maxi(1, xp_next)))
+	_set_bar(stamina_fill, stamina / stamina_max)
+	stamina_fill.color = Color(0.95, 0.25, 0.2) if exhausted else Color(0.35, 0.85, 0.4)
+	if exhausted and int(elapsed * 6.0) % 2 == 0:
+		stamina_fill.color = Color(1.0, 0.6, 0.3)
+	_set_bar(mana_fill, mana / mana_max)
+	stamina_label.text = "HP %d/%d  Stamina %d%s  Mana %d  XP %d/%d" % [int(player_hp), int(player_max_hp), int(stamina),
+		" EXHAUSTED" if exhausted else "", int(mana), xp, xp_next]
+	var boss: Dictionary = {}
+	for enemy in enemies:
+		if enemy.boss:
+			boss = enemy
+	var show_boss: bool = not boss.is_empty() and (boss.hp < boss.max_hp or
+		boss.node.position.distance_to(player.position) < 26.0)
+	for node in [boss_bar_fill, boss_bar_bg, boss_bar_label]:
+		if node:
+			node.visible = show_boss
+	if boss_bar_fill and boss_bar_fill.has_meta("border"):
+		boss_bar_fill.get_meta("border").visible = show_boss
+	if show_boss:
+		_set_bar(boss_bar_fill, boss.hp / boss.max_hp)
+	power_label.text = "[1] Fireball %s   [2] Frost Nova %s   [3] Lightning %s   [F] Dash Slash %s" % [
+		_cd_text("fire"), _cd_text("frost"), _cd_text("lightning"), _cd_text("dash")]
+
+
+func _cd_text(key: String) -> String:
+	return "READY" if cooldowns[key] <= 0.0 else "%.1fs" % cooldowns[key]
 
 
 func _label(parent: Node, pos: Vector2, size: int) -> Label:
@@ -620,6 +760,8 @@ func _process(delta: float) -> void:
 	elif not dead and not won:
 		_update_player(delta)
 		_update_enemies(delta)
+	_update_projectiles(delta)
+	_update_effects(delta)
 	_update_gems(delta)
 	for cloud in clouds:
 		cloud.position.x += delta * 0.7
@@ -662,15 +804,48 @@ func _update_player(delta: float) -> void:
 	var right := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
 	var move := (right * input_dir.x - forward * input_dir.y)
 	var target_velocity := Vector3.ZERO
+	var wants_sprint := sprint_toggled or Input.is_key_pressed(KEY_SHIFT)
+	var sprinting := wants_sprint and not exhausted and stamina > 0.0 and move.length() > 0.01
+	if sprinting:
+		stamina = maxf(0.0, stamina - 22.0 * delta)
+		stamina_regen_delay = 0.8
+		if stamina <= 0.0:
+			exhausted = true
+			sprint_toggled = false
+			_show_message("Exhausted! Stamina must recover past 30 to sprint again.")
+	else:
+		stamina_regen_delay = maxf(0.0, stamina_regen_delay - delta)
+		if stamina_regen_delay <= 0.0:
+			stamina = minf(stamina_max, stamina + 16.0 * delta)
+		if exhausted and stamina > 30.0:
+			exhausted = false
+	mana = minf(mana_max, mana + 9.0 * delta)
+	for key in cooldowns:
+		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
+	cast_timer = maxf(0.0, cast_timer - delta)
 	if move.length() > 0.01:
 		move = move.normalized()
-		var sprinting := sprint_toggled or Input.is_key_pressed(KEY_SHIFT)
 		var speed := 12.5 if sprinting else 6.8
 		target_velocity = move * speed
 		player.rotation.y = lerp_angle(player.rotation.y, atan2(move.x, move.z), 1.0 - exp(-9.0 * delta))
 	# Acceleration / deceleration instead of instant start-stop.
 	var accel := 7.0 if target_velocity.length() > 0.01 else 9.0
 	move_velocity = move_velocity.lerp(target_velocity, 1.0 - exp(-accel * delta))
+	if dash_timer > 0.0:
+		dash_timer -= delta
+		move_velocity = dash_dir * 27.0
+		_vfx_particles(player.position + Vector3(0, 1.0, 0), Color(0.55, 0.85, 1.0),
+			"res://assets/vfx/trace_05.png" if false else "res://assets/vfx/light_01.png",
+			6, 1.2, 0.35, 60.0, -dash_dir, Vector3.ZERO, 0.5)
+		for enemy in enemies.duplicate():
+			if enemy in dash_hit:
+				continue
+			var d: Vector3 = enemy.node.position - player.position
+			d.y = 0
+			if d.length() < 2.4:
+				dash_hit.append(enemy)
+				_damage_enemy(enemy, 42.0 + level * 6.0, d.normalized() * 1.4,
+					Color(0.6, 0.9, 1.0))
 	player.position += move_velocity * delta
 	var speed_now := move_velocity.length()
 	# Jump (Space) with gravity.
@@ -691,7 +866,7 @@ func _update_player(delta: float) -> void:
 		player.position.y = 0.0
 	player.rotation.z = 0.0
 	# Animation state (attack/hit animations take priority while playing).
-	if attack_timer > 0.05 or hurt_cooldown > 0.32:
+	if attack_timer > 0.05 or hurt_cooldown > 0.32 or cast_timer > 0.05:
 		pass
 	elif not grounded:
 		_play_anim(player_anim, "Jump_Idle")
@@ -722,11 +897,29 @@ func _update_player(delta: float) -> void:
 	if player_hp < player_max_hp:
 		player_hp = minf(player_max_hp, player_hp + delta * 1.2)
 		_update_hud()
+	_update_bars()
+
+
+func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
+		burst_color: Color) -> void:
+	enemy.hp -= damage
+	if enemy.hp > 0.0:
+		_play_anim(enemy.anim, "Hit_A", 1.4)
+	enemy.node.position += knockback * (0.3 if enemy.boss else 1.0)
+	_burst(enemy.node.position + Vector3(0, 1.0, 0), burst_color)
+	if enemy.hp <= 0.0:
+		_kill_enemy(enemy)
+	_update_hud()
 
 
 func _attack() -> void:
 	if game_state != "playing" or attack_timer > 0.08 or dead or won:
 		return
+	if stamina < 8.0:
+		_show_message("Not enough stamina to attack!")
+		return
+	stamina -= 8.0
+	stamina_regen_delay = 0.8
 	attack_timer = 0.38
 	var swing := combo
 	combo = (combo + 1) % 3
@@ -741,13 +934,8 @@ func _attack() -> void:
 		if to_enemy.length() < reach and facing.dot(to_enemy.normalized()) > 0.25:
 			hit_any = true
 			var damage := 16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)
-			enemy.hp -= damage
-			if enemy.hp > 0.0:
-				_play_anim(enemy.anim, "Hit_A", 1.4)
-			enemy.node.position += to_enemy.normalized() * (0.25 if enemy.boss else 0.8)
-			_burst(enemy.node.position + Vector3(0, 1.0, 0), Color(0.95, 0.8, 0.35))
-			if enemy.hp <= 0.0:
-				_kill_enemy(enemy)
+			_damage_enemy(enemy, damage, to_enemy.normalized() * 0.8,
+				Color(0.95, 0.8, 0.35))
 	if hit_any:
 		_play_sfx("hit_metal")
 	_update_hud()
@@ -757,6 +945,9 @@ func _kill_enemy(enemy: Dictionary) -> void:
 	_burst(enemy.node.position + Vector3(0, 1.2, 0), Color(0.6, 0.9, 1.0))
 	_gain_xp(enemy.xp)
 	enemies.erase(enemy)
+	if enemy.has("bar_bg"):
+		enemy.bar_bg.visible = false
+		enemy.bar_fg.visible = false
 	_play_anim(enemy.anim, "Death_C_Skeletons")
 	var corpse: Node3D = enemy.node
 	get_tree().create_timer(1.2).timeout.connect(
@@ -815,8 +1006,19 @@ func _update_enemies(delta: float) -> void:
 		var dist := to_player.length()
 		var aggro := 26.0 if enemy.boss else 17.0
 		enemy.attack_cd = maxf(0.0, enemy.attack_cd - delta)
+		enemy.slow_timer = maxf(0.0, enemy.get("slow_timer", 0.0) - delta)
+		if enemy.has("bar_fg"):
+			var frac: float = clampf(enemy.hp / enemy.max_hp, 0.0, 1.0)
+			var show_bar: bool = enemy.hp < enemy.max_hp or dist < aggro
+			enemy.bar_bg.visible = show_bar
+			enemy.bar_fg.visible = show_bar
+			enemy.bar_fg.scale.x = maxf(frac, 0.001)
+			enemy.bar_fg.position.x = -(1.0 - frac) * 0.71
+			(enemy.bar_fg.mesh.material as StandardMaterial3D).albedo_color = \
+				Color(0.9, 0.25, 0.2, 0.95).lerp(Color(0.4, 0.9, 0.4, 0.95), frac)
+		var eff_speed: float = enemy.speed * (0.35 if enemy.slow_timer > 0.0 else 1.0)
 		if dist < aggro and dist > (2.6 if enemy.boss else 1.45):
-			node.position += to_player.normalized() * enemy.speed * delta
+			node.position += to_player.normalized() * eff_speed * delta
 			node.rotation.y = lerp_angle(node.rotation.y,
 				atan2(to_player.x, to_player.z), 1.0 - exp(-6.0 * delta))
 			if enemy.attack_cd < 0.75:
@@ -826,7 +1028,7 @@ func _update_enemies(delta: float) -> void:
 		node.position.y = 0.0
 		_resolve_collisions(node, 1.6 if enemy.boss else 0.6)
 		if dist <= (2.9 if enemy.boss else 1.7) and enemy.attack_cd <= 0.0 \
-				and hurt_cooldown <= 0.0:
+				and hurt_cooldown <= 0.0 and dash_timer <= 0.0:
 			enemy.attack_cd = 1.15
 			hurt_cooldown = 0.45
 			_play_anim(enemy.anim, "1H_Melee_Attack_Chop", 1.25)
@@ -858,6 +1060,7 @@ func _update_camera(delta: float = 0.016) -> void:
 		cam_pos = desired
 	else:
 		cam_pos = cam_pos.lerp(desired, 1.0 - exp(-14.0 * delta))
+	cam_pos.y = maxf(cam_pos.y, 0.5)
 	camera.position = cam_pos
 	camera.look_at(target, Vector3.UP)
 
@@ -879,7 +1082,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and (dragging or
 			(game_state == "playing" and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)):
 		cam_yaw -= event.relative.x * 0.0042
-		cam_pitch = clampf(cam_pitch + event.relative.y * 0.0032, 0.05, 1.1)
+		cam_pitch = clampf(cam_pitch + event.relative.y * 0.0032, -0.65, 1.1)
+	if event is InputEventKey and event.pressed and game_state == "playing":
+		match event.keycode:
+			KEY_1: _cast_fireball()
+			KEY_2: _cast_frost_nova()
+			KEY_3: _cast_lightning()
+			KEY_F: _dash_slash()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE \
 			and game_state == "playing":
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE \
@@ -930,7 +1139,7 @@ const SFX_PATHS := {
 }
 
 
-func _play_sfx(sfx_name: String) -> void:
+func _play_sfx(sfx_name: String, pitch := 1.0) -> void:
 	var path: String
 	if sfx_name == "footstep":
 		path = "res://assets/audio/sfx/footstep_grass_%03d.ogg" % randi_range(0, 4)
@@ -950,7 +1159,7 @@ func _play_sfx(sfx_name: String) -> void:
 	var volumes := {"hurt": -10.0, "ui_click": -12.0, "door_open_1": -10.0,
 		"levelup": -8.0, "victory": -6.0, "hit_metal": -9.0, "enemy_attack": -14.0}
 	player_node.volume_db = -17.0 if sfx_name == "footstep" else volumes.get(sfx_name, -11.0)
-	player_node.pitch_scale = randf_range(0.94, 1.06)
+	player_node.pitch_scale = pitch * randf_range(0.94, 1.06)
 	add_child(player_node)
 	player_node.play()
 	player_node.finished.connect(player_node.queue_free)
@@ -1028,3 +1237,294 @@ func _update_day_night(delta: float) -> void:
 		var night_mix := clampf(-elevation * 2.0 + 0.15, 0.0, 1.0)
 		music_day.volume_db = lerpf(-18.0, -60.0, night_mix)
 		music_night.volume_db = lerpf(-60.0, -18.0, night_mix)
+
+
+# ---- Magic powers + sword skill -------------------------------------------
+
+func _emissive(color: Color, energy := 2.5) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.emission_enabled = true
+	m.emission = color
+	m.emission_energy_multiplier = energy
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	return m
+
+
+func _vfx_particles(pos: Vector3, color: Color, texture_path: String,
+		amount: int, velocity: float, lifetime: float, spread: float,
+		direction: Vector3, gravity: Vector3, particle_scale: float) -> void:
+	var particles := CPUParticles3D.new()
+	particles.position = pos
+	particles.amount = amount
+	particles.lifetime = lifetime
+	particles.one_shot = true
+	particles.explosiveness = 0.85
+	particles.direction = direction
+	particles.spread = spread
+	particles.initial_velocity_min = velocity * 0.5
+	particles.initial_velocity_max = velocity
+	particles.gravity = gravity
+	particles.color = color
+	particles.scale_amount_min = particle_scale * 0.6
+	particles.scale_amount_max = particle_scale
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.9, 0.9)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.albedo_color = color
+	mat.albedo_texture = load(texture_path)
+	quad.material = mat
+	particles.mesh = quad
+	add_child(particles)
+	particles.emitting = true
+	get_tree().create_timer(lifetime + 0.4).timeout.connect(particles.queue_free)
+
+
+func _glow_sprite(parent: Node, pos: Vector3, color: Color,
+		texture_path: String, size: float) -> Sprite3D:
+	var sprite := Sprite3D.new()
+	sprite.texture = load(texture_path)
+	sprite.position = pos
+	sprite.pixel_size = size / 512.0
+	sprite.modulate = color
+	sprite.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sprite.shaded = false
+	sprite.no_depth_test = false
+	parent.add_child(sprite)
+	return sprite
+
+
+func _flash_light(pos: Vector3, color: Color, energy: float, range_m: float,
+		ttl: float) -> void:
+	var light := OmniLight3D.new()
+	light.position = pos
+	light.light_color = color
+	light.light_energy = energy
+	light.omni_range = range_m
+	add_child(light)
+	effects.append({"node": light, "ttl": ttl, "max_ttl": ttl, "grow": 0.0,
+		"light_energy": energy})
+
+
+func _try_cast(key: String, mana_cost: float, cooldown: float) -> bool:
+	if game_state != "playing" or dead or won:
+		return false
+	if cooldowns[key] > 0.0:
+		_show_message("%s is on cooldown (%.1fs)." % [key.capitalize(), cooldowns[key]])
+		return false
+	if mana < mana_cost:
+		_show_message("Not enough mana!")
+		return false
+	mana -= mana_cost
+	cooldowns[key] = cooldown
+	cast_timer = 0.5
+	_update_bars()
+	return true
+
+
+func _cast_fireball() -> void:
+	if not _try_cast("fire", 20.0, 1.2):
+		return
+	_play_anim(player_anim, "Spellcast_Shoot", 1.3)
+	_play_sfx("melee_swing", 0.7)
+	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	var node := Node3D.new()
+	node.position = player.position + Vector3(0, 1.5, 0) + facing * 0.9
+	add_child(node)
+	var core := _sphere(node, Vector3.ZERO, 0.34, Color(1.0, 0.45, 0.1))
+	core.mesh.material = _emissive(Color(1.0, 0.5, 0.12), 3.5)
+	_glow_sprite(node, Vector3.ZERO, Color(1.0, 0.6, 0.2, 0.95),
+		"res://assets/vfx/flame_01.png", 2.4)
+	_glow_sprite(node, Vector3.ZERO, Color(1.0, 0.85, 0.4, 0.8),
+		"res://assets/vfx/light_01.png", 3.2)
+	var light := OmniLight3D.new()
+	light.light_color = Color(1.0, 0.55, 0.2)
+	light.light_energy = 2.2
+	light.omni_range = 9.0
+	node.add_child(light)
+	var trail := CPUParticles3D.new()
+	trail.amount = 36
+	trail.lifetime = 0.45
+	trail.local_coords = false
+	trail.direction = -facing
+	trail.spread = 24.0
+	trail.initial_velocity_min = 1.0
+	trail.initial_velocity_max = 2.6
+	trail.gravity = Vector3(0, 2.5, 0)
+	trail.color = Color(1.0, 0.55, 0.15)
+	trail.scale_amount_min = 0.35
+	trail.scale_amount_max = 0.7
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.8, 0.8)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.albedo_color = Color(1.0, 0.6, 0.2)
+	mat.albedo_texture = load("res://assets/vfx/flame_03.png")
+	quad.material = mat
+	trail.mesh = quad
+	node.add_child(trail)
+	projectiles.append({"node": node, "vel": facing * 26.0, "ttl": 2.2})
+	_show_message("Fireball!")
+
+
+func _explode_fireball(pos: Vector3) -> void:
+	_vfx_particles(pos, Color(1.0, 0.55, 0.15), "res://assets/vfx/flame_01.png",
+		46, 7.5, 0.7, 180.0, Vector3.UP, Vector3(0, 3, 0), 1.1)
+	_vfx_particles(pos, Color(1.0, 0.85, 0.4), "res://assets/vfx/spark_05.png",
+		26, 10.0, 0.55, 180.0, Vector3.UP, Vector3(0, -6, 0), 0.6)
+	_flash_light(pos, Color(1.0, 0.55, 0.2), 4.0, 14.0, 0.4)
+	_play_sfx("hit_metal", 0.55)
+	for enemy in enemies.duplicate():
+		var d: Vector3 = enemy.node.position - pos
+		d.y = 0
+		if d.length() < 4.6:
+			_damage_enemy(enemy, 45.0 + level * 5.0,
+				d.normalized() * 1.6, Color(1.0, 0.55, 0.15))
+
+
+func _update_projectiles(delta: float) -> void:
+	for proj in projectiles.duplicate():
+		proj.ttl -= delta
+		proj.node.position += proj.vel * delta
+		var hit: bool = proj.ttl <= 0.0 or proj.node.position.y < 0.25
+		if not hit:
+			for enemy in enemies:
+				if proj.node.position.distance_to(
+						enemy.node.position + Vector3(0, 1.1, 0)) < 1.25:
+					hit = true
+					break
+		if hit:
+			_explode_fireball(proj.node.position)
+			projectiles.erase(proj)
+			proj.node.queue_free()
+
+
+func _cast_frost_nova() -> void:
+	if not _try_cast("frost", 30.0, 5.0):
+		return
+	_play_anim(player_anim, "Spellcast_Raise", 1.25)
+	_play_sfx("levelup", 1.7)
+	var pos := player.position + Vector3(0, 0.9, 0)
+	_vfx_particles(pos, Color(0.55, 0.85, 1.0), "res://assets/vfx/magic_01.png",
+		64, 11.0, 0.8, 12.0, Vector3.RIGHT, Vector3(0, -1, 0), 0.85)
+	_vfx_particles(pos, Color(0.85, 0.95, 1.0), "res://assets/vfx/star_01.png",
+		36, 8.0, 0.9, 180.0, Vector3.UP, Vector3(0, -4, 0), 0.5)
+	# Expanding ice ring.
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.93
+	torus.outer_radius = 1.0
+	torus.rings = 48
+	torus.ring_segments = 8
+	torus.material = _emissive(Color(0.5, 0.85, 1.0), 2.2)
+	ring.mesh = torus
+	ring.position = player.position + Vector3(0, 0.35, 0)
+	add_child(ring)
+	effects.append({"node": ring, "ttl": 0.65, "max_ttl": 0.65, "grow": 11.0})
+	_flash_light(pos, Color(0.5, 0.8, 1.0), 3.0, 13.0, 0.45)
+	for enemy in enemies.duplicate():
+		var d: Vector3 = enemy.node.position - player.position
+		d.y = 0
+		if d.length() < 7.5:
+			enemy.slow_timer = 3.0
+			_damage_enemy(enemy, 26.0 + level * 4.0,
+				d.normalized() * 1.8, Color(0.55, 0.85, 1.0))
+	_show_message("Frost Nova! Enemies slowed.")
+
+
+func _cast_lightning() -> void:
+	var target: Dictionary = {}
+	var best := 32.0
+	for enemy in enemies:
+		var d: float = enemy.node.position.distance_to(player.position)
+		if d < best:
+			best = d
+			target = enemy
+	if target.is_empty():
+		_show_message("No enemy in lightning range!")
+		return
+	if not _try_cast("lightning", 35.0, 6.0):
+		return
+	_play_anim(player_anim, "Spellcast_Shoot", 1.4)
+	_play_sfx("hit_metal", 2.1)
+	var base: Vector3 = target.node.position
+	# Jagged bolt: stacked emissive segments from sky to target.
+	var prev := base + Vector3(0, 22.0, 0)
+	for i in 7:
+		var t := float(i + 1) / 7.0
+		var point := base + Vector3(randf_range(-0.9, 0.9) * (1.0 - t),
+			22.0 * (1.0 - t), randf_range(-0.9, 0.9) * (1.0 - t))
+		if i == 6:
+			point = base + Vector3(0, 0.6, 0)
+		var seg := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.14
+		cyl.bottom_radius = 0.14
+		cyl.height = prev.distance_to(point)
+		cyl.radial_segments = 6
+		cyl.material = _emissive(Color(0.75, 0.88, 1.0), 4.5)
+		seg.mesh = cyl
+		seg.position = (prev + point) * 0.5
+		add_child(seg)
+		seg.look_at(point, Vector3.RIGHT)
+		seg.rotate_object_local(Vector3.RIGHT, PI / 2.0)
+		effects.append({"node": seg, "ttl": 0.32, "max_ttl": 0.32, "grow": 0.0})
+		prev = point
+	_glow_sprite(self, base + Vector3(0, 1.4, 0), Color(0.8, 0.9, 1.0, 0.95),
+		"res://assets/vfx/flare_01.png", 6.0)
+	_vfx_particles(base + Vector3(0, 1.0, 0), Color(0.7, 0.85, 1.0),
+		"res://assets/vfx/spark_05.png", 42, 9.0, 0.6, 180.0, Vector3.UP,
+		Vector3(0, -9, 0), 0.65)
+	_flash_light(base + Vector3(0, 2.5, 0), Color(0.7, 0.85, 1.0), 5.0, 18.0, 0.35)
+	_damage_enemy(target, 62.0 + level * 7.0, Vector3.ZERO, Color(0.75, 0.88, 1.0))
+	_show_message("Lightning Strike!")
+
+
+func _dash_slash() -> void:
+	if game_state != "playing" or dead or won:
+		return
+	if cooldowns.dash > 0.0:
+		_show_message("Dash Slash on cooldown (%.1fs)." % cooldowns.dash)
+		return
+	if stamina < 25.0:
+		_show_message("Not enough stamina for Dash Slash!")
+		return
+	if mana < 10.0:
+		_show_message("Not enough mana for Dash Slash!")
+		return
+	stamina -= 25.0
+	mana -= 10.0
+	cooldowns.dash = 3.0
+	stamina_regen_delay = 0.8
+	dash_dir = Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	dash_timer = 0.24
+	dash_hit.clear()
+	attack_timer = 0.3
+	_play_anim(player_anim, "2H_Melee_Attack_Spin", 1.6)
+	_play_sfx("sword_swing", 1.35)
+	_vfx_particles(player.position + Vector3(0, 1.1, 0), Color(0.55, 0.85, 1.0),
+		"res://assets/vfx/circle_05.png", 24, 4.5, 0.45, 180.0, Vector3.UP,
+		Vector3.ZERO, 0.8)
+	_show_message("Dash Slash!")
+	_update_bars()
+
+
+func _update_effects(delta: float) -> void:
+	for fx in effects.duplicate():
+		fx.ttl -= delta
+		if fx.grow > 0.0 and is_instance_valid(fx.node):
+			var scale_now: float = 1.0 + (1.0 - fx.ttl / fx.max_ttl) * fx.grow
+			fx.node.scale = Vector3(scale_now, 1.0, scale_now)
+		if fx.has("light_energy") and is_instance_valid(fx.node):
+			fx.node.light_energy = fx.light_energy * clampf(fx.ttl / fx.max_ttl, 0.0, 1.0)
+		if fx.ttl <= 0.0:
+			effects.erase(fx)
+			if is_instance_valid(fx.node):
+				fx.node.queue_free()

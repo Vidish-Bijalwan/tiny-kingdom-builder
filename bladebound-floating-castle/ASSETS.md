@@ -57,3 +57,15 @@
 - Music: "Story Time" by Augmentality (CC0, opengameart.org) and
   "Shrine" by yd (CC0, opengameart.org) in assets/audio/music/.
   Credit appreciated but not required for any of the above.
+
+## Magic VFX (added 19 Dec 2026)
+- Kenney Particle Pack by Kenney (CC0 1.0) — https://kenney.nl/assets/particle-pack
+  via Godot packaging https://github.com/Calinou/kenney-particle-pack
+  Files in `assets/vfx/`: flame_01/03, magic_01/03, spark_05, circle_05,
+  light_01, flare_01, smoke_04, star_01 + licence file. Used as billboard
+  particle/sprite textures for fireball, frost nova, lightning, dash trail.
+- Spell effects themselves are procedural (CPUParticles3D + emissive
+  materials + OmniLight3D flashes) built in scripts/main.gd.
+- Researched alternatives: OpenGameArt CC0 spell sprites (2D Spell Effects
+  by Mikodrak, Fireball Effect by Cethiel, lightning by wreaderror) — 2D
+  pixel sprites, not used; Kenney textures fit the 3D look better.
