@@ -30,6 +30,8 @@ var won := false
 var enemies: Array = []  # {node, hp, max_hp, speed, damage, xp, boss, attack_cd, phase}
 var gems: Array = []
 var clouds: Array = []
+var colliders: Array = []  # {pos: Vector3, radius: float}
+var cam_pos := Vector3.ZERO
 var elapsed := 0.0
 
 var game_state := "creator"  # creator -> dive -> playing
@@ -177,10 +179,14 @@ func _build_world() -> void:
 	]
 	for entry in town:
 		_model("res://assets/kaykit/buildings/%s.gltf" % entry[0], entry[1], entry[2], 2.6)
+		colliders.append({"pos": entry[1], "radius": 4.0})
 
 	# The gate to Floor 2, guarded by the boss.
 	_model("res://assets/kaykit/buildings/building_castle_blue.gltf",
 		Vector3(0, 0, -40), 0.0, 2.4)
+	colliders.append({"pos": Vector3(0, 0, -40), "radius": 7.5})
+	colliders.append({"pos": Vector3(-3.4, 0, -34), "radius": 1.1})
+	colliders.append({"pos": Vector3(3.4, 0, -34), "radius": 1.1})
 	_box(self, Vector3(-3.4, 3.2, -34), Vector3(1.2, 6.4, 1.2), Color(0.45, 0.45, 0.5))
 	_box(self, Vector3(3.4, 3.2, -34), Vector3(1.2, 6.4, 1.2), Color(0.45, 0.45, 0.5))
 	_box(self, Vector3(0, 6.8, -34), Vector3(8.0, 1.0, 1.2), Color(0.4, 0.4, 0.46))
@@ -200,12 +206,14 @@ func _build_world() -> void:
 			continue
 		_model("res://assets/kaykit/nature/tree_single_%s.gltf" % ("A" if i % 2 == 0 else "B"),
 			pos, randf() * TAU, randf_range(2.6, 3.8))
+		colliders.append({"pos": pos, "radius": 0.75})
 	for i in 10:
 		var angle := randf() * TAU
 		var radius := randf_range(14.0, WORLD_RADIUS - 6.0)
+		var rock_pos := Vector3(cos(angle) * radius, 0, sin(angle) * radius)
 		_model("res://assets/kaykit/nature/rock_single_A.gltf",
-			Vector3(cos(angle) * radius, 0, sin(angle) * radius),
-			randf() * TAU, randf_range(1.4, 2.4))
+			rock_pos, randf() * TAU, randf_range(1.4, 2.4))
+		colliders.append({"pos": rock_pos, "radius": 1.1})
 	for i in 14:
 		var cloud := _model("res://assets/kaykit/nature/cloud_%s.gltf" % ("big" if i % 2 == 0 else "small"),
 			Vector3(randf_range(-80, 80), randf_range(-16, 14), randf_range(-80, 80)),
@@ -362,6 +370,7 @@ func _update_dive(delta: float) -> void:
 	if dive_timer > 3.4:
 		game_state = "playing"
 		creator_layer.visible = false
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		cam_yaw = 0.0
 		cam_pitch = 0.42
 		player.rotation.y = PI
@@ -427,7 +436,18 @@ func _process(delta: float) -> void:
 		cloud.position.x += delta * 0.7
 		if cloud.position.x > 90.0:
 			cloud.position.x = -90.0
-	_update_camera()
+	_update_camera(delta)
+
+
+func _resolve_collisions(node: Node3D, body_radius: float) -> void:
+	for collider in colliders:
+		var offset: Vector3 = node.position - collider.pos
+		offset.y = 0
+		var min_dist: float = collider.radius + body_radius
+		if offset.length() < min_dist and offset.length() > 0.001:
+			var pushed: Vector3 = collider.pos + offset.normalized() * min_dist
+			node.position.x = pushed.x
+			node.position.z = pushed.z
 
 
 func _update_player(delta: float) -> void:
@@ -459,6 +479,7 @@ func _update_player(delta: float) -> void:
 		flat = flat.normalized() * (WORLD_RADIUS - 2.0)
 		player.position.x = flat.x
 		player.position.z = flat.y
+	_resolve_collisions(player, 0.55)
 	attack_timer = maxf(0.0, attack_timer - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
 	# Sword swing animation: fast arc, then recover.
@@ -556,7 +577,8 @@ func _update_enemies(delta: float) -> void:
 			node.rotation.y = lerp_angle(node.rotation.y,
 				atan2(to_player.x, to_player.z), 1.0 - exp(-6.0 * delta))
 			node.position.y = absf(sin(elapsed * 7.0 + enemy.phase)) * (0.1 if enemy.boss else 0.16)
-		elif dist <= (2.9 if enemy.boss else 1.7) and enemy.attack_cd <= 0.0 \
+		_resolve_collisions(node, 1.6 if enemy.boss else 0.6)
+		if dist <= (2.9 if enemy.boss else 1.7) and enemy.attack_cd <= 0.0 \
 				and hurt_cooldown <= 0.0:
 			enemy.attack_cd = 1.15
 			hurt_cooldown = 0.45
@@ -571,13 +593,18 @@ func _update_enemies(delta: float) -> void:
 			_update_hud()
 
 
-func _update_camera() -> void:
+func _update_camera(delta: float = 0.016) -> void:
 	var target := player.position + Vector3(0, 1.8, 0)
 	var offset := Vector3(
 		sin(cam_yaw) * cos(cam_pitch),
 		sin(cam_pitch),
 		cos(cam_yaw) * cos(cam_pitch)) * cam_distance
-	camera.position = target + offset
+	var desired := target + offset
+	if cam_pos == Vector3.ZERO or game_state != "playing":
+		cam_pos = desired
+	else:
+		cam_pos = cam_pos.lerp(desired, 1.0 - exp(-14.0 * delta))
+	camera.position = cam_pos
 	camera.look_at(target, Vector3.UP)
 
 
@@ -595,9 +622,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			MOUSE_BUTTON_WHEEL_DOWN:
 				if event.pressed:
 					cam_distance = clampf(cam_distance * 1.11, 7.0, 24.0)
-	if event is InputEventMouseMotion and dragging:
-		cam_yaw -= event.relative.x * 0.005
-		cam_pitch = clampf(cam_pitch + event.relative.y * 0.004, 0.12, 1.1)
+	if event is InputEventMouseMotion and (dragging or
+			(game_state == "playing" and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)):
+		cam_yaw -= event.relative.x * 0.0042
+		cam_pitch = clampf(cam_pitch + event.relative.y * 0.0032, 0.05, 1.1)
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE \
+			and game_state == "playing":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE \
+			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
+			else Input.MOUSE_MODE_CAPTURED
 
 
 func _burst(pos: Vector3, color: Color) -> void:
