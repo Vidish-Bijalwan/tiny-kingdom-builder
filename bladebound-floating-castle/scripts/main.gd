@@ -50,6 +50,14 @@ var dash_timer := 0.0
 var dash_dir := Vector3.ZERO
 var dash_hit: Array = []
 var cast_timer := 0.0
+var shake := 0.0
+var hitstop_timer := 0.0
+var hurt_flash: ColorRect
+var hurt_flash_alpha := 0.0
+var damage_numbers: Array = []
+var knockback_vel := Vector3.ZERO
+var cam_dip := 0.0
+var cape_node: Node3D
 
 var enemies: Array = []  # {node, hp, max_hp, speed, damage, xp, boss, attack_cd, phase}
 var gems: Array = []
@@ -59,6 +67,7 @@ var moon_light: DirectionalLight3D
 var sky_material: ProceduralSkyMaterial
 var environment_ref: Environment
 var star_material: StandardMaterial3D
+var moon_node: Node3D
 var time_of_day := 0.35  # 0=midnight 0.25=sunrise 0.5=noon 0.75=sunset
 var colliders: Array = []  # {pos: Vector3, radius: float}
 var cam_pos := Vector3.ZERO
@@ -189,6 +198,7 @@ func _build_world() -> void:
 	moon_light.light_energy = 0.0
 	add_child(moon_light)
 	_build_stars()
+	_build_moon()
 	_update_day_night(0.0)
 
 	camera = Camera3D.new()
@@ -367,6 +377,11 @@ func _build_props() -> void:
 		_model("res://assets/props/%s.gltf" % entry[0], entry[1], entry[2], entry[3])
 		if entry[4] > 0.0:
 			colliders.append({"pos": entry[1], "radius": entry[4]})
+		if entry[0].begins_with("fence") or entry[0].begins_with("wall"):
+			# Segment colliders along the fence/wall length (was missing).
+			var dir := Vector3(cos(entry[2]), 0, -sin(entry[2]))
+			for offset in [-1.4, 0.0, 1.4]:
+				colliders.append({"pos": entry[1] + dir * offset, "radius": 0.5})
 	# Big nature at the island edge: landmark trees, hills, a mountain.
 	var landmarks := [
 		["trees_A_large", Vector3(-58, 0, -38), 0.5, 3.2],
@@ -379,7 +394,7 @@ func _build_props() -> void:
 	]
 	for entry in landmarks:
 		_model("res://assets/props/%s.gltf" % entry[0], entry[1], entry[2], entry[3])
-		colliders.append({"pos": entry[1], "radius": 3.0})
+		colliders.append({"pos": entry[1], "radius": 4.5})
 
 
 func _find_anim(node: Node) -> AnimationPlayer:
@@ -422,6 +437,9 @@ func _build_player() -> void:
 				player_anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 		player_anim.play("Idle")
 	player_anim_name = "Idle"
+	cape_node = player_model.find_child("Knight_Cape", true, false)
+	if not cape_node:
+		cape_node = player_model.find_child("Rogue_Cape", true, false)
 	_apply_weapon_visibility()
 
 
@@ -620,6 +638,11 @@ func _update_dive(delta: float) -> void:
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
+	hurt_flash = ColorRect.new()
+	hurt_flash.color = Color(0.9, 0.1, 0.08, 0.0)
+	hurt_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hurt_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(hurt_flash)
 	hud_label = _label(layer, Vector2(24, 16), 26)
 	boss_label = _label(layer, Vector2(340, 16), 24)
 	boss_label.size = Vector2(600, 36)
@@ -747,6 +770,25 @@ func _show_message(text: String) -> void:
 
 func _process(delta: float) -> void:
 	elapsed += delta
+	if hitstop_timer > 0.0:
+		hitstop_timer -= delta / maxf(Engine.time_scale, 0.01)
+		if hitstop_timer <= 0.0:
+			Engine.time_scale = 1.0
+	shake = maxf(0.0, shake - delta * 2.6)
+	cam_dip = maxf(0.0, cam_dip - delta * 2.2)
+	hurt_flash_alpha = maxf(0.0, hurt_flash_alpha - delta * 1.6)
+	if hurt_flash:
+		var low_hp := 0.0
+		if game_state == "playing" and player_hp / player_max_hp < 0.25 and not dead:
+			low_hp = 0.16 + sin(elapsed * 6.0) * 0.09
+		hurt_flash.color.a = maxf(hurt_flash_alpha, low_hp)
+	for entry in damage_numbers.duplicate():
+		entry.ttl -= delta
+		entry.node.position.y += delta * 1.7
+		entry.node.modulate.a = clampf(entry.ttl / 0.9, 0.0, 1.0)
+		if entry.ttl <= 0.0:
+			damage_numbers.erase(entry)
+			entry.node.queue_free()
 	_update_day_night(delta)
 	if Input.is_key_pressed(KEY_R) and (dead or won):
 		get_tree().reload_current_scene()
@@ -771,20 +813,31 @@ func _process(delta: float) -> void:
 
 
 func _resolve_collisions(node: Node3D, body_radius: float) -> void:
-	for pass_index in 3:
+	for pass_index in 6:
 		_resolve_collisions_once(node, body_radius)
 
 
 func _resolve_collisions_once(node: Node3D, body_radius: float) -> void:
+	# Push out of the deepest-penetrating collider only (avoids oscillation
+	# between overlapping segment colliders like fences/walls).
+	var worst: Dictionary = {}
+	var worst_pen := 0.0
 	for collider in colliders:
 		var offset: Vector3 = node.position - collider.pos
 		offset.y = 0
 		var min_dist: float = collider.radius + body_radius
-		if offset.length() < min_dist:
-			var dir := offset.normalized() if offset.length() > 0.001 else Vector3.RIGHT
-			var pushed: Vector3 = collider.pos + dir * min_dist
-			node.position.x = pushed.x
-			node.position.z = pushed.z
+		var pen := min_dist - offset.length()
+		if pen > worst_pen:
+			worst_pen = pen
+			worst = collider
+	if not worst.is_empty():
+		var offset: Vector3 = node.position - worst.pos
+		offset.y = 0
+		var min_dist: float = worst.radius + body_radius
+		var dir := offset.normalized() if offset.length() > 0.001 else Vector3.RIGHT
+		var pushed: Vector3 = worst.pos + dir * min_dist
+		node.position.x = pushed.x
+		node.position.z = pushed.z
 
 
 func _update_player(delta: float) -> void:
@@ -862,6 +915,10 @@ func _update_player(delta: float) -> void:
 			grounded = true
 			_play_anim(player_anim, "Jump_Land")
 			_play_sfx("footstep")
+			cam_dip = 0.35
+			_vfx_particles(player.position + Vector3(0, 0.25, 0),
+				Color(0.85, 0.8, 0.7, 0.8), "res://assets/vfx/smoke_04.png",
+				16, 3.2, 0.55, 70.0, Vector3.UP, Vector3(0, 0.5, 0), 0.7)
 	elif player.position.y != 0.0:
 		player.position.y = 0.0
 	player.rotation.z = 0.0
@@ -892,17 +949,61 @@ func _update_player(delta: float) -> void:
 		player.position.x = flat.x
 		player.position.z = flat.y
 	_resolve_collisions(player, 0.55)
+	# Body collision: cannot walk through skeletons / boss.
+	for enemy in enemies:
+		var offset: Vector3 = player.position - enemy.node.position
+		offset.y = 0
+		var min_dist := 1.85 if enemy.boss else 1.25
+		if offset.length() < min_dist:
+			var dir := offset.normalized() if offset.length() > 0.001 else Vector3.RIGHT
+			player.position.x = enemy.node.position.x + dir.x * min_dist
+			player.position.z = enemy.node.position.z + dir.z * min_dist
+	if knockback_vel.length() > 0.05:
+		player.position += knockback_vel * delta
+		knockback_vel = knockback_vel.lerp(Vector3.ZERO, 1.0 - exp(-8.0 * delta))
 	attack_timer = maxf(0.0, attack_timer - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
 	if player_hp < player_max_hp:
 		player_hp = minf(player_max_hp, player_hp + delta * 1.2)
 		_update_hud()
 	_update_bars()
+	# Cape cloth sway: wind + speed flare (stronger sprinting / airborne).
+	if cape_node and cape_node.visible:
+		var flare := clampf(speed_now / 12.5, 0.0, 1.0) * 0.85
+		if not grounded:
+			flare += 0.45
+		cape_node.rotation.x = -0.12 - flare + sin(elapsed * 3.2) * 0.09 \
+			+ sin(elapsed * 7.1) * 0.04 * (0.4 + flare)
+		cape_node.rotation.z = sin(elapsed * 2.3) * 0.08
+
+
+func _damage_number(pos: Vector3, amount: float, color: Color) -> void:
+	var label := Label3D.new()
+	label.text = str(int(amount))
+	label.font_size = 96
+	label.pixel_size = 0.008
+	label.modulate = color
+	label.outline_size = 12
+	label.outline_modulate = Color(0, 0, 0, 0.8)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.position = pos + Vector3(randf_range(-0.4, 0.4), 0, 0)
+	add_child(label)
+	damage_numbers.append({"node": label, "ttl": 0.9})
+
+
+func _hitstop(duration: float) -> void:
+	hitstop_timer = maxf(hitstop_timer, duration)
+	Engine.time_scale = 0.12
 
 
 func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 		burst_color: Color) -> void:
 	enemy.hp -= damage
+	_damage_number(enemy.node.position + Vector3(0, 2.6, 0), damage,
+		Color(1.0, 0.9, 0.45))
+	if damage >= 40.0:
+		_hitstop(0.055)
 	if enemy.hp > 0.0:
 		_play_anim(enemy.anim, "Hit_A", 1.4)
 	enemy.node.position += knockback * (0.3 if enemy.boss else 1.0)
@@ -924,6 +1025,10 @@ func _attack() -> void:
 	var swing := combo
 	combo = (combo + 1) % 3
 	_play_anim(player_anim, ATTACK_ANIMS[swing], 1.35)
+	var swing_facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	_vfx_particles(player.position + Vector3(0, 1.4, 0) + swing_facing * 1.2,
+		Color(0.75, 0.9, 1.0, 0.85), "res://assets/vfx/circle_05.png",
+		14, 3.0, 0.32, 55.0, swing_facing, Vector3.ZERO, 0.75)
 	_play_sfx("sword_swing" if swing < 2 else "melee_swing")
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	var hit_any := false
@@ -1027,6 +1132,21 @@ func _update_enemies(delta: float) -> void:
 			_play_anim(enemy.anim, "Idle")
 		node.position.y = 0.0
 		_resolve_collisions(node, 1.6 if enemy.boss else 0.6)
+		# Separation: don't stack into the player or each other.
+		var from_player: Vector3 = node.position - player.position
+		from_player.y = 0
+		var min_p := 1.85 if enemy.boss else 1.25
+		if from_player.length() < min_p and from_player.length() > 0.001:
+			node.position.x = player.position.x + from_player.normalized().x * min_p
+			node.position.z = player.position.z + from_player.normalized().z * min_p
+		for other in enemies:
+			if other == enemy:
+				continue
+			var sep: Vector3 = node.position - other.node.position
+			sep.y = 0
+			var min_s := 1.5 if (enemy.boss or other.boss) else 1.1
+			if sep.length() < min_s and sep.length() > 0.001:
+				node.position += sep.normalized() * (min_s - sep.length()) * 0.5
 		if dist <= (2.9 if enemy.boss else 1.7) and enemy.attack_cd <= 0.0 \
 				and hurt_cooldown <= 0.0 and dash_timer <= 0.0:
 			enemy.attack_cd = 1.15
@@ -1034,6 +1154,12 @@ func _update_enemies(delta: float) -> void:
 			_play_anim(enemy.anim, "1H_Melee_Attack_Chop", 1.25)
 			_play_sfx("enemy_attack")
 			player_hp -= enemy.damage
+			shake = minf(shake + 0.55, 1.0)
+			hurt_flash_alpha = 0.42
+			_hitstop(0.045)
+			knockback_vel = -to_player.normalized() * 5.5
+			_damage_number(player.position + Vector3(0, 2.7, 0), enemy.damage,
+				Color(1.0, 0.35, 0.3))
 			_burst(player.position + Vector3(0, 1.3, 0), Color(0.95, 0.3, 0.25))
 			_play_anim(player_anim, "Hit_A", 1.4)
 			_play_sfx("hurt")
@@ -1061,7 +1187,9 @@ func _update_camera(delta: float = 0.016) -> void:
 	else:
 		cam_pos = cam_pos.lerp(desired, 1.0 - exp(-14.0 * delta))
 	cam_pos.y = maxf(cam_pos.y, 0.5)
-	camera.position = cam_pos
+	camera.position = cam_pos + Vector3(
+		randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * shake * 0.22 \
+		+ Vector3(0, -cam_dip * 0.5, 0)
 	camera.look_at(target, Vector3.UP)
 
 
@@ -1219,7 +1347,7 @@ func _update_day_night(delta: float) -> void:
 		sun_light.shadow_enabled = elevation > 0.02
 	if moon_light:
 		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
-		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.28
+		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.5
 	var day := clampf(elevation * 2.2 + 0.25, 0.0, 1.0)
 	var dusk := clampf(1.0 - absf(elevation) * 3.5, 0.0, 1.0)
 	if sky_material:
@@ -1228,11 +1356,17 @@ func _update_day_night(delta: float) -> void:
 		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.3, 0.38, 0.45), day)
 		sky_material.ground_horizon_color = sky_material.sky_horizon_color
 	if environment_ref:
-		environment_ref.ambient_light_energy = lerpf(0.12, 0.36, day)
+		environment_ref.ambient_light_energy = lerpf(0.2, 0.36, day)
 		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.9, 0.93, 0.97), day).lerp(Color(1.0, 0.7, 0.5), dusk * 0.4)
 		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
 	if star_material:
 		star_material.albedo_color.a = clampf(-elevation * 2.5, 0.0, 0.95)
+	if moon_node:
+		# Moon opposite the sun, arcing across the night sky.
+		var moon_angle := sun_angle + PI
+		moon_node.position = Vector3(cos(moon_angle) * 0.8,
+			sin(moon_angle) * 0.52, -0.85).normalized() * 340.0
+		moon_node.visible = sin(moon_angle) > -0.08
 	if music_day and music_night:
 		var night_mix := clampf(-elevation * 2.0 + 0.15, 0.0, 1.0)
 		music_day.volume_db = lerpf(-18.0, -60.0, night_mix)
@@ -1528,3 +1662,17 @@ func _update_effects(delta: float) -> void:
 			effects.erase(fx)
 			if is_instance_valid(fx.node):
 				fx.node.queue_free()
+
+
+func _build_moon() -> void:
+	moon_node = Node3D.new()
+	add_child(moon_node)
+	var disc := _sphere(moon_node, Vector3.ZERO, 13.0, Color(0.92, 0.95, 1.0))
+	disc.mesh.material = _emissive(Color(0.9, 0.94, 1.0), 1.6)
+	# Craters: a few darker patches on the face.
+	for crater in [Vector3(-5, 4, 15.5), Vector3(6, -3, 15.8), Vector3(1, 8, 15.2),
+			Vector3(-8, -6, 14.8)]:
+		var patch := _sphere(moon_node, crater, 3.2, Color(0.72, 0.78, 0.88))
+		patch.mesh.material = _emissive(Color(0.7, 0.76, 0.87), 1.1)
+	_glow_sprite(moon_node, Vector3.ZERO, Color(0.75, 0.85, 1.0, 0.55),
+		"res://assets/vfx/light_01.png", 52.0)
