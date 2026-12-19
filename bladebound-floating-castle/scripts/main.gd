@@ -425,7 +425,7 @@ func _update_hud() -> void:
 	var boss_text := ""
 	for enemy in enemies:
 		if enemy.boss:
-			boss_text = "FLOOR BOSS  HP %d/%d" % [int(enemy.hp), int(enemy.max_hp)]
+			boss_text = "FLOOR BOSS  HP %d/%d" % [maxi(0, int(enemy.hp)), int(enemy.max_hp)]
 	boss_label.text = boss_text
 
 
