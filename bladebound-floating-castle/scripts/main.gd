@@ -5,7 +5,7 @@ extends Node3D
 ## Controls: WASD move · Shift sprint · Space jump · Left-click sword combo
 ##           Right-drag camera · wheel zoom · Q/E rotate · R restart
 
-const WORLD_RADIUS := 46.0
+const WORLD_RADIUS := 85.0
 
 var camera: Camera3D
 var cam_yaw := 0.6
@@ -15,6 +15,12 @@ var dragging := false
 
 var player: Node3D
 var sword_arm: Node3D
+var left_arm: Node3D
+var left_leg: Node3D
+var right_leg: Node3D
+var body_root: Node3D
+var move_velocity := Vector3.ZERO
+var walk_phase := 0.0
 var player_vel := Vector3.ZERO
 var vertical_vel := 0.0
 var grounded := true
@@ -49,6 +55,7 @@ var creator_layer: CanvasLayer
 var creator_info: Label
 var dive_label: Label
 var respawn_button: Button
+var dive_overlay: ColorRect
 var dive_timer := 0.0
 
 var hud_label: Label
@@ -61,7 +68,7 @@ func _ready() -> void:
 	_build_world()
 	_build_player()
 	_build_hud()
-	for i in 7:
+	for i in 13:
 		_spawn_enemy(false)
 	_spawn_enemy(true)  # Floor Boss near the gate
 	_build_creator()
@@ -158,8 +165,20 @@ func _build_world() -> void:
 	underside.position.y = -15.0
 	add_child(underside)
 
+	# Visible island boundary: pale stone rim ring at the edge.
+	var rim := MeshInstance3D.new()
+	var rim_mesh := TorusMesh.new()
+	rim_mesh.inner_radius = WORLD_RADIUS - 1.6
+	rim_mesh.outer_radius = WORLD_RADIUS - 0.2
+	rim_mesh.rings = 64
+	rim_mesh.ring_segments = 6
+	rim_mesh.material = _mat(Color(0.72, 0.68, 0.6))
+	rim.mesh = rim_mesh
+	rim.position.y = 0.12
+	add_child(rim)
+
 	# Dirt path from spawn plaza to the boss gate.
-	_box(self, Vector3(0, 0.03, -8), Vector3(5, 0.06, 62), Color(0.45, 0.36, 0.24))
+	_box(self, Vector3(0, 0.03, -24), Vector3(5, 0.06, 104), Color(0.45, 0.36, 0.24))
 	var plaza := MeshInstance3D.new()
 	var plaza_mesh := CylinderMesh.new()
 	plaza_mesh.top_radius = 8.0
@@ -182,18 +201,18 @@ func _build_world() -> void:
 	]
 	for entry in town:
 		_model("res://assets/kaykit/buildings/%s.gltf" % entry[0], entry[1], entry[2], 2.6)
-		colliders.append({"pos": entry[1], "radius": 4.0})
+		colliders.append({"pos": entry[1], "radius": 2.6})
 
 	# The gate to Floor 2, guarded by the boss.
 	_model("res://assets/kaykit/buildings/building_castle_blue.gltf",
-		Vector3(0, 0, -40), 0.0, 2.4)
-	colliders.append({"pos": Vector3(0, 0, -40), "radius": 7.5})
-	colliders.append({"pos": Vector3(-3.4, 0, -34), "radius": 1.1})
-	colliders.append({"pos": Vector3(3.4, 0, -34), "radius": 1.1})
-	_box(self, Vector3(-3.4, 3.2, -34), Vector3(1.2, 6.4, 1.2), Color(0.45, 0.45, 0.5))
-	_box(self, Vector3(3.4, 3.2, -34), Vector3(1.2, 6.4, 1.2), Color(0.45, 0.45, 0.5))
-	_box(self, Vector3(0, 6.8, -34), Vector3(8.0, 1.0, 1.2), Color(0.4, 0.4, 0.46))
-	var portal := _box(self, Vector3(0, 3.0, -34), Vector3(5.6, 6.0, 0.25),
+		Vector3(0, 0, -74), 0.0, 2.4)
+	colliders.append({"pos": Vector3(0, 0, -74), "radius": 5.0})
+	colliders.append({"pos": Vector3(-3.4, 0, -66), "radius": 0.8})
+	colliders.append({"pos": Vector3(3.4, 0, -66), "radius": 0.8})
+	_box(self, Vector3(-3.4, 3.2, -66), Vector3(1.2, 6.4, 1.2), Color(0.45, 0.45, 0.5))
+	_box(self, Vector3(3.4, 3.2, -66), Vector3(1.2, 6.4, 1.2), Color(0.45, 0.45, 0.5))
+	_box(self, Vector3(0, 6.8, -66), Vector3(8.0, 1.0, 1.2), Color(0.4, 0.4, 0.46))
+	var portal := _box(self, Vector3(0, 3.0, -66), Vector3(5.6, 6.0, 0.25),
 		Color(0.35, 0.65, 0.95, 0.45))
 	(portal.mesh.material as StandardMaterial3D).transparency = \
 		BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -201,7 +220,7 @@ func _build_world() -> void:
 		BaseMaterial3D.SHADING_MODE_UNSHADED
 
 	# Trees, rocks, clouds below and around the island.
-	for i in 42:
+	for i in 110:
 		var angle := randf() * TAU
 		var radius := randf_range(16.0, WORLD_RADIUS - 4.0)
 		var pos := Vector3(cos(angle) * radius, 0, sin(angle) * radius)
@@ -209,14 +228,14 @@ func _build_world() -> void:
 			continue
 		_model("res://assets/kaykit/nature/tree_single_%s.gltf" % ("A" if i % 2 == 0 else "B"),
 			pos, randf() * TAU, randf_range(2.6, 3.8))
-		colliders.append({"pos": pos, "radius": 0.75})
-	for i in 10:
+		colliders.append({"pos": pos, "radius": 0.45})
+	for i in 26:
 		var angle := randf() * TAU
 		var radius := randf_range(14.0, WORLD_RADIUS - 6.0)
 		var rock_pos := Vector3(cos(angle) * radius, 0, sin(angle) * radius)
 		_model("res://assets/kaykit/nature/rock_single_A.gltf",
 			rock_pos, randf() * TAU, randf_range(1.4, 2.4))
-		colliders.append({"pos": rock_pos, "radius": 1.1})
+		colliders.append({"pos": rock_pos, "radius": 0.8})
 	for i in 14:
 		var cloud := _model("res://assets/kaykit/nature/cloud_%s.gltf" % ("big" if i % 2 == 0 else "small"),
 			Vector3(randf_range(-90, 90), randf_range(-14, 26), randf_range(-90, 90)),
@@ -242,9 +261,18 @@ func _build_player() -> void:
 	_box(player, Vector3(0, 1.88, -0.25), Vector3(0.54, 0.44, 0.1), hair)
 	_sphere(player, Vector3(-0.1, 1.87, 0.24), 0.035, Color(0.05, 0.05, 0.05))
 	_sphere(player, Vector3(0.1, 1.87, 0.24), 0.035, Color(0.05, 0.05, 0.05))
-	_box(player, Vector3(-0.18, 0.28, 0), Vector3(0.24, 0.56, 0.3), Color(0.16, 0.16, 0.22))
-	_box(player, Vector3(0.18, 0.28, 0), Vector3(0.24, 0.56, 0.3), Color(0.16, 0.16, 0.22))
-	_box(player, Vector3(-0.44, 1.05, 0), Vector3(0.2, 0.75, 0.24), coat)
+	left_leg = Node3D.new()
+	left_leg.position = Vector3(-0.18, 0.56, 0)
+	player.add_child(left_leg)
+	_box(left_leg, Vector3(0, -0.28, 0), Vector3(0.24, 0.56, 0.3), Color(0.16, 0.16, 0.22))
+	right_leg = Node3D.new()
+	right_leg.position = Vector3(0.18, 0.56, 0)
+	player.add_child(right_leg)
+	_box(right_leg, Vector3(0, -0.28, 0), Vector3(0.24, 0.56, 0.3), Color(0.16, 0.16, 0.22))
+	left_arm = Node3D.new()
+	left_arm.position = Vector3(-0.44, 1.38, 0)
+	player.add_child(left_arm)
+	_box(left_arm, Vector3(0, -0.34, 0), Vector3(0.2, 0.75, 0.24), coat)
 	sword_arm = Node3D.new()
 	sword_arm.position = Vector3(0.44, 1.38, 0)
 	player.add_child(sword_arm)
@@ -264,7 +292,7 @@ func _build_player() -> void:
 func _spawn_enemy(boss: bool) -> void:
 	var node := Node3D.new()
 	if boss:
-		node.position = Vector3(0, 0, -29)
+		node.position = Vector3(0, 0, -60)
 		_box(node, Vector3(0, 1.9, 0), Vector3(2.4, 3.4, 1.6), Color(0.36, 0.34, 0.4))
 		_sphere(node, Vector3(0, 4.1, 0), 0.75, Color(0.44, 0.42, 0.48))
 		_sphere(node, Vector3(-0.28, 4.25, 0.62), 0.13, Color(0.95, 0.25, 0.2))
@@ -275,7 +303,7 @@ func _spawn_enemy(boss: bool) -> void:
 		_box(node, Vector3(0.65, 0.5, 0), Vector3(0.85, 1.0, 1.0), Color(0.3, 0.28, 0.34))
 	else:
 		var angle := randf() * TAU
-		var radius := randf_range(18.0, 34.0)
+		var radius := randf_range(20.0, 62.0)
 		node.position = Vector3(cos(angle) * radius, 0, sin(angle) * radius - 6.0)
 		var slime := randf() < 0.55
 		if slime:
@@ -330,6 +358,11 @@ func _build_creator() -> void:
 	start.text = "PUT ON HEADSET — DIVE IN"
 	start.pressed.connect(_start_dive)
 	creator_layer.add_child(start)
+	dive_overlay = ColorRect.new()
+	dive_overlay.color = Color(0.02, 0.05, 0.12, 0.0)
+	dive_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dive_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	creator_layer.add_child(dive_overlay)
 	respawn_button = Button.new()
 	respawn_button.position = Vector2(490, 560)
 	respawn_button.custom_minimum_size = Vector2(300, 56)
@@ -376,14 +409,21 @@ func _start_dive() -> void:
 
 func _update_dive(delta: float) -> void:
 	dive_timer += delta
+	# Fade to deep blue, hold, then fade back in as you arrive.
+	var fade := sin(clampf(dive_timer / 3.4, 0.0, 1.0) * PI)
+	dive_overlay.color.a = fade * 0.92
+	dive_label.modulate.a = clampf(dive_timer * 2.0, 0.0, 1.0)
 	var lines := ["HEADSET CONNECTED", "CALIBRATING SENSES...",
 		"LOADING FLOOR 1 — STARTER TOWN", "WELCOME TO BLADEBOUND"]
 	var idx := mini(int(dive_timer / 0.85), lines.size() - 1)
 	dive_label.text = lines[idx]
-	cam_distance = lerpf(7.0, 9.5, clampf(dive_timer / 3.4, 0.0, 1.0))
+	cam_distance = lerpf(26.0, 9.5, clampf(dive_timer / 3.4, 0.0, 1.0))
+	cam_pitch = lerpf(0.85, 0.32, clampf(dive_timer / 3.4, 0.0, 1.0))
 	cam_yaw += delta * 0.7
 	if dive_timer > 3.4:
 		game_state = "playing"
+		dive_overlay.color.a = 0.0
+		dive_label.visible = false
 		creator_layer.visible = false
 		hud_label.visible = true
 		boss_label.visible = true
@@ -484,33 +524,34 @@ func _update_player(delta: float) -> void:
 	var forward := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
 	var right := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
 	var move := (right * input_dir.x - forward * input_dir.y)
+	var target_velocity := Vector3.ZERO
 	if move.length() > 0.01:
 		move = move.normalized()
 		var speed := 10.5 if Input.is_key_pressed(KEY_SHIFT) else 6.8
-		player.position += move * speed * delta
-		player.rotation.y = lerp_angle(player.rotation.y, atan2(move.x, move.z), 1.0 - exp(-12.0 * delta))
+		target_velocity = move * speed
+		player.rotation.y = lerp_angle(player.rotation.y, atan2(move.x, move.z), 1.0 - exp(-9.0 * delta))
+	# Acceleration / deceleration instead of instant start-stop.
+	var accel := 7.0 if target_velocity.length() > 0.01 else 9.0
+	move_velocity = move_velocity.lerp(target_velocity, 1.0 - exp(-accel * delta))
+	player.position += move_velocity * delta
+	var speed_now := move_velocity.length()
+	if speed_now > 0.4 and grounded:
+		walk_phase += delta * speed_now * 1.55
+		var swing := sin(walk_phase) * clampf(speed_now / 7.0, 0.3, 1.0) * 0.75
+		left_leg.rotation.x = swing
+		right_leg.rotation.x = -swing
+		left_arm.rotation.x = -swing * 0.8
+		if attack_timer <= 0.08:
+			sword_arm.rotation.x = swing * 0.45
+		player.position.y = absf(cos(walk_phase)) * 0.06
+		player.rotation.z = sin(walk_phase) * 0.03
+	else:
+		left_leg.rotation.x = lerpf(left_leg.rotation.x, 0.0, 1.0 - exp(-10.0 * delta))
+		right_leg.rotation.x = lerpf(right_leg.rotation.x, 0.0, 1.0 - exp(-10.0 * delta))
+		left_arm.rotation.x = lerpf(left_arm.rotation.x, sin(elapsed * 1.6) * 0.05, 1.0 - exp(-6.0 * delta))
+		player.rotation.z = lerpf(player.rotation.z, 0.0, 1.0 - exp(-8.0 * delta))
 		if grounded:
-			player.position.y = absf(sin(elapsed * 10.0)) * 0.07
-		_step_timer -= delta
-		if _step_timer <= 0.0:
-			_step_timer = 0.34
-			_step_flip = not _step_flip
-			_play_sfx("footstep_1" if _step_flip else "footstep_0")
-	elif grounded:
-		player.position.y = 0.0
-	# Jump (Space) with gravity.
-	if grounded and Input.is_key_pressed(KEY_SPACE):
-		grounded = false
-		vertical_vel = 8.5
-		_play_sfx("footstep_1")
-	if not grounded:
-		vertical_vel -= 22.0 * delta
-		player.position.y += vertical_vel * delta
-		if player.position.y <= 0.0:
-			player.position.y = 0.0
-			vertical_vel = 0.0
-			grounded = true
-			_play_sfx("footstep_0")
+			player.position.y = sin(elapsed * 1.6) * 0.015
 	var flat := Vector2(player.position.x, player.position.z)
 	if flat.length() > WORLD_RADIUS - 2.0:
 		flat = flat.normalized() * (WORLD_RADIUS - 2.0)
@@ -563,6 +604,7 @@ func _kill_enemy(enemy: Dictionary) -> void:
 		won = true
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		creator_layer.visible = true
+		dive_label.visible = false
 		respawn_button.text = "PLAY AGAIN"
 		respawn_button.visible = true
 		enemies.erase(enemy)
@@ -635,6 +677,7 @@ func _update_enemies(delta: float) -> void:
 				player.rotation.z = PI / 2.0
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 				creator_layer.visible = true
+				dive_label.visible = false
 				respawn_button.visible = true
 				_show_message("YOU DIED on Floor 1. Press R to respawn.")
 			_update_hud()
