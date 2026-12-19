@@ -14,6 +14,13 @@ extends Node
 ##   audio.check_bell(time_of_day, bell_pos)  # call per frame; rings noon/midnight
 ##   audio.set_bus_volume_linear("Music", 0.8)  # settings sliders 0..1
 ## Missing files are skipped with one warning — never crash on absent audio.
+##
+## Captions (Lane N3, item 87): meaningful non-speech sounds emit
+## subtitle_cue(speaker, text, priority); Accessibility.bind_audio()
+## renders them when subtitles are on. Footsteps/swings never caption
+## (spam); barks, bell, thunder, quest jingles and boss sting do.
+
+signal subtitle_cue(speaker: String, text: String, priority: int)
 
 const BUSES := ["Master", "Music", "SFX", "Ambient", "UI"]
 const SFX_DIR := "res://assets/audio/sfx/"
@@ -101,6 +108,25 @@ var _spatial_idx := 0
 var _last_bell_slot := -1
 var _rain_amount := 0.0
 
+## sound_name -> [speaker, caption, priority]. Priority >= 2 interrupts
+## the current caption (boss/bell); 1 queues ahead of ambience chatter.
+const CAPTIONS := {
+	"bark_grunt": ["Enemy", "[grunt]", 0],
+	"bark_roar": ["Boss", "[roar]", 2],
+	"bark_monster": ["Monster", "[snarl]", 1],
+	"bark_hurt": ["Enemy", "[yelp of pain]", 0],
+	"bell": ["Emberfall bell", "[bell tolls]", 2],
+	"boss_intro": ["", "[ominous sting]", 2],
+	"thunder": ["", "[thunder]", 1],
+	"ui_quest_accept": ["", "[quest accepted]", 1],
+	"ui_quest_complete": ["", "[quest complete]", 1],
+	"levelup": ["", "[level up]", 1],
+	"victory": ["", "[victory fanfare]", 2],
+	"crit": ["", "[critical hit]", 0],
+	"parry": ["", "[parry clang]", 0],
+}
+var captions_enabled := true  # Accessibility filters too; this is a hard off.
+
 
 var _initialised := false
 
@@ -181,6 +207,46 @@ func get_bus_volume_linear(bus_name: String) -> float:
 	if idx == -1 or AudioServer.is_bus_mute(idx):
 		return 0.0
 	return clampf(db_to_linear(AudioServer.get_bus_volume_db(idx)), 0.0, 1.0)
+
+
+## Settings persistence (item 123): slider ids <-> buses, one dict.
+const VOLUME_IDS := {"master": "Master", "music": "Music",
+	"sfx": "SFX", "ambient": "Ambient"}
+
+
+func volumes_dict() -> Dictionary:
+	var out := {}
+	for id in VOLUME_IDS:
+		out[id] = get_bus_volume_linear(VOLUME_IDS[id])
+	return out
+
+
+## Apply a settings dict; unknown ids ignored. Returns applied count.
+func apply_volumes(values: Dictionary) -> int:
+	var n := 0
+	for id in VOLUME_IDS:
+		if values.has(id) and set_bus_volume_linear(
+				VOLUME_IDS[id], float(values[id])):
+			n += 1
+	return n
+
+
+func _emit_caption(sound_name: String, pos := Vector3.INF) -> void:
+	if not captions_enabled or not CAPTIONS.has(sound_name):
+		return
+	var spec: Array = CAPTIONS[sound_name]
+	var text := str(spec[1])
+	# Distance qualifier from the active camera, when we have one:
+	# "[distant roar]" reads very differently from a roar in your face.
+	if pos != Vector3.INF and is_inside_tree():
+		var cam := get_viewport().get_camera_3d()
+		if cam:
+			var d := cam.global_position.distance_to(pos)
+			if d > 35.0:
+				text = text.replace("[", "[distant ")
+			elif d < 8.0:
+				text = text.replace("[", "[close ")
+	subtitle_cue.emit(str(spec[0]), text, int(spec[2]))
 
 
 # ----------------------------------------------------------------------- music
@@ -327,6 +393,7 @@ func play_sfx(sound_name: String, pitch := 1.0, volume_db := 0.0) -> bool:
 	p.volume_db = float(BASE_DB.get(sound_name, -11.0)) + volume_db
 	p.pitch_scale = pitch * randf_range(0.95, 1.05)
 	p.play()
+	_emit_caption(sound_name)
 	return true
 
 
@@ -390,7 +457,11 @@ func play_spatial(sound_name: String, pos: Vector3, volume_db := 0.0,
 
 ## Villain/enemy bark at a position. kind: grunt|roar|monster|hurt.
 func play_bark(kind: String, pos: Vector3) -> bool:
-	return play_spatial("bark_" + kind, pos, 2.0, randf_range(0.85, 1.0), 55.0)
+	var ok := play_spatial("bark_" + kind, pos, 2.0,
+			randf_range(0.85, 1.0), 55.0)
+	if ok:
+		_emit_caption("bark_" + kind, pos)
+	return ok
 
 
 ## Clock bell: rings at noon (0.5) and midnight (0.0) of time_of_day
@@ -410,6 +481,7 @@ func check_bell(time_of_day: float, bell_pos: Vector3, tolls := 3) -> bool:
 
 
 func ring_bell(bell_pos: Vector3, tolls := 3) -> void:
+	_emit_caption("bell", bell_pos)  # once, not per toll
 	for i in tolls:
 		if i == 0:
 			play_spatial("bell", bell_pos, 4.0, 1.0, 220.0)

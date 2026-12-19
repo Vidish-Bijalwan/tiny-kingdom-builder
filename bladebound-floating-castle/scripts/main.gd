@@ -31,6 +31,8 @@ const BBDiveIntroRef = preload("res://scripts/dive_intro.gd")
 const WaterFxRef = preload("res://scripts/water_fx.gd")
 const ElementsFxRef = preload("res://scripts/elements_fx.gd")
 const EcosystemRef = preload("res://scripts/ecosystem.gd")
+const ContentPackRef = preload("res://scripts/content_pack.gd")  # Lane N2
+const AccessibilityRef = preload("res://scripts/accessibility.gd")  # Lane N3
 # Round-4 integration state (surface/calendar/clock/dive/floor edge).
 var surface_fx
 var calendar
@@ -256,6 +258,8 @@ var dive_timer := 0.0
 # --- Swarm systems (lanes 1-5 integration) ---
 var audio
 var quests
+var a11y  # Accessibility node (Lane N3): subtitles/settings/shake
+var _bounty_day := -1  # last day_of_year the bounty board was refreshed for
 var weather
 var achievements
 var combo_tracker = CombatFXRef.ComboTracker.new()
@@ -351,6 +355,11 @@ func _init_swarm_systems() -> void:
 	audio.set_music_context("town")
 	quests = BBQuestsRef.new()
 	weather = BBWeatherRef.new()
+	# Lane N3 accessibility: loads user://accessibility.cfg, builds the
+	# subtitle overlay, captions audio cues (barks/bell/thunder/jingles).
+	a11y = AccessibilityRef.new()
+	add_child(a11y)
+	a11y.bind_audio(audio)
 	# Surface physics/feedback + world calendar/clock (round 4).
 	surface_fx = SurfaceFxRef.new()
 	add_child(surface_fx)
@@ -362,6 +371,22 @@ func _init_swarm_systems() -> void:
 		{"y_offset": 134.0, "width": 330.0, "height": 104.0})
 	clock_hud.set_calendar(calendar, weather.current, floor_num)
 	achievements = BBAchievementsRef.new()
+	# Lane N2 content pack: 3 mini-bosses (villain-shaped, melee-only
+	# until _villain_ability arms exist for their ids), 8 lore plaques
+	# through the existing [E]-Read plaque system (not floating full-text
+	# labels: clutter + draw calls), bounty board for today. The 12 side
+	# quests + 3 bounties already merge into BBQuests.all_quests(); they
+	# become playable via the quest-giver [E] interact below.
+	ContentPackRef.spawn_mini_bosses(
+		func(d, pos): return _spawn_villain(d, pos))
+	for plaque in ContentPackRef.plaques():
+		var pp: Vector3 = plaque.pos
+		pp.y = 0.0 if pp.x > 620.0 else Terrain.height(pp.x, pp.z)
+		_build_plaque(pp, {"name": plaque.title, "lore": plaque.body})
+	_bounty_day = calendar.day_of_year()
+	quests.refresh_bounty_board(_bounty_day)
+	_chat_system("Bounty board refreshed — %d posters today. Quest log [J]."
+		% quests.bounty_board().size())
 	if water_fx:
 		water_fx.setup({"audio": audio, "environment": environment_ref,
 			"camera": camera})
@@ -377,7 +402,12 @@ func _init_swarm_systems() -> void:
 	ui_layer.add_child(fps_widget)
 	shop_screen = BBShopScreenRef.new()
 	ui_layer.add_child(shop_screen)
-	shop_screen.transaction.connect(func(_r): _update_hud())
+	shop_screen.transaction.connect(func(r):
+		if quests and bool(r.get("ok", false)) \
+				and str(r.get("action", "")) == "buy":
+			_quest_events(quests.on_collect(str(r.get("item_id", "")),
+				int(r.get("qty", 1))))
+		_update_hud())
 	shop_screen.closed.connect(func(_v): _refresh_panel_hud())
 	crafting_screen = BBCraftingScreen.new()
 	add_child(crafting_screen)
@@ -912,6 +942,11 @@ func _harvest_env() -> void:
 	var result: Dictionary = ecosystem.harvest_near(player.position, 2.8)
 	if bool(result.get("ok", false)):
 		var amount := int(result.get("yield", 1))
+		var item_id := str(result.get("item", ""))
+		if item_id != "":
+			inventory[item_id] = int(inventory.get(item_id, 0)) + amount
+			if quests:
+				_quest_events(quests.on_collect(item_id, amount))
 		# Berries restore a little HP; herbs restore mana. Honest small
 		# reward, no new inventory system invented for the lane.
 		if str(result.get("kind", "")) == "berry":
@@ -1330,12 +1365,12 @@ func _generate_chunk(coord: Vector2i) -> void:
 	canopy_mesh.radial_segments = 8
 	canopy_mesh.rings = 5
 	canopy_mesh.material = WV.leaf_material(biome.tree)
-	_multimesh(root, canopy_mesh, canopy_tf)
-	var canopy2_tf: Array = []
+	# Main + offset canopy blobs in ONE MultiMesh (was 2 draws/chunk).
+	var canopy_all: Array = canopy_tf.duplicate()
 	for tf in canopy_tf:
-		canopy2_tf.append(Transform3D(tf.basis.scaled(Vector3(0.62, 0.62, 0.62)),
+		canopy_all.append(Transform3D(tf.basis.scaled(Vector3(0.62, 0.62, 0.62)),
 			tf.origin + Vector3(0.5, 1.15, 0.3)))
-	_multimesh(root, canopy_mesh, canopy2_tf)
+	_multimesh(root, canopy_mesh, canopy_all)
 	var rock_mesh := SphereMesh.new()
 	rock_mesh.radius = 0.9
 	rock_mesh.height = 1.8
@@ -1551,6 +1586,18 @@ func _enter_floor(n: int) -> void:
 	else:
 		portal_pos = zone.portal_pos
 		_set_portal_visual(zone.portal_node, portal_open)
+		if n == 2:
+			# Lane N2 Amber Wilds fauna (hyenas feed sq2 kill objective).
+			# Spawned on entry, not zone build: animals despawn >150 m,
+			# so re-entry must be able to restock the preview zone.
+			var fauna_live := false
+			for animal in animals:
+				if animal.data.has("id"):
+					fauna_live = true
+					break
+			if not fauna_live:
+				for spec in ContentPackRef.fauna_spawn_plan(zone.center):
+					_spawn_animal(spec.data, spec.pos)
 		var mult := 1.0 + float(n - 1) * 0.55
 		for i in 9:
 			var a := randf() * TAU
@@ -1970,6 +2017,14 @@ func _nearest_interact() -> Dictionary:
 		var d_ret: float = player.position.distance_to(floor_zones[floor_num].return_pos)
 		if d_ret < 3.6:
 			best = {"kind": "return", "prompt": "[E] Return to Floor 1 town"}
+	# Lane N2 quest givers: available = accept, complete = turn in,
+	# active talk objective at this giver = talk. Radius 4.2 m; priority
+	# over doors/vendors at the same spot (accept/turn-in first, then
+	# the door/vendor prompt returns on the next approach).
+	var quest_target := _quest_giver_target()
+	if not quest_target.is_empty():
+		best = quest_target
+		best_dist = 0.0
 	# E4 harvest nodes only win when nothing else is in reach, so doors,
 	# vendors and animals keep priority on the shared E key.
 	if best.is_empty() and ecosystem:
@@ -1983,11 +2038,106 @@ func _nearest_interact() -> Dictionary:
 	return best
 
 
+## Nearest quest-giver interaction within 4.2 m, or {}.
+## {kind:"quest", action:"accept"|"turn_in"|"talk", def, prompt}
+func _quest_giver_target() -> Dictionary:
+	if not quests or not player:
+		return {}
+	var best: Dictionary = {}
+	var best_d := 4.2
+	# Active turn-in/talk outranks accepting another quest from the
+	# same giver (Maren gives mq01 + sq01 at one spot; accept-first
+	# would bury mq01's talk objective until all her quests are taken).
+	for def in quests.active_quests():
+		var d2: float = player.position.distance_to(def.giver_pos)
+		if d2 >= best_d:
+			continue
+		if quests.state_of(def.id) == "complete":
+			best_d = d2
+			best = {"kind": "quest", "action": "turn_in", "def": def,
+				"prompt": "[E] Turn in: %s — %s" % [def.title, def.giver]}
+		else:
+			for obj in def.objectives:
+				if obj.type == "talk" and player.position.distance_to(
+						obj.get("pos", def.giver_pos)) < 4.2:
+					best_d = d2
+					best = {"kind": "quest", "action": "talk", "def": def,
+						"target": obj.target,
+						"prompt": "[E] Talk — %s" % def.giver}
+					break
+	if best.is_empty():
+		for def in quests.available_quests():
+			var d: float = player.position.distance_to(def.giver_pos)
+			if d < best_d:
+				best_d = d
+				best = {"kind": "quest", "action": "accept", "def": def,
+					"prompt": "[E] %s — %s" % [def.giver, def.title]}
+	return best
+
+
+## Quest event dicts from BBQuests (objective/complete) -> HUD/chat/audio.
+func _quest_events(events: Array) -> void:
+	for ev in events:
+		if not (ev is Dictionary):
+			continue
+		var text := str(ev.get("text", ""))
+		if str(ev.get("event", "")) == "complete":
+			stats.quests_done = int(stats.quests_done) + 1
+			_show_message(text + " [J]")
+			_chat_system(text)
+			if audio:
+				audio.play_ui("quest_complete")
+			_update_objective()
+		elif text != "":
+			_chat_system(text)
+
+
+func _quest_dialogue(def: Dictionary, key: String) -> void:
+	var lines: Array = def.dialogue.get(key, [])
+	for line in lines:
+		_chat_system("%s: \"%s\"" % [def.giver, str(line)])
+	if not lines.is_empty() and a11y:
+		a11y.show_subtitle(str(def.giver), str(lines[0]))
+
+
 func _interact() -> void:
 	var target := _nearest_interact()
 	if target.is_empty():
 		return
 	match target.kind:
+		"quest":
+			var def: Dictionary = target.def
+			match str(target.action):
+				"accept":
+					var res: Dictionary = quests.accept(def.id)
+					_show_message(str(res.get("msg", "")))
+					if bool(res.get("ok", false)):
+						_quest_dialogue(def, "offer")
+						if audio:
+							audio.play_ui("quest_accept")
+						_update_objective()
+				"talk":
+					_quest_events(quests.on_talk(str(target.target)))
+					_quest_dialogue(def, "progress")
+					_update_objective()
+				"turn_in":
+					# Sync potion counts so reward/consume see real stock.
+					inventory["hp_potion"] = hp_potions
+					inventory["mp_potion"] = mp_potions
+					var res2: Dictionary = quests.turn_in(def.id, inventory)
+					_show_message(str(res2.get("msg", "")))
+					if bool(res2.get("ok", false)):
+						gold += int(res2.get("gold", 0))
+						stats.gold_earned = int(stats.gold_earned) \
+							+ int(res2.get("gold", 0))
+						_add_xp(int(res2.get("xp", 0)))
+						hp_potions = int(inventory.get("hp_potion", hp_potions))
+						mp_potions = int(inventory.get("mp_potion", mp_potions))
+						_quest_dialogue(def, "complete")
+						if audio:
+							audio.play_ui("quest_complete")
+						_update_objective()
+						_update_hud()
 		"door":
 			var house: Dictionary = target.house
 			house.door_target = 0.0 if house.door_target > 0.5 else 1.0
@@ -3972,6 +4122,9 @@ func _damage_animal(animal: Dictionary, damage: float) -> void:
 		if animal.has("bar_root"):
 			animal.bar_root.queue_free()
 		animal.node.queue_free()
+		if quests:
+			_quest_events(quests.on_kill(str(animal.data.get("id",
+				str(animal.data.species).to_lower()))))
 		_spawn_loot(pos, "meat", randi_range(8, 16))
 		_spawn_xp_orbs(pos, animal.data.xp)
 		_show_message("%s hunted. +%d XP" % [animal.data.species, animal.data.xp])
@@ -6293,7 +6446,8 @@ func _process(delta: float) -> void:
 		var low_hp := 0.0
 		if game_state == "playing" and player_hp / player_max_hp < 0.25 and not dead:
 			low_hp = 0.16 + sin(elapsed * 6.0) * 0.09
-		hurt_flash.color.a = maxf(hurt_flash_alpha, low_hp)
+		var flash_a := maxf(hurt_flash_alpha, low_hp)
+		hurt_flash.color.a = a11y.capped_flash_alpha(flash_a) if a11y else flash_a
 	for di in range(damage_numbers.size() - 1, -1, -1):
 		var entry: Dictionary = damage_numbers[di]
 		entry.ttl -= delta
@@ -6470,7 +6624,11 @@ func _update_swarm(delta: float) -> void:
 				_music_context = ctx
 				audio.set_music_context(ctx)
 	if quests and game_state == "playing":
-		quests.check_visit(player.position)
+		_quest_events(quests.check_visit(player.position))
+		if calendar and calendar.day_of_year() != _bounty_day:
+			_bounty_day = calendar.day_of_year()
+			quests.refresh_bounty_board(_bounty_day)
+			_chat_system("A new day — the bounty board has fresh posters.")
 	if achievements and game_state == "playing":
 		stats.level = level
 		stats.floor = floor_num
@@ -6902,11 +7060,7 @@ func _kill_enemy(enemy: Dictionary, credited := true) -> void:
 	if credited and kill_id == "skeleton":
 		_onboard_kill()
 	if credited and quests:
-		for done_id in quests.on_kill(kill_id):
-			stats.quests_done = int(stats.quests_done) + 1
-			_show_message("Quest complete! Open [J] to turn in.")
-			if audio:
-				audio.play_ui("quest_complete")
+		_quest_events(quests.on_kill(kill_id))
 	_burst(death_pos + Vector3(0, 1.2, 0), Color(0.6, 0.9, 1.0))
 	enemies.erase(enemy)
 	if locked_target == enemy:
@@ -6974,6 +7128,9 @@ func _update_enemies(delta: float) -> void:
 					level_banner.visible = true
 					level_banner.modulate.a = 1.0
 				_chat_system(enemy.villain.lore)
+				if a11y:
+					a11y.show_subtitle("%s, %s" % [enemy.villain.name,
+						enemy.villain.title], str(enemy.villain.lore), -1.0, 2)
 				_play_sfx("lightning_strike", 0.7)
 			if not enemy.enraged and enemy.hp < enemy.max_hp * 0.3:
 				enemy.enraged = true
@@ -7068,8 +7225,9 @@ func _update_camera(delta: float = 0.016) -> void:
 		var blend := fpp_blend * fpp_blend * (3.0 - 2.0 * fpp_blend)
 		final_pos = cam_pos.lerp(eye, blend)
 		look_target = target.lerp(eye + forward * 12.0, blend)
+	var eff_shake: float = a11y.scaled_shake(shake) if a11y else shake
 	camera.position = final_pos + Vector3(
-		randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * shake * 0.22 \
+		randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * eff_shake * 0.22 \
 		+ Vector3(0, -cam_dip * 0.5, 0)
 	if camera.position.distance_squared_to(look_target) > 0.001:
 		camera.look_at(look_target, Vector3.UP)
@@ -7258,12 +7416,23 @@ func _open_pause() -> void:
 
 func _open_settings() -> void:
 	if not settings_screen:
-		settings_screen = UiKitRef.make_settings_screen({}, {
+		# Lane N3: seed rows with live values (a11y cfg + audio buses),
+		# not defaults; a11y persists its own keys on every change.
+		var values: Dictionary = a11y.to_dict() if a11y else {}
+		if audio:
+			for k in audio.volumes_dict():
+				values[k] = audio.volumes_dict()[k]
+		settings_screen = UiKitRef.make_settings_screen(values, {
 			"back": func() -> void: _close_ui_screens(),
 			"apply": func() -> void: _close_ui_screens(),
-			"reset": func() -> void: _close_ui_screens(),
+			"reset": func() -> void:
+				if a11y:
+					a11y.reset_defaults()
+				_close_ui_screens(),
 		})
 		settings_screen.value_changed.connect(_on_setting_changed)
+		if a11y:
+			a11y.bind_settings_screen(settings_screen)
 		ui_layer.add_child(settings_screen)
 	settings_screen.visible = true
 	if pause_screen:

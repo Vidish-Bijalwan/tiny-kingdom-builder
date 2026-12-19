@@ -775,6 +775,9 @@ static func _style_from(tex: Texture2D, margin: float,
 
 const AncientStyleBoxScript := preload(
 	"res://scripts/ancient_style_box.gd")
+## Lane N3: rarity shape/pip/palette data lives in accessibility.gd so
+## settings, tooltips and slots can never disagree about a tier.
+const AccessibilityRef := preload("res://scripts/accessibility.gd")
 
 
 static func _ancient_style(kind: String,
@@ -2457,11 +2460,114 @@ static func rarity_name(rarity) -> String:
 	return str(rarity).capitalize()
 
 
+## Colourblind-safe rarity icon (item 87): distinct SHAPE per tier
+## (circle/triangle/diamond/pentagon/star/hexagon/shield) + pip count
+## under it, dark outline so it reads on parchment and leather alike.
+## Colour is the third channel, never the only one.
+class RarityIcon:
+	extends Control
+	var rarity := "common"
+	var colorblind_mode := "off"
+	var show_pips := true
+
+	func _init(p_rarity := "common", px := 22.0, mode := "off") -> void:
+		rarity = str(p_rarity)
+		colorblind_mode = mode
+		custom_minimum_size = Vector2(px, px + 7.0)
+		mouse_filter = MOUSE_FILTER_IGNORE
+		resized.connect(queue_redraw)
+
+	func set_rarity(p_rarity: String, mode := "") -> void:
+		rarity = p_rarity
+		if mode != "":
+			colorblind_mode = mode
+		queue_redraw()
+
+	func _poly(c: Vector2, r: float, sides: int, rot := -PI / 2.0) -> PackedVector2Array:
+		var pts := PackedVector2Array()
+		for i in sides:
+			var a := rot + TAU * float(i) / float(sides)
+			pts.append(c + Vector2(cos(a), sin(a)) * r)
+		return pts
+
+	func _draw() -> void:
+		var shape := UiKit.AccessibilityRef.rarity_shape(rarity)
+		var col: Color = UiKit.AccessibilityRef.rarity_color(
+				rarity, colorblind_mode)
+		var ink := Color(0.08, 0.06, 0.04)
+		var c := Vector2(size.x * 0.5, (size.y - 7.0) * 0.5)
+		var r := minf(size.x, size.y - 7.0) * 0.44
+		if r <= 1.0:
+			return
+		var pts := PackedVector2Array()
+		match shape:
+			"circle":
+				draw_circle(c, r, ink)
+				draw_circle(c, r * 0.78, col)
+			"triangle":
+				pts = _poly(c, r, 3)
+			"diamond":
+				pts = PackedVector2Array([c + Vector2(0, -r),
+					c + Vector2(r * 0.72, 0), c + Vector2(0, r),
+					c + Vector2(-r * 0.72, 0)])
+			"pentagon":
+				pts = _poly(c, r, 5)
+			"hexagon":
+				pts = _poly(c, r, 6, 0.0)
+			"star":
+				for i in 10:
+					var a := -PI / 2.0 + TAU * float(i) / 10.0
+					var rr := r if i % 2 == 0 else r * 0.48
+					pts.append(c + Vector2(cos(a), sin(a)) * rr)
+			"shield":
+				pts = PackedVector2Array([c + Vector2(-r * 0.8, -r * 0.8),
+					c + Vector2(r * 0.8, -r * 0.8),
+					c + Vector2(r * 0.8, r * 0.1), c + Vector2(0, r),
+					c + Vector2(-r * 0.8, r * 0.1)])
+		if not pts.is_empty():
+			draw_colored_polygon(pts, ink)
+			var inner := PackedVector2Array()
+			for q in pts:
+				inner.append(c + (q - c) * 0.74)
+			draw_colored_polygon(inner, col)
+		if show_pips:
+			var pips: int = UiKit.AccessibilityRef.rarity_pips(rarity)
+			var gap := 5.0
+			var x0 := c.x - gap * float(pips - 1) * 0.5
+			for i in pips:
+				draw_circle(Vector2(x0 + gap * i, size.y - 3.5), 1.9, ink)
+				draw_circle(Vector2(x0 + gap * i, size.y - 3.5), 1.3, col)
+
+
+static func make_rarity_icon(rarity, px := 22.0,
+		colorblind_mode := "off") -> RarityIcon:
+	return RarityIcon.new(AccessibilityRef.rarity_key(rarity), px,
+			colorblind_mode)
+
+
+## Legend row teaching the shape/pip code (settings + inventory help).
+static func make_rarity_legend(colorblind_mode := "off") -> HBoxContainer:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	for key in AccessibilityRef.RARITY_ORDER:
+		var cell := VBoxContainer.new()
+		cell.add_theme_constant_override("separation", 1)
+		var icon := make_rarity_icon(key, 24.0, colorblind_mode)
+		icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		cell.add_child(icon)
+		var name_l := label(str(key).capitalize(), 11, TEXT_DIM,
+				{"align": HORIZONTAL_ALIGNMENT_CENTER})
+		cell.add_child(name_l)
+		h.add_child(cell)
+	return h
+
+
 ## item: {name, rarity, type, stats:{k:v}|[String], flavour, value,
 ##        compare:{k:delta}, count, icon_text}
 static func tooltip_text(item: Dictionary) -> String:
 	var lines := [str(item.get("name", "Item")),
-		"%s %s" % [rarity_name(item.get("rarity", "common")),
+		"%s %s" % [AccessibilityRef.rarity_text(
+			item.get("rarity", "common")),
 		str(item.get("type", ""))]]
 	var stats = item.get("stats", {})
 	if stats is Dictionary:
@@ -2490,7 +2596,17 @@ static func make_tooltip(item: Dictionary, width := 280.0) -> PanelContainer:
 		rc.darkened(0.25), {"title": true, "weight": 800, "wrap": true}))
 	var sub := "%s%s" % [rarity_name(item.get("rarity", "common")),
 		(" · " + str(item.type)) if item.has("type") else ""]
-	v.add_child(label(sub, 13, INK_SOFT, {"bold": true}))
+	if bool(item.get("rarity_icons", true)):
+		var sub_row := HBoxContainer.new()
+		sub_row.add_theme_constant_override("separation", 7)
+		sub_row.add_child(make_rarity_icon(item.get("rarity", "common"),
+				20.0, str(item.get("colorblind_mode", "off"))))
+		var sub_l := label(sub, 14, INK_SOFT, {"bold": true})
+		sub_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		sub_row.add_child(sub_l)
+		v.add_child(sub_row)
+	else:
+		v.add_child(label(sub, 13, INK_SOFT, {"bold": true}))
 	v.add_child(gold_rule())
 	var stats = item.get("stats", {})
 	if stats is Dictionary:
@@ -2528,6 +2644,15 @@ static func make_item_slot(item: Dictionary, slot_size := 64.0) -> Button:
 			slot_style(Color(1, 1, 1).lerp(rc, 0.45).lightened(0.25)))
 	b.tooltip_text = tooltip_text(item)
 	b.set_meta("item", item)
+	if bool(item.get("rarity_icons", true)):
+		var icon := make_rarity_icon(item.get("rarity", "common"), 17.0,
+				str(item.get("colorblind_mode", "off")))
+		icon.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+		icon.offset_left = 3.0
+		icon.offset_top = -27.0
+		icon.offset_right = 20.0
+		icon.offset_bottom = -3.0
+		b.add_child(icon)
 	return b
 
 
@@ -2800,6 +2925,11 @@ static func make_pause_screen(callbacks := {}, info := {}) -> Screen:
 ## "auto|low|medium|high" · resolution "1280x720"... · fullscreen bool ·
 ## invert_y bool · subtitles bool · colorblind_markers bool ·
 ## mouse_sens 0.5..2.0 · bindings {action_id: "W", ...}
+## Lane N3: text_scale 0.8..1.5 · camera_shake 0..1 · reduce_motion ·
+## subtitle_scale 0.8..1.6 · subtitle_background · high_contrast_text ·
+## colorblind_mode "Off|Deuteranopia|Protanopia|Tritanopia" ·
+## rarity_icons bool. Defaults match Accessibility.DEFAULTS; feed
+## Accessibility.to_dict() merged with audio volumes as `values`.
 ## Emits value_changed(id, value); action ids: back apply reset
 ## rebind_<action_id> (coordinator captures next key, then rebuilds).
 static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
@@ -2817,7 +2947,7 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 	scroll.add_child(rows)
 
 	var add_slider := func(id: String, text: String, lo: float, hi: float,
-			step: float, fmt: String) -> void:
+			step: float, fmt: String, dflt := -999.0) -> void:
 		var h := HBoxContainer.new()
 		h.add_theme_constant_override("separation", 12)
 		var name_l := label(text, 16, TEXT)
@@ -2827,7 +2957,8 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 		slider.min_value = lo
 		slider.max_value = hi
 		slider.step = step
-		slider.value = float(values.get(id, (lo + hi) * 0.5))
+		slider.value = float(values.get(id,
+				dflt if dflt > -900.0 else (lo + hi) * 0.5))
 		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		slider.custom_minimum_size.y = 28
 		var track := StyleBoxFlat.new()
@@ -2853,13 +2984,14 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 				cb.call(val))
 		rows.add_child(h)
 
-	var add_toggle := func(id: String, text: String) -> void:
+	var add_toggle := func(id: String, text: String,
+			dflt := false) -> void:
 		var h := HBoxContainer.new()
 		var name_l := label(text, 16, TEXT)
 		name_l.custom_minimum_size.x = 210
 		h.add_child(name_l)
 		var check := CheckBox.new()
-		check.button_pressed = bool(values.get(id, false))
+		check.button_pressed = bool(values.get(id, dflt))
 		check.add_theme_font_override("font", body_font())
 		check.add_theme_font_size_override("font_size", 15)
 		check.text = "On" if check.button_pressed else "Off"
@@ -2896,10 +3028,10 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 		rows.add_child(h)
 
 	rows.add_child(label("AUDIO", 14, GOLD, {"title": true, "spacing": 2.0}))
-	add_slider.call("master", "Master volume", 0.0, 1.0, 0.01, "%0.2f")
-	add_slider.call("music", "Music", 0.0, 1.0, 0.01, "%0.2f")
-	add_slider.call("sfx", "Sound effects", 0.0, 1.0, 0.01, "%0.2f")
-	add_slider.call("ambient", "Ambience", 0.0, 1.0, 0.01, "%0.2f")
+	add_slider.call("master", "Master volume", 0.0, 1.0, 0.01, "%0.2f", 0.9)
+	add_slider.call("music", "Music", 0.0, 1.0, 0.01, "%0.2f", 0.8)
+	add_slider.call("sfx", "Sound effects", 0.0, 1.0, 0.01, "%0.2f", 0.9)
+	add_slider.call("ambient", "Ambience", 0.0, 1.0, 0.01, "%0.2f", 0.8)
 	rows.add_child(label("DISPLAY & QUALITY", 14, GOLD,
 		{"title": true, "spacing": 2.0}))
 	add_choice.call("resolution", "Resolution",
@@ -2909,12 +3041,31 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 		["Auto", "Low", "Medium", "High"])
 	rows.add_child(label("ACCESSIBILITY & CONTROLS", 14, GOLD,
 		{"title": true, "spacing": 2.0}))
-	add_slider.call("ui_scale", "UI scale", 0.8, 1.4, 0.05, "%0.2f×")
+	add_slider.call("ui_scale", "UI scale", 0.8, 1.4, 0.05, "%0.2f×", 1.0)
+	add_slider.call("text_scale", "Text scale", 0.8, 1.5, 0.05,
+			"%0.2f×", 1.0)
+	add_slider.call("camera_shake", "Camera shake", 0.0, 1.0, 0.05,
+			"%0.2f", 1.0)
+	add_toggle.call("reduce_motion", "Reduce motion (caps shake/flash)")
 	add_slider.call("mouse_sens", "Mouse sensitivity", 0.5, 2.0, 0.05,
-		"%0.2f×")
+			"%0.2f×", 1.0)
 	add_toggle.call("invert_y", "Invert mouse Y")
-	add_toggle.call("subtitles", "Subtitles for barks")
+	add_toggle.call("subtitles", "Subtitles & sound captions", true)
+	add_slider.call("subtitle_scale", "Subtitle size", 0.8, 1.6, 0.05,
+			"%0.2f×", 1.0)
+	add_toggle.call("subtitle_background", "Subtitle background plate", true)
+	add_toggle.call("high_contrast_text", "High-contrast caption text")
 	add_toggle.call("colorblind_markers", "Colourblind-safe markers")
+	add_choice.call("colorblind_mode", "Colour vision palette",
+			["Off", "Deuteranopia", "Protanopia", "Tritanopia"])
+	add_toggle.call("rarity_icons", "Rarity shape icons (not colour only)",
+			true)
+	rows.add_child(label("RARITY CODE \u2014 shape + pips, colour optional",
+			12, TEXT_DIM, {"bold": true}))
+	var legend := make_rarity_legend(
+			str(values.get("colorblind_mode", "off")).to_lower())
+	legend.alignment = BoxContainer.ALIGNMENT_CENTER
+	rows.add_child(legend)
 	var bindings: Dictionary = values.get("bindings", {})
 	if not bindings.is_empty():
 		rows.add_child(label("KEY BINDINGS  (click to rebind)", 14, GOLD,
@@ -3393,15 +3544,19 @@ static func make_credits_screen(entries: Array,
 ## Whole-UI theme (fonts + button/panel defaults) at a UI scale (item 87).
 ## Coordinator: get_tree().root.theme = UiKit.make_theme(ui_scale) — or set
 ## on a CanvasLayer's top Control. Existing explicit overrides still win.
-static func make_theme(ui_scale := 1.0) -> Theme:
+static func make_theme(ui_scale := 1.0, text_scale := 1.0) -> Theme:
 	var t := Theme.new()
+	# Text scale multiplies body text only (item 87): a player can
+	# enlarge reading text without inflating every panel with ui_scale.
+	var body_px := int(round(16.0 * clampf(ui_scale, 0.8, 1.4)
+			* clampf(text_scale, 0.8, 1.5)))
 	t.default_font = body_font()
-	t.default_font_size = int(round(16.0 * ui_scale))
+	t.default_font_size = body_px
 	t.set_font("font", "Label", body_font())
-	t.set_font_size("font_size", "Label", int(round(16.0 * ui_scale)))
+	t.set_font_size("font_size", "Label", body_px)
 	t.set_color("font_color", "Label", TEXT)
 	t.set_font("font", "Button", body_font(true))
-	t.set_font_size("font_size", "Button", int(round(16.0 * ui_scale)))
+	t.set_font_size("font_size", "Button", body_px)
 	t.set_color("font_color", "Button", TEXT)
 	t.set_color("font_hover_color", "Button", GOLD_BRIGHT)
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
@@ -3409,7 +3564,10 @@ static func make_theme(ui_scale := 1.0) -> Theme:
 	t.set_stylebox("panel", "PanelContainer", panel_style(false))
 	t.set_stylebox("panel", "Panel", panel_style(false))
 	t.set_font("font", "LineEdit", body_font())
-	t.set_font_size("font_size", "LineEdit", int(round(16.0 * ui_scale)))
+	t.set_font_size("font_size", "LineEdit", body_px)
+	t.set_font_size("font_size", "CheckBox", body_px)
+	t.set_font_size("font_size", "OptionButton", body_px)
+	t.set_font_size("font_size", "RichTextLabel", body_px)
 	return t
 
 

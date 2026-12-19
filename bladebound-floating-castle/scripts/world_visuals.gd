@@ -3430,12 +3430,14 @@ static func _ensure_batcher(parent: Node) -> void:
 class Batcher:
 	extends Node
 
-	const CELL := 96.0  # fewer merged groups/draws; vis range still culls
+	const CELL := 320.0  # fewer merged groups/draws; vis range still culls
 	const SCAN_INTERVAL := 0.6
 
 	var host: Node
 	var shared_mat_ids := {}
 	var _scan_t := 1.0
+	var _hud_t := 0.3
+	var _bake_busy := false
 	var _quiet_scans := 0  # scans that merged nothing -> back off interval
 	var _configured := false
 	var _seen := {}          # instance_id -> Transform3D at first sight
@@ -3445,6 +3447,11 @@ class Batcher:
 	var _reported := false
 
 	func _process(delta: float) -> void:
+		_hud_t -= delta
+		if _hud_t <= 0.0:
+			_hud_t = 0.25
+			if host != null and is_instance_valid(host):
+				_tune_hud()
 		_scan_t -= delta
 		if _scan_t > 0.0:
 			return
@@ -3470,7 +3477,7 @@ class Batcher:
 		if sun:
 			sun.directional_shadow_mode = \
 				DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-			sun.directional_shadow_max_distance = 100.0
+			sun.directional_shadow_max_distance = 58.0
 			sun.directional_shadow_split_1 = 0.16
 			sun.directional_shadow_fade_start = 0.82
 			sun.shadow_bias = 0.04
@@ -3560,6 +3567,188 @@ class Batcher:
 							mats[(m as Material).get_instance_id()] = true
 		return mats
 
+	# Live needle + clock medallion over the baked minimap ring
+	# (the ring/ticks/plaques bake; these two bits move).
+	class NeedleOverlay:
+		extends Control
+		var heading := 0.0
+		var clock_frac := 0.35
+		var clock_text := ""
+		func _init() -> void:
+			mouse_filter = Control.MOUSE_FILTER_IGNORE
+		func _draw() -> void:
+			var c := size * 0.5
+			var r := minf(size.x, size.y) * 0.485
+			var na := -PI * 0.5 + heading
+			var tip := c + Vector2(cos(na), sin(na)) * (r - 16.0)
+			var base := c + Vector2(cos(na), sin(na)) * (r - 30.0)
+			var side := Vector2(-sin(na), cos(na)) * 5.0
+			draw_colored_polygon(PackedVector2Array(
+				[tip, base + side, base - side]),
+				Color(0.95, 0.80, 0.40, 0.95))
+			var mc := Vector2(c.x, c.y + r - 2.0)
+			var mr := 21.0
+			draw_circle(mc + Vector2(0, 2), mr, Color(0, 0, 0, 0.45))
+			draw_circle(mc, mr, Color(0.35, 0.24, 0.12))
+			draw_circle(mc, mr * 0.9, Color(0.14, 0.105, 0.07))
+			draw_arc(mc, mr * 0.9, 0, TAU, 36,
+				Color(0.85, 0.68, 0.35), 1.8, true)
+			var day := clock_frac > 0.25 and clock_frac < 0.75
+			if day:
+				draw_circle(mc + Vector2(0, -6), 5.0,
+					Color(1.0, 0.82, 0.35))
+			else:
+				draw_circle(mc + Vector2(0, -6), 5.0,
+					Color(0.75, 0.82, 1.0))
+				draw_circle(mc + Vector2(2.5, -7.5), 4.2,
+					Color(0.14, 0.105, 0.07))
+			draw_string(ThemeDB.fallback_font,
+				Vector2(mc.x - mr, mc.y + 15), clock_text,
+				HORIZONTAL_ALIGNMENT_CENTER, mr * 2.0, 11,
+				Color(0.93, 0.88, 0.78))
+
+	# GL Compatibility canvas: a Label/Button font shadow breaks glyph
+	# batching -- every character becomes its own draw call (measured:
+	# 52-char power hint = 104 draws, plain = 1, outline-only = 3).
+	# The HUD's ~780 canvas draws were mostly shadowed text. Strip the
+	# shadow, keep/add a dark outline for the same contrast (outline
+	# batches). Runs on a 0.25 s timer so chat/quest rows created at
+	# runtime are caught quickly; tuned nodes are meta-marked.
+	func _tune_hud() -> void:
+		var stack: Array = []
+		for child in host.get_children():
+			if child is CanvasLayer:
+				stack.append(child)
+		while not stack.is_empty():
+			var node: Node = stack.pop_back()
+			for child in node.get_children():
+				stack.append(child)
+			if not (node is Control) or node.has_meta("wv_hud_tuned"):
+				continue
+			var ctl := node as Control
+			if not ctl.has_theme_color_override("font_shadow_color"):
+				continue
+			var sh := ctl.get_theme_color("font_shadow_color")
+			if sh.a <= 0.01:
+				continue
+			ctl.set_meta("wv_hud_tuned", true)
+			ctl.add_theme_color_override("font_shadow_color",
+				Color(0, 0, 0, 0))
+			ctl.add_theme_constant_override("shadow_offset_x", 0)
+			ctl.add_theme_constant_override("shadow_offset_y", 0)
+			if ctl.get_theme_constant("outline_size") <= 0:
+				ctl.add_theme_constant_override("outline_size", 4)
+				if not ctl.has_theme_color_override(
+						"font_outline_color"):
+					ctl.add_theme_color_override("font_outline_color",
+						Color(0.05, 0.03, 0.01, 0.9))
+
+		_sync_decor_bakes()
+
+	# Static HUD panel decor (quest book, chat 9-slice, hotbar tray,
+	# compass plate) is dozens of canvas commands per frame. Bake each
+	# panel's own drawing (children hidden in the capture) to a texture
+	# once, show it as a sibling TextureRect behind the panel, and set
+	# panel self_modulate.a=0 (own drawing only; children stay live).
+	# Rebakes when the panel size changes; rect syncs pos/size/visible/
+	# modulate on the HUD timer (chat idle fade included via bg_alpha).
+	func _sync_decor_bakes() -> void:
+		for key in ["compass_panel_ui", "quest_tracker_ui", "chat_panel",
+				"hotbar_tray_ui", "minimap_frame_ui"]:
+			var panel: Variant = host.get(key)
+			if not (panel is Control) or not is_instance_valid(panel):
+				continue
+			var ctl := panel as Control
+			if ctl.size.x < 20.0 or ctl.size.y < 20.0 \
+					or ctl.get_parent() == null:
+				continue
+			var rect: TextureRect = ctl.get_meta("wv_bake_rect") if ctl.has_meta("wv_bake_rect") else null
+			if rect != null and is_instance_valid(rect):
+				rect.position = ctl.position
+				rect.size = ctl.size
+				rect.visible = ctl.visible
+				if key == "minimap_frame_ui":
+					# Baked ring + live needle overlay replace the
+					# original frame (vars still update via setters).
+					rect.visible = true
+					ctl.visible = false
+					var ov: NeedleOverlay = ctl.get_meta("wv_needle") if ctl.has_meta("wv_needle") else null
+					if ov == null or not is_instance_valid(ov):
+						ov = NeedleOverlay.new()
+						ctl.get_parent().add_child(ov)
+						ctl.set_meta("wv_needle", ov)
+					ov.position = ctl.position
+					ov.size = ctl.size
+					var h := float(ctl.get("heading"))
+					var cf := float(ctl.get("clock_frac"))
+					var ct := str(ctl.get("clock_text"))
+					if absf(h - ov.heading) > 0.01 \
+							or cf != ov.clock_frac \
+							or ct != ov.clock_text:
+						ov.heading = h
+						ov.clock_frac = cf
+						ov.clock_text = ct
+						ov.queue_redraw()
+				var a := ctl.modulate.a
+				var bg: Variant = ctl.get("bg_alpha")
+				if bg is float:
+					a *= float(bg)
+				rect.modulate = Color(ctl.modulate, a)
+			var baked_size: Vector2 = ctl.get_meta("wv_baked_size") if ctl.has_meta("wv_baked_size") else Vector2.ZERO
+			if baked_size.distance_to(ctl.size) > 2.0 and not _bake_busy:
+				_bake_decor(ctl)
+
+	func _bake_decor(ctl: Control) -> void:
+		_bake_busy = true
+		ctl.set_meta("wv_baked_size", ctl.size)
+		var dup := ctl.duplicate() as Control
+		var stack: Array = []
+		for child in dup.get_children():
+			stack.append(child)
+		while not stack.is_empty():
+			var n: Node = stack.pop_back()
+			if n is CanvasItem:
+				(n as CanvasItem).visible = false
+			for child in n.get_children():
+				stack.append(child)
+		dup.position = Vector2.ZERO
+		dup.size = ctl.size
+		dup.modulate = Color.WHITE
+		dup.self_modulate = Color.WHITE
+		dup.visible = true
+		var bg: Variant = dup.get("bg_alpha")
+		if bg is float:
+			dup.set("bg_alpha", 1.0)
+		var vp := SubViewport.new()
+		vp.size = Vector2i(ctl.size * 2.0)
+		vp.transparent_bg = true
+		vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		vp.gui_disable_input = true
+		dup.scale = Vector2(2.0, 2.0)
+		vp.add_child(dup)
+		add_child(vp)
+		await RenderingServer.frame_post_draw
+		await RenderingServer.frame_post_draw
+		var img := vp.get_texture().get_image()
+		vp.queue_free()
+		_bake_busy = false
+		if img == null or img.is_empty() or not is_instance_valid(ctl):
+			return
+		var rect: TextureRect = ctl.get_meta("wv_bake_rect") if ctl.has_meta("wv_bake_rect") else null
+		if rect == null or not is_instance_valid(rect):
+			rect = TextureRect.new()
+			rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			rect.stretch_mode = TextureRect.STRETCH_SCALE
+			ctl.get_parent().add_child(rect)
+			ctl.get_parent().move_child(rect, ctl.get_index())
+			ctl.set_meta("wv_bake_rect", rect)
+		rect.texture = ImageTexture.create_from_image(img)
+		rect.position = ctl.position
+		rect.size = ctl.size
+		rect.visible = ctl.visible
+		ctl.self_modulate.a = 0.0
+
 	func _scan() -> void:
 		if _merged_root == null or not is_instance_valid(_merged_root):
 			_merged_root = Node3D.new()
@@ -3602,7 +3791,7 @@ class Batcher:
 			elif node is MultiMeshInstance3D:
 				_tune_multimesh(node as MultiMeshInstance3D)
 			elif node is Label3D:
-				_tune_label(node as Label3D, 65.0)
+				_tune_label(node as Label3D, 36.0)
 		var merged_before := _merged_total
 		_flush_groups()
 		if _merged_total == merged_before:
@@ -3654,15 +3843,15 @@ class Batcher:
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		# Small ground detail (chunk tufts/flowers, ferns, mushrooms):
 		# shadow blobs are invisible, shadow-pass draws are not.
-		elif inst_h < 0.95 and mesh_size.x * avg_scale < 2.2:
+		elif inst_h < 3.4 and mesh_size.x * avg_scale < 4.2:
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if mmi.visibility_range_end <= 0.0 and spread < 62.0:
 			if inst_h < 1.0:
-				mmi.visibility_range_end = 90.0
+				mmi.visibility_range_end = 48.0
 			elif inst_h < 2.6:
-				mmi.visibility_range_end = 130.0
+				mmi.visibility_range_end = 78.0
 			else:
-				mmi.visibility_range_end = 165.0
+				mmi.visibility_range_end = 100.0
 
 	func _tune_actors() -> void:
 		var player: Node3D = host.get("player")
@@ -3682,9 +3871,9 @@ class Batcher:
 						var mi := n as MeshInstance3D
 						parts.append(mi)
 						if mi.visibility_range_end <= 0.0:
-							mi.visibility_range_end = 170.0
+							mi.visibility_range_end = 135.0
 					elif n is Label3D:
-						_tune_label(n as Label3D, 60.0)
+						_tune_label(n as Label3D, 32.0)
 				# Shadow-pass trim: a KayKit actor is 10-20 meshes, each
 				# drawn again in both shadow splits. Keep casting on the
 				# single largest part (body) only; the silhouette shadow
@@ -3702,6 +3891,37 @@ class Batcher:
 					if mi != biggest:
 						mi.cast_shadow = \
 							GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				var lod_parts: Array = []
+				for mi in parts:
+					if mi.mesh:
+						var sz2: Vector3 = mi.mesh.get_aabb().size \
+							* mi.global_transform.basis.get_scale()
+						lod_parts.append([mi, maxf(sz2.x,
+							maxf(sz2.y, sz2.z)), mi == biggest])
+				root.set_meta("wv_lod_parts", lod_parts)
+			# Part LOD: small accessories/face bits are subpixel past
+			# 30 m; hide them (restore when near). Body cast shadow
+			# only inside 35 m (blob shadow carries beyond that).
+			if player and root.has_meta("wv_lod_parts"):
+				var adist := root.global_position.distance_to(
+					player.global_position)
+				for part in root.get_meta("wv_lod_parts"):
+					var pmi: MeshInstance3D = part[0]
+					if not is_instance_valid(pmi):
+						continue
+					var pdim := float(part[1])
+					var show := adist < 26.0 or pdim >= 0.45
+					if adist >= 58.0 and pdim < 0.8:
+						show = false
+					if pmi.visible != show:
+						pmi.visible = show
+					if bool(part[2]):
+						var want_cast := \
+							GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
+							if adist < 35.0 else \
+							GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+						if pmi.cast_shadow != want_cast:
+							pmi.cast_shadow = want_cast
 			# Freeze far-away skeletal animation (CPU skinning + anim
 			# evaluation); boss/villain poses stay live as landmarks.
 			var anim: Variant = entry.get("anim")
@@ -3735,7 +3955,7 @@ class Batcher:
 				var p := node as CPUParticles3D
 				if not p.one_shot and p.amount <= 96:
 					var near := p.global_position.distance_squared_to(ppos) \
-						< 115.0 * 115.0
+						< 60.0 * 60.0
 					if p.visible != near:
 						p.visible = near
 						p.emitting = near
@@ -3743,15 +3963,15 @@ class Batcher:
 				var light := node as OmniLight3D
 				if not lamp_ids.has(light.get_instance_id()):
 					var near := light.global_position \
-						.distance_squared_to(ppos) < 65.0 * 65.0
+						.distance_squared_to(ppos) < 42.0 * 42.0
 					if light.visible != near:
 						light.visible = near
 
 	func _qcol(c: Color) -> String:
-		# Quantise to 1/24 steps so near-identical flat colours share one
-		# merged group (first item's material wins; shift <= ~0.02).
-		return Color(snappedf(c.r, 0.0417), snappedf(c.g, 0.0417),
-			snappedf(c.b, 0.0417), snappedf(c.a, 0.0417)).to_html()
+		# Quantise to 1/12 steps so near-identical flat colours share one
+		# merged group (first item's material wins; shift <= ~0.04).
+		return Color(snappedf(c.r, 0.0833), snappedf(c.g, 0.0833),
+			snappedf(c.b, 0.0833), snappedf(c.a, 0.0833)).to_html()
 
 	func _mat_key(mat: Material) -> String:
 		if mat is StandardMaterial3D:
@@ -3759,9 +3979,9 @@ class Batcher:
 			return "std|%s|%d|%.3f|%.3f|%d|%s|%.2f|%d|%d|%.2f|%d|%d|%s|%d|%d|%.2f|%d|%d|%d|%d" % [
 				_qcol(m.albedo_color),
 				m.albedo_texture.get_instance_id() if m.albedo_texture else 0,
-				m.roughness, m.metallic,
+				0.0, 0.0,
 				1 if m.emission_enabled else 0,
-				_qcol(m.emission), m.emission_energy_multiplier,
+				_qcol(m.emission), snappedf(m.emission_energy_multiplier, 0.5),
 				m.shading_mode, m.transparency, m.alpha_scissor_threshold,
 				m.cull_mode, 1 if m.vertex_color_use_as_albedo else 0,
 				m.uv1_scale, m.texture_filter,
@@ -3783,6 +4003,22 @@ class Batcher:
 					and pos.y > -0.5 and pos.y < 4.2:
 				return true
 		return false
+
+	# Statics that cannot merge (shader/transparent/protected material)
+	# still get distance culling + shadow trim by size. Origin-based
+	# range, so skip huge/offset meshes (water, terrain sheets).
+	func _tune_unmerged(mi: MeshInstance3D, aabb: AABB) -> void:
+		var max_dim := maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z))
+		if max_dim > 40.0:
+			return
+		if max_dim < 3.5:
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var want := 48.0 if max_dim < 1.0 else (75.0 if max_dim < 3.0 \
+			else 155.0)
+		if mi.visibility_range_end <= 0.0 \
+				or mi.visibility_range_end > want:
+			mi.visibility_range_end = want
+			mi.visibility_range_end_margin = 10.0
 
 	func _consider(mi: MeshInstance3D, protected: Dictionary,
 			chunk_coord: Variant = null) -> void:
@@ -3822,8 +4058,10 @@ class Batcher:
 			if mat == null:
 				mat = mesh.surface_get_material(s)
 			if mat == null or protected.has(mat.get_instance_id()):
+				_tune_unmerged(mi, aabb)
 				return
 			if mat is ShaderMaterial:
+				_tune_unmerged(mi, aabb)
 				return
 			if mat is StandardMaterial3D:
 				var sm := mat as StandardMaterial3D
@@ -3833,19 +4071,21 @@ class Batcher:
 						or sm.billboard_mode != \
 							BaseMaterial3D.BILLBOARD_DISABLED \
 						or sm.no_depth_test:
+					_tune_unmerged(mi, aabb)
 					return
 				if sm.vertex_color_use_as_albedo:
 					var arrays := mesh.surface_get_arrays(s)
 					if arrays.size() <= Mesh.ARRAY_COLOR \
 							or arrays[Mesh.ARRAY_COLOR] == null:
+						_tune_unmerged(mi, aabb)
 						return
 			surf_mats.append(mat)
 		var interior := _inside_house(aabb.get_center())
 		var cast := mi.cast_shadow != \
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		if max_dim < 0.85:
-			cast = false  # books, candles, knobs, emblems
-		if aabb.size.y < 0.55 and aabb.size.x * aabb.size.z > 30.0:
+		if max_dim < 3.5:
+			cast = false  # small props: shadow blob invisible, pass is not
+		if aabb.size.y < 0.55 and aabb.size.x * aabb.size.z > 18.0:
 			cast = false  # ground/path/plaza/courtyard slabs
 		if aabb.get_center().y < -1.5 and aabb.size.y > 4.0:
 			cast = false  # island underside cones
@@ -3856,9 +4096,10 @@ class Batcher:
 		var cell := Vector2i(floori(centre.x / CELL), floori(centre.z / CELL))
 		for s in mesh.get_surface_count():
 			var mat: Material = surf_mats[s]
-			var key := "%s|%s|%d|%d|%s" % [
+			# Cast/interior are group aggregates, not key splits:
+			# splitting doubled groups for the same material+cell.
+			var key := "%s|%s|%s" % [
 				"big" if big else str(cell), _mat_key(mat),
-				1 if cast else 0, 1 if interior else 0,
 				"vc" if (mat is StandardMaterial3D and
 					(mat as StandardMaterial3D).vertex_color_use_as_albedo)
 					else ""]
@@ -3874,6 +4115,8 @@ class Batcher:
 				}
 			var group: Dictionary = _groups[key]
 			group.max_dim = maxf(float(group.max_dim), max_dim)
+			group.cast = bool(group.cast) or cast
+			group.interior = bool(group.interior) and interior
 			group.pending.append({
 				"node": mi, "mesh": mesh, "surf": s, "xf": xf,
 				"aabb": aabb, "chunk": chunk_coord,
@@ -3952,9 +4195,9 @@ class Batcher:
 		if group.big:
 			mi.visibility_range_end = 0.0
 		elif group.interior:
-			mi.visibility_range_end = 110.0
+			mi.visibility_range_end = 70.0
 		elif not group.cast and float(group.max_dim) < 2.0:
-			mi.visibility_range_end = 170.0
+			mi.visibility_range_end = 90.0
 		else:
-			mi.visibility_range_end = 230.0
+			mi.visibility_range_end = 160.0
 		mi.visibility_range_end_margin = 12.0

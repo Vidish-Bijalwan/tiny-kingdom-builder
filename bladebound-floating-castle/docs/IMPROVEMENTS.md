@@ -44,6 +44,50 @@ Remaining/partial: tower interior/climb, Floor 2 full content,
 appearance recolour/localisation, voice capture, controller, dungeon,
 dedicated server/full MMO, UHD 60 FPS guarantee.
 
+STATUS lane N3 (20 Dec 2026, accessibility/UI/audio polish, NOT yet
+wired into main.gd — coordinator step, ~6 lines in
+scripts/accessibility.gd header): NEW scripts/accessibility.gd
+(settings data + sanitize + ConfigFile persistence, subtitle/caption
+overlay with queue/dedupe/priority, camera-shake slider data +
+reduce-motion/flash caps, text/subtitle scale, colourblind modes);
+ui_kit rarity shape+pips icons on item slots/tooltips + settings
+legend (colour never alone), settings rows for text scale / camera
+shake / subtitle size+plate / high-contrast / colour-vision palette /
+rarity icons with correct defaults (was midpoint), make_theme
+text_scale; audio_director caption cues for barks/bell/thunder/quest
+jingles (distance-qualified) + volumes_dict/apply_volumes. Item 87
+implemented as a layer, live only after main.gd binds it (bind_audio /
+bind_settings_screen / scaled_shake); item 72 settings UI complete,
+apply/persist for non-audio rows rides the same binding; item 123
+sliders+data done, ducking already existed. Still open: controller
+(86), key-rebind capture (72 partial), resolution/fullscreen apply.
+
+STATUS night integration (20 Dec 2026, lanes N1+N2+N3 wired into
+main.gd + QA'd): N1 perf — town-plaza 939 draws / 1.39M prims,
+forest 692 draws / 335K prims (1280x720 perf_harness, llvmpipe;
+round 2 was town 1,664 / forest 1,600 — both spots now under the
+1,000-draw budget; frame ms on llvmpipe is not a UHD FPS claim).
+N2 content live: 12 side quests + 3 rotating bounties in the quest
+table with [E] quest-giver accept/talk/turn-in at giver spots
+(active turn-in/talk outranks accepting another quest from the same
+giver), kill/collect/visit/talk objective hooks (shop buys and
+harvests count as collects), daily bounty-board refresh on calendar
+day rollover, 3 mini-bosses spawned (Karg, Varo, Sahra — melee-only
+until _villain_ability arms exist for their ids), 8 lore plaques via
+the existing [E]-Read plaque system, Amber Wilds fauna restocked on
+Floor 2 entry. N3 accessibility live: settings screen seeded with
+live a11y + audio values and bound (toggles/sliders persist to
+user://accessibility.cfg, Reset Defaults resets a11y), subtitle/
+caption overlay bound to audio cues (bell/barks/thunder/jingles),
+villain + quest dialogue subtitled, camera shake scaled by slider,
+hurt-flash alpha capped. QA: clean --import (0 script errors),
+content_pack_test 66/66, accessibility_test 55/55,
+night_integration_test 27/27 boots main and exercises the
+wiring end-to-end (tests/ excluded from push). Honest gaps: mini-boss abilities,
+bounty board has no physical board prop (chat + quest log [J]),
+subtitle plate overlaps the bottom hint line, boot map-bake is slow
+on llvmpipe (many ~3-14 s sprite bakes; real GPU unmeasured).
+
 ## A. World visuals — ground, forest, sky (P0)
 1. Replace flat green ground with textured grass (albedo + roughness variation, tiled seamlessly)
 2. Ground colour variation patches (dry grass, moss, dirt) via vertex/noise blending
@@ -115,12 +159,12 @@ dedicated server/full MMO, UHD 60 FPS guarantee.
 64. Map: paper grain + hatching pass, muted palette, curved region lettering
 65. Quest tracker: multiple quests, distance, turn-in marker
 66. Quest log screen (J) with story text and rewards
-67. Inventory: drag/drop, sort, rarity colours, item tooltips with stats
+67. Inventory: drag/drop, sort, rarity colours, item tooltips with stats [N3: rarity shape+pips icons on slots/tooltips; drag/drop still open]
 68. Equipment screen: paper-doll, stat comparison on hover
 69. Shop UI: buy/sell, gold, stock that refreshes
 70. Crafting/alchemy UI: recipes, ingredients, success animation
 71. Skill tree screen: unlock nodes with skill points per level
-72. Settings menu: resolution, quality presets, volume sliders, key rebind
+72. Settings menu: resolution, quality presets, volume sliders, key rebind [N3: full row set + correct defaults + persistence data; rebind capture + resolution apply still coordinator]
 73. Pause menu with resume/save/quit, world freezes correctly
 74. Save/load slots with character, floor, level, playtime, screenshot thumb
 75. Death screen: respawn options, XP/gold penalty shown honestly
@@ -135,7 +179,7 @@ dedicated server/full MMO, UHD 60 FPS guarantee.
 84. Loading screen: tips, artwork, progress bar honest
 85. Main menu: animated background scene, continue/new/settings/quit
 86. Controller support: full gamepad mapping + prompts switch
-87. Accessibility: UI scale slider, colourblind-safe markers, subtitles for barks
+87. Accessibility: UI scale slider, colourblind-safe markers, subtitles for barks [N3: implemented in accessibility.gd + ui_kit rows + audio caption cues; needs main.gd binding to be live]
 88. FPS/quality auto-tuner: measures frame time, steps density down/up
 
 ## D. Systems, content, progression (P1)
@@ -175,7 +219,7 @@ dedicated server/full MMO, UHD 60 FPS guarantee.
 120. Combat layers: swing whoosh by weapon weight, armour clank, crit sting
 121. Villain voice barks (synth-free: recorded/CC0 grunts) + intro sting
 122. Weather audio: rain, thunder distance delay, wind gusts
-123. Mixer: master/music/SFX/ambient sliders, ducking in menus
+123. Mixer: master/music/SFX/ambient sliders, ducking in menus [N3: volumes_dict/apply_volumes persistence data added]
 124. Spatial audio: distance falloff + pan for enemies, water, bells
 125. Church/clock bell at noon/midnight in Emberfall
 

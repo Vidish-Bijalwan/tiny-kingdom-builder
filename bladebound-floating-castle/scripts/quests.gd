@@ -24,6 +24,13 @@ signal quest_accepted(quest_id: String)
 signal quest_objective(quest_id: String, text: String)
 signal quest_completed(quest_id: String)
 signal quest_turned_in(quest_id: String, rewards: Dictionary)
+signal bounty_board_refreshed(day: int, board_ids: Array)
+
+## Night round Lane N2: scripts/content_pack.gd owns 12 extra side quests,
+## 3 mini-boss bounties, the mini-bosses, lore plaques and Floor 2 preview
+## data. Its quests merge into all_quests() below, so they run through this
+## same state machine; the coordinator hook is documented in that file.
+const ContentPack = preload("res://scripts/content_pack.gd")
 
 const STATE_LOCKED := "locked"
 const STATE_AVAILABLE := "available"
@@ -47,7 +54,9 @@ const POS_RUIN := Vector3(620, 0, -300)
 ##             label: String, pos: Vector3 (marker), radius: float (visit)}
 ## Rewards:   {gold: int, xp: int, items: {item_id: count},
 ##             reputation: {village_id: amount}}
-const QUESTS: Array = [
+## Core quest table (main chain + village sides + bounty pool).
+## all_quests() merges this with ContentPack.SIDE_QUESTS + BOUNTIES.
+const QUESTS_CORE: Array = [
 	# ---- Main chain: Emberfall -> villages -> Aurelion -> Boss -> Floor 2 --
 	{"id": "mq01_first_embers", "kind": "main", "chapter": 1,
 		"title": "First Embers", "giver": "Elder Maren of Emberfall",
@@ -451,10 +460,11 @@ var _state: Dictionary = {}  # quest_id -> {state, progress: Array[int], complet
 var reputation: Dictionary = {"emberfall": 0, "wheatmere": 0, "pinehollow": 0,
 	"millbrook": 0, "aurelion": 0}
 var current_day: int = 1  # coordinator sets from its day counter; drives bounty rotation
+var bounty_refresh_count: int = 0  # refresh_bounty_board() calls (saved)
 
 
 func _init() -> void:
-	for def in QUESTS:
+	for def in all_quests():
 		_state[def.id] = {"state": STATE_LOCKED, "progress": _zero_progress(def),
 			"completions": 0}
 	_refresh_locked()
@@ -467,12 +477,56 @@ static func _zero_progress(def: Dictionary) -> Array:
 	return out
 
 
+static var _all_quests_cache: Array = []
+
+
+## Every quest def: core table + Lane N2 content pack (12 side quests,
+## 3 mini-boss bounties). Cached; duplicate ids keep the first def.
+static func all_quests() -> Array:
+	if _all_quests_cache.is_empty():
+		var seen: Dictionary = {}
+		for def in QUESTS_CORE + ContentPack.SIDE_QUESTS + ContentPack.BOUNTIES:
+			if seen.has(def.id):
+				continue
+			seen[def.id] = true
+			_all_quests_cache.append(def)
+	return _all_quests_cache
+
+
 static func all_defs() -> Array:
-	return QUESTS
+	return all_quests()
+
+
+## Data self-check (tests): duplicate ids, dangling prereqs, bad
+## objectives/rewards across core + content-pack quests. [] means clean.
+static func validate_quests() -> Array:
+	var errors: Array = []
+	var ids: Dictionary = {}
+	for def in all_quests():
+		if ids.has(def.id):
+			errors.append("duplicate quest id: %s" % def.id)
+		ids[def.id] = true
+	for def in all_quests():
+		var prereq: String = def.get("prereq", "")
+		if prereq != "" and not ids.has(prereq):
+			errors.append("quest %s prereq %s unknown" % [def.id, prereq])
+		if def.objectives.is_empty():
+			errors.append("quest %s has no objectives" % def.id)
+		for obj in def.objectives:
+			if obj.type not in ["kill", "collect", "visit", "talk"]:
+				errors.append("quest %s bad objective type %s" % [def.id, obj.type])
+			if int(obj.count) < 1:
+				errors.append("quest %s objective count < 1" % def.id)
+		if int(def.rewards.get("gold", 0)) < 0 or int(def.rewards.get("xp", 0)) < 0:
+			errors.append("quest %s negative reward" % def.id)
+		for key in ["title", "giver", "story", "dialogue"]:
+			if not def.has(key):
+				errors.append("quest %s missing %s" % [def.id, key])
+	return errors
 
 
 static func quest_def(quest_id: String) -> Dictionary:
-	for def in QUESTS:
+	for def in all_quests():
 		if def.id == quest_id:
 			return def
 	return {}
@@ -486,7 +540,7 @@ func state_of(quest_id: String) -> String:
 
 
 func _refresh_locked() -> void:
-	for def in QUESTS:
+	for def in all_quests():
 		var entry: Dictionary = _state[def.id]
 		if entry.state == STATE_LOCKED:
 			var prereq: String = def.get("prereq", "")
@@ -500,7 +554,7 @@ func _refresh_locked() -> void:
 func bounty_board(day: int = -1) -> Array:
 	var d: int = current_day if day < 0 else day
 	var pool: Array = []
-	for def in QUESTS:
+	for def in all_quests():
 		if def.kind == "bounty":
 			pool.append(def)
 	var board: Array = []
@@ -519,10 +573,32 @@ func is_on_board(quest_id: String) -> bool:
 	return false
 
 
+func bounty_board_ids(day: int = -1) -> Array:
+	var ids: Array = []
+	for def in bounty_board(day):
+		ids.append(def.id)
+	return ids
+
+
+## Refresh the bounty board: rotate the 3 posters to `day` (day < 0
+## advances one day, for a daily-tick hook). Deterministic per day, so a
+## refresh to the same day is a no-op board. Bounties already active or
+## complete are never yanked — they stay turn-in-able off-board; only
+## *accepting* requires a poster on today's board (see accept()).
+## Returns the new board (array of defs) and emits bounty_board_refreshed.
+func refresh_bounty_board(day: int = -1) -> Array:
+	current_day = current_day + 1 if day < 0 else maxi(1, day)
+	bounty_refresh_count += 1
+	_refresh_locked()
+	var board := bounty_board()
+	bounty_board_refreshed.emit(current_day, bounty_board_ids())
+	return board
+
+
 func available_quests(kind: String = "") -> Array:
 	_refresh_locked()
 	var out: Array = []
-	for def in QUESTS:
+	for def in all_quests():
 		if kind != "" and def.kind != kind:
 			continue
 		if _state[def.id].state != STATE_AVAILABLE:
@@ -535,7 +611,7 @@ func available_quests(kind: String = "") -> Array:
 
 func active_quests() -> Array:
 	var out: Array = []
-	for def in QUESTS:
+	for def in all_quests():
 		if _state[def.id].state in [STATE_ACTIVE, STATE_COMPLETE]:
 			out.append(def)
 	return out
@@ -544,7 +620,7 @@ func active_quests() -> Array:
 ## Current main-chain quest (first not turned in), or {} when finished.
 func current_main_quest() -> Dictionary:
 	_refresh_locked()
-	for def in QUESTS:
+	for def in all_quests():
 		if def.kind == "main" and _state[def.id].state != STATE_TURNED_IN:
 			return def
 	return {}
@@ -583,7 +659,7 @@ func abandon(quest_id: String) -> Dictionary:
 ## [{quest_id, event: "objective"|"complete", text}] for HUD/chat display.
 func on_event(type: String, target: String, amount: int = 1) -> Array:
 	var events: Array = []
-	for def in QUESTS:
+	for def in all_quests():
 		var entry: Dictionary = _state[def.id]
 		if entry.state != STATE_ACTIVE:
 			continue
@@ -622,7 +698,7 @@ func on_talk(npc_id: String) -> Array:
 ## Visit objectives complete by proximity; call ~1/sec with player position.
 func check_visit(player_pos: Vector3) -> Array:
 	var events: Array = []
-	for def in QUESTS:
+	for def in all_quests():
 		var entry: Dictionary = _state[def.id]
 		if entry.state != STATE_ACTIVE:
 			continue
@@ -744,7 +820,7 @@ func tracker_text(player_pos: Vector3, max_lines: int = 4) -> String:
 func log_entries() -> Array:
 	_refresh_locked()
 	var out: Array = []
-	for def in QUESTS:
+	for def in all_quests():
 		var entry: Dictionary = _state[def.id]
 		if entry.state == STATE_LOCKED:
 			continue
@@ -779,7 +855,8 @@ func to_dict() -> Dictionary:
 			"progress": entry.progress.duplicate(),
 			"completions": int(entry.completions)}
 	return {"quests": quests_out, "reputation": reputation.duplicate(),
-		"current_day": current_day}
+		"current_day": current_day,
+		"bounty_refresh_count": bounty_refresh_count}
 
 
 func from_dict(data: Dictionary) -> void:
@@ -803,4 +880,5 @@ func from_dict(data: Dictionary) -> void:
 	for village in saved_rep:
 		reputation[village] = int(saved_rep[village])
 	current_day = int(data.get("current_day", 1))
+	bounty_refresh_count = int(data.get("bounty_refresh_count", 0))
 	_refresh_locked()
