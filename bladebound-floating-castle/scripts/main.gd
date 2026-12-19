@@ -444,8 +444,9 @@ func _resolve_collisions(node: Node3D, body_radius: float) -> void:
 		var offset: Vector3 = node.position - collider.pos
 		offset.y = 0
 		var min_dist: float = collider.radius + body_radius
-		if offset.length() < min_dist and offset.length() > 0.001:
-			var pushed: Vector3 = collider.pos + offset.normalized() * min_dist
+		if offset.length() < min_dist:
+			var dir := offset.normalized() if offset.length() > 0.001 else Vector3.RIGHT
+			var pushed: Vector3 = collider.pos + dir * min_dist
 			node.position.x = pushed.x
 			node.position.z = pushed.z
 
