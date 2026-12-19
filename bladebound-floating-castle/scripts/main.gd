@@ -16,6 +16,8 @@ var dragging := false
 var player: Node3D
 var sword_arm: Node3D
 var player_vel := Vector3.ZERO
+var vertical_vel := 0.0
+var grounded := true
 var player_hp := 100.0
 var player_max_hp := 100.0
 var level := 1
@@ -446,6 +448,11 @@ func _process(delta: float) -> void:
 
 
 func _resolve_collisions(node: Node3D, body_radius: float) -> void:
+	for pass_index in 3:
+		_resolve_collisions_once(node, body_radius)
+
+
+func _resolve_collisions_once(node: Node3D, body_radius: float) -> void:
 	for collider in colliders:
 		var offset: Vector3 = node.position - collider.pos
 		offset.y = 0
@@ -473,14 +480,28 @@ func _update_player(delta: float) -> void:
 		var speed := 10.5 if Input.is_key_pressed(KEY_SHIFT) else 6.8
 		player.position += move * speed * delta
 		player.rotation.y = lerp_angle(player.rotation.y, atan2(move.x, move.z), 1.0 - exp(-12.0 * delta))
-		player.position.y = absf(sin(elapsed * 10.0)) * 0.07
+		if grounded:
+			player.position.y = absf(sin(elapsed * 10.0)) * 0.07
 		_step_timer -= delta
 		if _step_timer <= 0.0:
 			_step_timer = 0.34
 			_step_flip = not _step_flip
 			_play_sfx("footstep_1" if _step_flip else "footstep_0")
-	else:
+	elif grounded:
 		player.position.y = 0.0
+	# Jump (Space) with gravity.
+	if grounded and Input.is_key_pressed(KEY_SPACE):
+		grounded = false
+		vertical_vel = 8.5
+		_play_sfx("footstep_1")
+	if not grounded:
+		vertical_vel -= 22.0 * delta
+		player.position.y += vertical_vel * delta
+		if player.position.y <= 0.0:
+			player.position.y = 0.0
+			vertical_vel = 0.0
+			grounded = true
+			_play_sfx("footstep_0")
 	var flat := Vector2(player.position.x, player.position.z)
 	if flat.length() > WORLD_RADIUS - 2.0:
 		flat = flat.normalized() * (WORLD_RADIUS - 2.0)
@@ -504,8 +525,9 @@ func _attack() -> void:
 	if game_state != "playing" or attack_timer > 0.08 or dead or won:
 		return
 	attack_timer = 0.38
+	var swing := combo
 	combo = (combo + 1) % 3
-	_play_sfx("draw_knife_%d" % (1 + combo % 2))
+	_play_sfx("draw_knife_%d" % (1 + swing % 2))
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	var hit_any := false
 	for enemy in enemies.duplicate():
@@ -514,14 +536,14 @@ func _attack() -> void:
 		var reach := 3.4 if enemy.boss else 2.7
 		if to_enemy.length() < reach and facing.dot(to_enemy.normalized()) > 0.25:
 			hit_any = true
-			var damage := 16.0 + level * 4.0 + (10.0 if combo == 2 else 0.0)
+			var damage := 16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)
 			enemy.hp -= damage
 			enemy.node.position += to_enemy.normalized() * (0.25 if enemy.boss else 0.8)
 			_burst(enemy.node.position + Vector3(0, 1.0, 0), Color(0.95, 0.8, 0.35))
 			if enemy.hp <= 0.0:
 				_kill_enemy(enemy)
 	if hit_any:
-		_play_sfx("knife_slice" if combo < 2 else "chop")
+		_play_sfx("knife_slice" if swing < 2 else "chop")
 	_update_hud()
 
 
@@ -530,6 +552,8 @@ func _kill_enemy(enemy: Dictionary) -> void:
 	_gain_xp(enemy.xp)
 	if enemy.boss:
 		won = true
+		enemies.erase(enemy)
+		enemy.node.queue_free()
 		_show_message("FLOOR 1 CLEARED! The gate to Floor 2 is open. Press R to play again.")
 		_play_sfx("handle_coins")
 	else:
