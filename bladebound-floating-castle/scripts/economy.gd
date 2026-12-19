@@ -9,6 +9,10 @@ extends RefCounted
 ## `mp_potions` vars. Items "hp_potion"/"mp_potion" map onto those two vars:
 ## after buy/sell/cook, sync counts both ways (see report hook points).
 ##
+## Living systems (dynamic prices, trade routes, quality, enchanting,
+## durability/repair, player stall) live in economy_depth.gd (Lane S3),
+## layered over these static tables; baseline prices here never move.
+##
 ## Price balance anchor: a normal enemy drops 4-11 gold, a boss ~44-51,
 ## meat sells for 8-16 (main.gd _drop_loot/_collect_loot). A potion at
 ## 35 gold is therefore ~5 kills; an inn night at 25 is a real but fair sink.
@@ -76,6 +80,10 @@ const ITEMS: Dictionary = {
 		"desc": "From Millbrook's sky-river."},
 	"gem_sky": {"name": "Sky Gem", "kind": "material", "buy": 90, "sell": 45,
 		"desc": "A cut crystal from the castle's heart. Pure value."},
+	"aether_shard": {"name": "Aether Shard", "kind": "material", "buy": 75, "sell": 32,
+		"desc": "Crystallised sky-magic. Enchanting consumes these."},
+	"repair_kit": {"name": "Field Repair Kit", "kind": "tool", "buy": 40, "sell": 14,
+		"desc": "Whetstone, rivets, oilcloth. Mend gear away from a smithy."},
 	"rune_teal": {"name": "Teal Rune", "kind": "rune", "buy": 180, "sell": 60,
 		"desc": "Socket: sword skills cost 20% less mana."},
 	"rune_ember": {"name": "Ember Rune", "kind": "rune", "buy": 220, "sell": 74,
@@ -110,7 +118,8 @@ const VENDORS: Dictionary = {
 	"alchemist": {"name": "The Bubbling Cauldron", "keeper": "Widow Fen",
 		"greeting": "Mind the green one, dear. It minds you back.",
 		"stock": ["hp_potion", "mp_potion", "elixir_might", "elixir_swift",
-			"elixir_stone", "sunpetal_herb", "mooncap_mushroom", "pine_resin"],
+			"elixir_stone", "sunpetal_herb", "mooncap_mushroom", "pine_resin",
+			"aether_shard"],
 		"price_mult": 1.1, "buyback_mult": 1.2, "open": 0.30, "close": 0.80},
 	"inn": {"name": "The Emberfall Inn", "keeper": "Innkeeper Rosa",
 		"greeting": "Bed, stew, and a door that locks. What more does a climber need?",
@@ -122,16 +131,18 @@ const VENDORS: Dictionary = {
 		"price_mult": 0.9, "buyback_mult": 1.1, "open": 0.27, "close": 0.73},
 	"pinehollow_trader": {"name": "Pinehollow Timber Trader", "keeper": "Woodcutter Sella",
 		"greeting": "Wood, resin, hide. The forest provides; I merely invoice.",
-		"stock": ["pine_wood", "pine_resin", "hide_tough", "trap_snare", "wood_axe"],
+		"stock": ["pine_wood", "pine_resin", "hide_tough", "trap_snare", "wood_axe",
+			"repair_kit"],
 		"price_mult": 0.9, "buyback_mult": 1.15, "open": 0.27, "close": 0.73},
 	"millbrook_chandlery": {"name": "Millbrook Chandlery", "keeper": "Millwright Bram",
 		"greeting": "Ore, fish, and lamp oil. The wheel turns; so does trade.",
-		"stock": ["skyiron_ore", "riverfish", "sunpetal_herb", "mp_potion", "fishing_rod"],
+		"stock": ["skyiron_ore", "riverfish", "sunpetal_herb", "mp_potion", "fishing_rod",
+			"repair_kit"],
 		"price_mult": 0.92, "buyback_mult": 1.1, "open": 0.27, "close": 0.74},
 	"aurelion_boutique": {"name": "Aurelion Palace Boutique", "keeper": "Madame Solenne",
 		"greeting": "For climbers the throne has noticed. Others may look.",
 		"stock": ["elixir_might", "elixir_swift", "elixir_stone", "rune_teal",
-			"rune_ember", "rune_crystal", "gem_sky"],
+			"rune_ember", "rune_crystal", "gem_sky", "aether_shard"],
 		"price_mult": 1.25, "buyback_mult": 0.9, "open": 0.30, "close": 0.70},
 }
 
@@ -232,6 +243,10 @@ const RECIPES: Dictionary = {
 		"ingredients": {"wheat_sheaf": 3}, "xp": 5},
 	"potion_brewed_hp": {"name": "Brewed HP Potion", "result": "hp_potion",
 		"ingredients": {"sunpetal_herb": 2, "pine_resin": 1}, "xp": 8},
+	"aether_shard_cut": {"name": "Cut Aether Shard", "result": "aether_shard",
+		"ingredients": {"gem_sky": 1, "mooncap_mushroom": 1}, "xp": 16},
+	"repair_kit_assembled": {"name": "Assemble Repair Kit", "result": "repair_kit",
+		"ingredients": {"skyiron_ore": 1, "pine_wood": 1, "hide_tough": 1}, "xp": 10},
 	"potion_brewed_mp": {"name": "Brewed MP Potion", "result": "mp_potion",
 		"ingredients": {"mooncap_mushroom": 2, "apple_sky": 1}, "xp": 8},
 }

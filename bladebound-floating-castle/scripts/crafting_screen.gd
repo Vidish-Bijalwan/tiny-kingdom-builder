@@ -40,8 +40,10 @@ signal crafted(recipe_id: String, result_item_id: String, xp: int)
 signal upgraded(track: String, new_tier: int)
 signal action_failed(message: String)
 signal free_brew_requested
+signal gear_changed(track: String)  # Lane S3: repair/reforge/enchant
 
 const Economy = preload("res://scripts/economy.gd")
+const Depth = preload("res://scripts/economy_depth.gd")  # Lane S3
 const UiKitRef = preload("res://scripts/ui_kit.gd")
 
 const MODE_ALCHEMY := "alchemy"
@@ -67,6 +69,8 @@ var _was_paused := false
 var _feedback_text := ""
 var _feedback_good := true
 var _fallback_tiers := {"weapon": 0, "armour": 0}
+var _fallback_econ_state := {}  # used only if game has no economy_state
+var _selected_enchant := {"weapon": "ember", "armour": "guardian"}
 
 var _root: Control
 var _panel: PanelContainer
@@ -240,7 +244,8 @@ func try_craft(recipe_id: String) -> Dictionary:
 		return {"ok": false, "msg": "No game state bound."}
 	_selected_recipe = recipe_id
 	var inv := _inventory()
-	var res: Dictionary = Economy.cook(recipe_id, inv)
+	var res: Dictionary = Depth.craft_with_quality(_econ_state(),
+		recipe_id, inv)
 	if bool(res.get("ok", false)):
 		_sync_to_game()
 		var xp := int(res.get("xp", 0))
@@ -252,7 +257,8 @@ func try_craft(recipe_id: String) -> Dictionary:
 		_feedback_text = str(res.get("msg", "Crafted!"))
 		_feedback_good = true
 		refresh()
-		_celebrate("+1 %s" % _item_name(str(res.get("result", ""))),
+		_celebrate("+1 %s %s" % [str(res.get("quality_name", "")),
+			_item_name(str(res.get("result", "")))],
 			Color(0.45, 0.95, 0.5))
 		_play_sfx("res://assets/audio/sfx/loot_potion.ogg", 1.05, -10.0)
 		_play_sfx("res://assets/audio/metal_pot_1.ogg", 1.0, -13.0, true)
@@ -279,6 +285,7 @@ func try_upgrade(track: String) -> Dictionary:
 	if bool(res.get("ok", false)):
 		_game.set("gold", int(res.get("gold", _gold())))
 		_set_tier(_selected_track, int(res.get("tier", _tier(_selected_track))))
+		Depth.gear(_econ_state(), _selected_track)["durability"] = 100.0
 		_sync_to_game()
 		_feedback_text = str(res.get("msg", "Upgraded!"))
 		_feedback_good = true
@@ -297,6 +304,84 @@ func try_upgrade(track: String) -> Dictionary:
 		_play_sfx("res://assets/audio/sfx/ui_error.ogg", 1.0, -12.0)
 		action_failed.emit(_feedback_text)
 	return res
+
+
+## Lane S3 gear actions (blacksmith): repair / reforge / enchant.
+## All write gold back to the game and emit gear_changed on success.
+func try_repair(track: String, self_repair: bool = false) -> Dictionary:
+	if _game == null:
+		return {"ok": false, "msg": "No game state bound."}
+	_selected_track = "armour" if track == "armor" else track
+	var res: Dictionary = Depth.apply_repair(_econ_state(),
+		_selected_track, _tier(_selected_track), _gold(), _inventory(),
+		self_repair)
+	return _gear_result(res, "res://assets/audio/sfx/clank_light.ogg")
+
+
+func try_reforge(track: String) -> Dictionary:
+	if _game == null:
+		return {"ok": false, "msg": "No game state bound."}
+	_selected_track = "armour" if track == "armor" else track
+	var res: Dictionary = Depth.apply_reforge(_econ_state(),
+		_selected_track, _gold(), _inventory())
+	return _gear_result(res, "res://assets/audio/sfx/clank_heavy.ogg")
+
+
+func try_enchant(track: String, enchant_id: String = "") -> Dictionary:
+	if _game == null:
+		return {"ok": false, "msg": "No game state bound."}
+	_selected_track = "armour" if track == "armor" else track
+	var eid := enchant_id if enchant_id != "" \
+		else str(_selected_enchant[_selected_track])
+	var res: Dictionary = Depth.apply_enchant(_econ_state(),
+		_selected_track, eid, _gold(), _inventory())
+	return _gear_result(res, "res://assets/audio/sfx/jingle_levelup.ogg")
+
+
+## Cycle the enchantment the Enchant button will apply for this track.
+func cycle_enchant(track: String) -> String:
+	var t := "armour" if track == "armor" else track
+	var options: Array = []
+	for eid in Depth.ENCHANTMENTS:
+		var def: Dictionary = Depth.ENCHANTMENTS[eid]
+		if str(def.track) == "both" or str(def.track) == t:
+			options.append(eid)
+	options.sort()
+	var idx := options.find(str(_selected_enchant[t]))
+	_selected_enchant[t] = options[(idx + 1) % options.size()]
+	refresh()
+	return str(_selected_enchant[t])
+
+
+func _gear_result(res: Dictionary, sfx: String) -> Dictionary:
+	if bool(res.get("ok", false)):
+		_game.set("gold", int(res.get("gold", _gold())))
+		_sync_to_game()
+		_feedback_text = str(res.get("msg", "Done."))
+		_feedback_good = true
+		refresh()
+		_play_sfx(sfx, 1.05, -10.0)
+		gear_changed.emit(_selected_track)
+	else:
+		_feedback_text = str(res.get("msg", "Cannot do that."))
+		_feedback_good = false
+		refresh()
+		_shake()
+		_play_sfx("res://assets/audio/sfx/ui_error.ogg", 1.0, -12.0)
+		action_failed.emit(_feedback_text)
+	return res
+
+
+## Shared Lane S3 state: main.gd owns `economy_state` (saved); tests /
+## standalone use get a screen-local fallback so the UI still works.
+func _econ_state() -> Dictionary:
+	if _game != null and "economy_state" in _game:
+		var st = _game.get("economy_state")
+		if st is Dictionary:
+			return Depth.ensure_state(st)
+	if _fallback_econ_state.is_empty():
+		_fallback_econ_state = Depth.default_state()
+	return Depth.ensure_state(_fallback_econ_state)
 
 
 ## Rebuild list + detail from current game state. Call after external
@@ -506,7 +591,7 @@ func _build() -> void:
 		dmargin.add_theme_constant_override(side, 20)
 	detail_panel.add_child(dmargin)
 	_detail_box = VBoxContainer.new()
-	_detail_box.add_theme_constant_override("separation", 7)
+	_detail_box.add_theme_constant_override("separation", 5)
 	dmargin.add_child(_detail_box)
 
 	var footer := UiKitRef.label(
@@ -529,7 +614,8 @@ func _clear(box: Container) -> void:
 func _recipe_category(recipe_id: String) -> String:
 	if recipe_id.begins_with("potion_"):
 		return "Brew"
-	if recipe_id in ["flour_milled", "bread_baked"]:
+	if recipe_id in ["flour_milled", "bread_baked", "aether_shard_cut",
+			"repair_kit_assembled"]:
 		return "Prepare"
 	return "Cook"
 
@@ -599,6 +685,11 @@ func _build_recipe_detail() -> void:
 		15, COL_INK_SOFT, {"serif": true, "italic": true}))
 	_detail_box.add_child(UiKitRef.label(str(result_def.get("desc", "")), 16,
 		UiKitRef.INK, {"serif": true, "wrap": true}))
+	_detail_box.add_child(UiKitRef.label(
+		"Crafting Lv%d — quality rolls Crude→Legendary; finer work sells "
+		% Depth.craft_level(_econ_state())
+		+ "for more and its buffs hit harder.",
+		13, COL_BRONZE, {"serif": true, "italic": true, "wrap": true}))
 	_detail_box.add_child(_spacer(4))
 	_detail_box.add_child(UiKitRef.label("INGREDIENTS", 14, COL_INK_SOFT,
 		{"title": true, "weight": 700, "spacing": 2.0}))
@@ -612,7 +703,7 @@ func _build_recipe_detail() -> void:
 	var can_craft := bool(check.get("ok", false))
 	var action := UiKitRef.button(
 		"Craft %s" % str(recipe.name) if can_craft else "Missing ingredients",
-		Vector2(0, 52), true, 18)
+		Vector2(0, 44), true, 17)
 	action.pressed.connect(func() -> void: try_craft(_selected_recipe))
 	_detail_box.add_child(action)
 
@@ -664,9 +755,10 @@ func _build_upgrade_detail() -> void:
 			"Tier %d · %s — the finest tier. Nothing left to teach it." % [
 				tier, str(cur.name)], 17, UiKitRef.INK, {"serif": true, "wrap": true}))
 		_stat_lines(track, cur, cur)
+		_build_gear_section(track)
 		_detail_box.add_child(_spacer(0, true))
 		_feedback_row()
-		var done := UiKitRef.button("Finest tier reached", Vector2(0, 52), false, 17)
+		var done := UiKitRef.button("Finest tier reached", Vector2(0, 44), false, 16)
 		done.disabled = true
 		_detail_box.add_child(done)
 		return
@@ -683,6 +775,7 @@ func _build_upgrade_detail() -> void:
 		_detail_box.add_child(_requirement_row(str(item_id),
 			int(quote.materials[item_id])))
 	_detail_box.add_child(_gold_row(int(quote.cost_gold)))
+	_build_gear_section(track)
 	_detail_box.add_child(_spacer(0, true))
 	_feedback_row()
 	var afford := _gold() >= int(quote.cost_gold)
@@ -692,9 +785,79 @@ func _build_upgrade_detail() -> void:
 	var action := UiKitRef.button(
 		"Upgrade to %s — %d gold" % [str(nxt.name), int(quote.cost_gold)]
 			if afford else "Missing materials or gold",
-		Vector2(0, 52), true, 18)
+		Vector2(0, 44), true, 17)
 	action.pressed.connect(func() -> void: try_upgrade(_selected_track))
 	_detail_box.add_child(action)
+
+
+## Lane S3: quality / durability / enchantment + repair, reforge and
+## enchant actions for the selected track.
+func _build_gear_section(track: String) -> void:
+	var state := _econ_state()
+	var g := Depth.gear(state, track)
+	var ench := "no enchantment"
+	if str(g.enchant) != "":
+		ench = "%s %s" % [Depth.ENCHANTMENTS[str(g.enchant)].name,
+			["", "I", "II", "III"][int(g.enchant_level)]]
+	_detail_box.add_child(UiKitRef.label(
+		"%s quality · durability %d%% (%s) · %s · effectiveness x%.2f" % [
+			Depth.quality_def(str(g.quality)).name,
+			int(round(float(g.durability))),
+			Depth.durability_label(float(g.durability)), ench,
+			Depth.gear_effectiveness(state, track)],
+		14, COL_BRONZE, {"serif": true, "bold": true, "wrap": true}))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	_detail_box.add_child(row)
+	var rq: Dictionary = Depth.repair_quote(state, track, _tier(track))
+	var repair_btn := UiKitRef.button(
+		"Repair %dg" % int(rq.get("cost_gold", 0))
+			if bool(rq.get("ok", false)) else "Repair — pristine",
+		Vector2(0, 34), false, 13)
+	repair_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	repair_btn.disabled = not bool(rq.get("ok", false))
+	repair_btn.pressed.connect(func() -> void: try_repair(track))
+	row.add_child(repair_btn)
+	var fq: Dictionary = Depth.reforge_quote(state, track)
+	var reforge_btn := UiKitRef.button(
+		"Reforge → %s (%dg, %d%%)" % [
+			Depth.quality_def(str(fq.get("to", "common"))).name,
+			int(fq.get("cost_gold", 0)),
+			int(round(float(fq.get("chance", 0.0)) * 100.0))]
+			if bool(fq.get("ok", false)) else "Reforge — Legendary",
+		Vector2(0, 34), false, 13)
+	reforge_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	reforge_btn.disabled = not bool(fq.get("ok", false))
+	reforge_btn.pressed.connect(func() -> void: try_reforge(track))
+	row.add_child(reforge_btn)
+	var eid := str(_selected_enchant[track])
+	var eq: Dictionary = Depth.enchant_quote(state, track, eid)
+	var row2 := HBoxContainer.new()
+	row2.add_theme_constant_override("separation", 8)
+	_detail_box.add_child(row2)
+	var cycle_btn := UiKitRef.button("Enchant: %s ▸" % [
+		Depth.ENCHANTMENTS[eid].name], Vector2(0, 34), false, 13)
+	cycle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cycle_btn.pressed.connect(func() -> void: cycle_enchant(track))
+	row2.add_child(cycle_btn)
+	var enchant_btn := UiKitRef.button(
+		"Bind %s (%dg)" % [["", "I", "II", "III"][
+			int(eq.get("next_level", 1))], int(eq.get("cost_gold", 0))]
+			if bool(eq.get("ok", false)) else "Bind — peak",
+		Vector2(0, 34), true, 13)
+	enchant_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	enchant_btn.disabled = not bool(eq.get("ok", false))
+	enchant_btn.pressed.connect(func() -> void: try_enchant(track))
+	row2.add_child(enchant_btn)
+	if bool(eq.get("ok", false)):
+		var mats := PackedStringArray()
+		for item_id in eq.materials:
+			mats.append("%s x%d (have %d)" % [_item_name(str(item_id)),
+				int(eq.materials[item_id]), _owned(str(item_id))])
+		_detail_box.add_child(UiKitRef.label(
+			"Needs %s" % ", ".join(mats),
+			12, COL_INK_SOFT, {"serif": true, "italic": true,
+				"wrap": true}))
 
 
 func _stat_lines(track: String, cur: Dictionary, nxt: Dictionary) -> void:
@@ -725,10 +888,10 @@ func _requirement_row(item_id: String, needed: int) -> HBoxContainer:
 	row.add_theme_constant_override("separation", 12)
 	var name_label := UiKitRef.label(
 		"%s %s" % ["✓" if enough else "✗", _item_name(item_id)],
-		17, UiKitRef.INK, {"serif": true})
+		15, UiKitRef.INK, {"serif": true})
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
-	row.add_child(UiKitRef.label("%d / %d" % [owned, needed], 17,
+	row.add_child(UiKitRef.label("%d / %d" % [owned, needed], 15,
 		COL_ENOUGH if enough else COL_MISSING, {"bold": true}))
 	return row
 
@@ -745,10 +908,10 @@ func _gold_row(cost: int) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	var name_label := UiKitRef.label("%s Gold" % ("✓" if enough else "✗"),
-		17, UiKitRef.INK, {"serif": true})
+		15, UiKitRef.INK, {"serif": true})
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
-	row.add_child(UiKitRef.label("%d / %d" % [_gold(), cost], 17,
+	row.add_child(UiKitRef.label("%d / %d" % [_gold(), cost], 15,
 		COL_ENOUGH if enough else COL_MISSING, {"bold": true}))
 	return row
 
@@ -769,7 +932,7 @@ func _feedback_row() -> void:
 	var label := UiKitRef.label(_feedback_text, 16,
 		COL_ENOUGH if _feedback_good else COL_MISSING,
 		{"serif": true, "italic": true, "wrap": true})
-	label.custom_minimum_size.y = 44
+	label.custom_minimum_size.y = 28
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_detail_box.add_child(label)
 

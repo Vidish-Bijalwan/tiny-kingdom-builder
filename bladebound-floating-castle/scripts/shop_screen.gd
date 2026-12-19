@@ -116,6 +116,7 @@ signal gold_changed(new_gold: int)
 signal open_failed(vendor_id: String, msg: String)
 
 const EconomyRef = preload("res://scripts/economy.gd")
+const DepthRef = preload("res://scripts/economy_depth.gd")  # Lane S3
 const UiKitRef = preload("res://scripts/ui_kit.gd")
 
 ## Ancient parchment theme: every surface below is built from UiKit
@@ -298,11 +299,13 @@ func confirm() -> Dictionary:
 			return _fail("%s is sold out." % row.name)
 		if int(row.unit_price) < 0:
 			return _fail("%s is not for sale." % row.name)
-		result = EconomyRef.buy(vendor_id, row.item_id, _qty, _gold,
-			_inventory, _reputation)
+		result = _dynamic_trade(row, _qty) if _econ_state() != null \
+			else EconomyRef.buy(vendor_id, row.item_id, _qty, _gold,
+				_inventory, _reputation)
 	else:
-		result = EconomyRef.sell(vendor_id, row.item_id, _qty, _gold,
-			_inventory)
+		result = _dynamic_trade(row, _qty) if _econ_state() != null \
+			else EconomyRef.sell(vendor_id, row.item_id, _qty, _gold,
+				_inventory)
 	result["action"] = tab
 	result["item_id"] = row.item_id
 	result["qty"] = _qty
@@ -325,6 +328,46 @@ func confirm() -> Dictionary:
 	_qty = clampi(_qty, 1, _qty_cap())
 	_refresh()
 	return result
+
+
+## Lane S3: shared economy state from the game, or null = static prices
+## (standalone/tests keep the exact pre-S3 behaviour).
+func _econ_state() -> Variant:
+	if _game != null and "economy_state" in _game:
+		var st = _game.get("economy_state")
+		if st is Dictionary:
+			return DepthRef.ensure_state(st)
+	return null
+
+
+## Buy/sell at the live supply/demand price shown in the row, then let
+## the market react. Same result shape as EconomyRef.buy/sell.
+func _dynamic_trade(row: Dictionary, qty: int) -> Dictionary:
+	var state: Dictionary = _econ_state()
+	var item_id := str(row.item_id)
+	var unit := int(row.unit_price)
+	var name := str(row.name)
+	if tab == "buy":
+		var total := unit * qty
+		if _gold < total:
+			return {"ok": false, "gold": _gold,
+				"msg": "Not enough gold: need %d, have %d." % [total, _gold]}
+		_inventory[item_id] = int(_inventory.get(item_id, 0)) + qty
+		DepthRef.record_trade(state, vendor_id, item_id, qty, "buy")
+		return {"ok": true, "gold": _gold - total, "spent": total,
+			"msg": "Bought %s x%d for %d gold (%s)." % [name, qty, total,
+				DepthRef.trend_label(state, vendor_id, item_id)]}
+	qty = clampi(qty, 1, maxi(1, int(_inventory.get(item_id, 0))))
+	if int(_inventory.get(item_id, 0)) <= 0:
+		return {"ok": false, "gold": _gold, "msg": "You do not carry any."}
+	var earned := unit * qty
+	_inventory[item_id] = int(_inventory[item_id]) - qty
+	if int(_inventory[item_id]) <= 0:
+		_inventory.erase(item_id)
+	DepthRef.record_trade(state, vendor_id, item_id, qty, "sell")
+	return {"ok": true, "gold": _gold + earned, "earned": earned,
+		"msg": "Sold %s x%d for %d gold (%s)." % [name, qty, earned,
+			DepthRef.trend_label(state, vendor_id, item_id)]}
 
 
 ## Rarity is presentation-only (economy.gd has no rarity field): derived
@@ -471,9 +514,14 @@ func _refresh() -> void:
 
 func _rebuild_rows() -> void:
 	_rows.clear()
+	var state = _econ_state()
 	if tab == "buy":
 		for r in EconomyRef.shop_rows(vendor_id, _inventory, _reputation):
-			_rows.append(_enrich(str(r.item_id), int(r.price)))
+			var price := int(r.price)
+			if state != null:
+				price = DepthRef.dynamic_buy_price(state, vendor_id,
+					str(r.item_id), _reputation)
+			_rows.append(_enrich(str(r.item_id), price))
 	else:
 		var ids: Array = []
 		for item_id in _inventory:
@@ -488,8 +536,11 @@ func _rebuild_rows() -> void:
 			return str(EconomyRef.item_def(a).name) \
 				< str(EconomyRef.item_def(b).name))
 		for item_id in ids:
-			_rows.append(_enrich(item_id,
-				EconomyRef.sell_price(vendor_id, item_id)))
+			var sell_unit := EconomyRef.sell_price(vendor_id, item_id)
+			if state != null:
+				sell_unit = DepthRef.dynamic_sell_price(state,
+					vendor_id, item_id)
+			_rows.append(_enrich(item_id, sell_unit))
 	if _selected_id == "" or _selected_row().is_empty():
 		_selected_id = str(_rows[0].item_id) if not _rows.is_empty() else ""
 		_qty = 1
@@ -509,6 +560,10 @@ func _enrich(item_id: String, unit_price: int) -> Dictionary:
 		"stock_left": stock_left,
 		"sold_out": tab == "buy" and stock_left == 0,
 		"tradeable": unit_price >= 0 and not (tab == "buy" and stock_left == 0),
+		"trend": DepthRef.trend_label(_econ_state(), vendor_id, item_id)
+			if _econ_state() != null else "",
+		"market_mult": DepthRef.price_mult(_econ_state(), vendor_id, item_id)
+			if _econ_state() != null else 1.0,
 	}
 
 
@@ -663,6 +718,9 @@ func _refresh_detail() -> void:
 	else:
 		lines.append("Not for sale here." if tab == "buy"
 			else "This keeper will not buy it.")
+	if str(row.get("trend", "")) != "":
+		lines.append("Market:  %s (x%.2f vs base price)" % [
+			str(row.trend), float(row.market_mult)])
 	lines.append("You carry:  ×%d" % int(row.owned))
 	if tab == "buy":
 		lines.append("In stock:  %s" % ("sold out" if row.sold_out

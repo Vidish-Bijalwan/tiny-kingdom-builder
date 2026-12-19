@@ -20,6 +20,7 @@ const BBSaveSystemRef = preload("res://scripts/save_system.gd")
 const UiKitRef = preload("res://scripts/ui_kit.gd")
 const BBShopScreenRef = preload("res://scripts/shop_screen.gd")
 const BBCraftingScreen = preload("res://scripts/crafting_screen.gd")
+const BBEconomyDepthRef = preload("res://scripts/economy_depth.gd")  # Lane S3
 const BBSkillTreeRef = preload("res://scripts/skill_tree.gd")
 const SC = preload("res://scripts/scale_config.gd")
 const Terrain = preload("res://scripts/terrain.gd")
@@ -32,12 +33,14 @@ const WaterFxRef = preload("res://scripts/water_fx.gd")
 const ElementsFxRef = preload("res://scripts/elements_fx.gd")
 const EcosystemRef = preload("res://scripts/ecosystem.gd")
 const EnvRound2Ref = preload("res://scripts/env_round2.gd")  # Lane R1
+const EnvRound3Ref = preload("res://scripts/env_round3.gd")  # Lane S1
 const ContentPackRef = preload("res://scripts/content_pack.gd")  # Lane N2
 const AccessibilityRef = preload("res://scripts/accessibility.gd")  # Lane N3
 const BBHousingRef = preload("res://scripts/housing.gd")  # Lane R3
 const BBSocialRef = preload("res://scripts/social_screens.gd")  # Lane R3
 const BBControllerRef = preload("res://scripts/controller_support.gd")  # Lane R3
 const EnemyAIRef = preload("res://scripts/enemy_ai.gd")  # Lane R2 combat/AI feel
+const BBDungeonRef = preload("res://scripts/dungeon.gd")  # Lane S2 Labyrinth Tower interior
 # Round-4 integration state (surface/calendar/clock/dive/floor edge).
 var surface_fx
 var calendar
@@ -56,6 +59,14 @@ var elements_fx
 var ecosystem
 var env_round2
 var env_round2_counts: Dictionary = {}
+var env_round3
+var env_round3_counts: Dictionary = {}
+# Lane S1: E1 partial APIs consumed live (see _refresh_env_terrain).
+var env_terrain_snapshot: Dictionary = {}
+var _env_footing_factor := 1.0
+var _env_scree_slide := 0.0
+var _env_fog_add := 0.0
+var _env_wind_exposure := 0.4
 var env_terrain_counts: Dictionary = {}
 var env_mist_root: Node3D
 var env_snapshot: Dictionary = {}
@@ -279,6 +290,9 @@ var crafting_screen: CanvasLayer
 var skill_tree
 var skill_mods := {}
 var skill_tree_screen: Control
+# Lane S2: Labyrinth Tower dungeon interior (scripts/dungeon.gd).
+var dungeon
+var tower_door_pos := Vector3(30, 0, -47.4)  # floor-1 tower door (+Z face)
 # Lane R3: housing / guild / friends / controller.
 var housing
 var social
@@ -291,6 +305,9 @@ var rested_until := -1.0
 var controller_profile := ""
 var weapon_tier := 0
 var armor_tier := 0
+# Lane S3: living economy state (dynamic market, gear quality/durability/
+# enchants, player stall, trade contracts). JSON-safe; saved verbatim.
+var economy_state: Dictionary = BBEconomyDepthRef.default_state()
 var anvil_spots: Array = []
 const SHOP_HOUSE_VENDORS := {"General Store": "general",
 	"Blacksmith": "blacksmith", "Tavern": "inn"}
@@ -391,6 +408,9 @@ func _init_swarm_systems() -> void:
 	calendar = BBWorldCalendarRef.new()
 	calendar.set_time_of_day(time_of_day)
 	weather.day = calendar.day_of_year()
+	BBEconomyDepthRef.ensure_state(economy_state)
+	if int(economy_state.day) == 0:
+		economy_state["day"] = calendar.day_of_year()  # fresh market = base prices
 	clock_hud = BBWorldCalendarRef.build_clock_hud(hud_layer,
 		{"y_offset": 134.0, "width": 330.0, "height": 104.0})
 	clock_hud.set_calendar(calendar, weather.current, floor_num)
@@ -448,6 +468,14 @@ func _init_swarm_systems() -> void:
 	# Lane R3: housing + social state; panels built on open.
 	housing = BBHousingRef.new()
 	social = BBSocialRef.new()
+	# Lane S2: dungeon node (interior builds lazily on first entry).
+	dungeon = BBDungeonRef.new()
+	add_child(dungeon)
+	dungeon.boss_gate_opened.connect(_spawn_dungeon_boss)
+	dungeon.boss_cleared.connect(func() -> void:
+		_show_message("DUNGEON BOSS DEFEATED! The boss chest is unsealed.")
+		_chat_system("The Labyrinth Tower boss has fallen to %s!" % player_name)
+		_play_sfx("victory"))
 	controller_profile = BBControllerRef.connected_profile()
 	if controller_profile != "":
 		_chat_system("Controller connected (%s layout). Housing %s · Guild %s."
@@ -456,7 +484,7 @@ func _init_swarm_systems() -> void:
 	# Opening main quest is accepted only after onboarding (blacksmith
 	# -> 3 starter skeletons); boss stays late-chain (mq10).
 	_update_objective()
-	_chat_system("Quest log [J] · Pause [Esc] · Help [F1] · FPS [F3] · Dodge [Alt]")
+	_chat_system("Quest log [J] · Stall [B] · Trade contract [T] · Pause [Esc] · Help [F1]")
 
 
 func _mod(key: String) -> float:
@@ -478,9 +506,97 @@ func _build_anvil(pos: Vector3) -> void:
 	colliders.append({"pos": pos, "radius": 0.95})
 
 
+## Lane S3: advance dynamic market + stall trading to the calendar day.
+func _economy_daily_tick() -> void:
+	if not calendar:
+		return
+	var res: Dictionary = BBEconomyDepthRef.simulate_day(
+		economy_state, calendar.day_of_year())
+	for headline in res.events:
+		_chat_system("Market: " + str(headline))
+	var stall_res: Dictionary = res.stall
+	if int(stall_res.sales) > 0:
+		_chat_system("Your stall sold %d item(s) for %d gold — [B] to collect."
+			% [int(stall_res.sales), int(stall_res.earned)])
+		_show_message("Stall sales: +%d gold in the till." % int(stall_res.earned))
+
+
+## [B] Player stall: near a village, open + list material/food stacks at
+## local fair price +15%; press again to collect the till and close
+## (unsold goods return). Sales happen on the daily tick.
+func _toggle_stall() -> void:
+	BBEconomyDepthRef.ensure_state(economy_state)
+	if bool(economy_state.stall.open):
+		var collected: Dictionary = BBEconomyDepthRef.collect_till(
+			economy_state, gold)
+		gold = int(collected.gold)
+		var closed: Dictionary = BBEconomyDepthRef.close_stall(
+			economy_state, inventory)
+		_show_message("%s %s" % [str(collected.msg), str(closed.msg)])
+		_chat_system(str(collected.msg))
+		_update_hud()
+		return
+	var village_id := BBEconomyDepthRef.nearest_village(player.position)
+	var village: Dictionary = BBEconomyDepthRef.VILLAGES[village_id]
+	if player.position.distance_to(village.pos) > 95.0:
+		_show_message("Set up your stall in a village market square.")
+		return
+	_economy_daily_tick()
+	var opened: Dictionary = BBEconomyDepthRef.open_stall(
+		economy_state, village_id)
+	if not bool(opened.ok):
+		_show_message(str(opened.msg))
+		return
+	var vendor_id: String = village.vendors[0]
+	var listed := 0
+	for item_id in inventory.keys():
+		var def: Dictionary = BBEconomyRef.item_def(str(item_id))
+		if def.is_empty() or str(def.kind) not in ["material", "food"]:
+			continue
+		var fair := BBEconomyDepthRef.dynamic_sell_price(
+			economy_state, vendor_id, str(item_id))
+		var price := maxi(1, int(round(float(fair) * 1.15)))
+		var res: Dictionary = BBEconomyDepthRef.list_item(economy_state,
+			inventory, str(item_id), int(inventory[item_id]), price)
+		if bool(res.ok):
+			listed += 1
+			_chat_system(str(res.msg))
+	_show_message("Stall open in %s — %d listing(s). Sales land daily; [B] collects."
+		% [str(village.name), listed] if listed > 0 else
+		"Stall open in %s, but you carry no materials/food to sell."
+		% str(village.name))
+	_update_hud()
+
+
+## [T] Trade contracts: accept near a village, deliver at the destination.
+func _trade_contract_key() -> void:
+	BBEconomyDepthRef.ensure_state(economy_state)
+	var village_id := BBEconomyDepthRef.nearest_village(player.position)
+	var village: Dictionary = BBEconomyDepthRef.VILLAGES[village_id]
+	if player.position.distance_to(village.pos) > 95.0:
+		_show_message("Trade contracts are posted in village squares.")
+		return
+	var day: int = calendar.day_of_year() if calendar else 1
+	if economy_state.trade.active.is_empty():
+		var res: Dictionary = BBEconomyDepthRef.accept_contract(
+			economy_state, day)
+		_show_message(str(res.msg))
+		_chat_system(str(res.msg))
+	else:
+		var res2: Dictionary = BBEconomyDepthRef.deliver_contract(
+			economy_state, inventory, village_id, day, gold)
+		gold = int(res2.get("gold", gold))
+		_show_message(str(res2.msg))
+		if bool(res2.ok):
+			stats.gold_earned = int(stats.gold_earned) + int(res2.earned)
+			_play_sfx("loot_coin")
+	_update_hud()
+
+
 func _open_crafting(mode: String, spot: Dictionary = {}) -> void:
 	if not crafting_screen:
 		return
+	_economy_daily_tick()
 	inventory_layer.visible = false
 	skills_layer.visible = false
 	if skill_tree_screen:
@@ -900,6 +1016,74 @@ func _build_env_lanes(avoid: Array, height_fn: Callable) -> void:
 	add_child(env_round2)
 	colliders.append_array(env_round2.build())
 	env_round2_counts = env_round2.summary()
+	# Lane S1 environment round 3: 78 authored sites (terrain/ground/
+	# water/weather/vegetation/sky/particles/bird audio), culled.
+	env_round3 = EnvRound3Ref.new()
+	add_child(env_round3)
+	colliders.append_array(env_round3.build())
+	env_round3_counts = env_round3.summary()
+
+
+## Lane S1: consume the 12 E1 partial data APIs at the player (2 Hz).
+## Strata/habitat/footing/scree/wind/shade/snow/soil/microclimate/
+## audio-cues/passes/feature-points drive movement speed + scree
+## slide, grass sway, wetness drying, snowline, fog, ambience mix and
+## map markers. Snapshot kept for QA/map/audio consumers.
+func _refresh_env_terrain(season: String) -> void:
+	if not player:
+		return
+	var px := player.position.x
+	var pz := player.position.z
+	var season01: float = {"winter": 1.0, "autumn": 0.65, "spring": 0.45,
+		"summer": 0.05}.get(season, 0.45)
+	var sun_dir := Vector3(0.4, 0.8, 0.3)
+	if sun_light:
+		sun_dir = -sun_light.global_transform.basis.z
+	var strata: Dictionary = Terrain.strata_band_at(px, pz)
+	var footing: Dictionary = Terrain.footing_at(px, pz)
+	var micro: Dictionary = Terrain.microclimate_at(px, pz)
+	var snow_depth := Terrain.snow_depth_at(px, pz, season01)
+	var soil := Terrain.soil_moisture_at(px, pz)
+	_env_wind_exposure = Terrain.wind_exposure(px, pz)
+	_env_scree_slide = Terrain.scree_slide_factor(px, pz)
+	var slope := Terrain.slope_deg_at(px, pz)
+	var strata_adj := 0.97 + float(strata.get("hardness", 0.5)) * 0.05 \
+		if slope > 18.0 else 1.0
+	_env_footing_factor = clampf(
+		lerpf(1.0, float(footing.get("factor", 1.0)), 0.65)
+		* (1.0 - snow_depth * 0.08) * (1.0 - soil * _env_wetness * 0.06)
+		* strata_adj, 0.68, 1.02)
+	var dawn_f := clampf(1.0 - absf(time_of_day - 0.27) / 0.12, 0.0, 1.0)
+	_env_fog_add = float(micro.get("mist_likelihood", 0.0)) * 0.0011 \
+		* clampf(dawn_f + (0.5 if bool(micro.get("frost_pocket", false))
+			else 0.0), 0.0, 1.0)
+	var passes: Array = Terrain.passes_data()
+	var nearest_pass := {}
+	var nearest_d := INF
+	for pass_def in passes:
+		var d := Vector2(px, pz).distance_to(
+			Vector2(pass_def.pos.x, pass_def.pos.z))
+		if d < nearest_d:
+			nearest_d = d
+			nearest_pass = pass_def
+	var chunk := Vector2i(floori(px / 40.0), floori(pz / 40.0))
+	env_terrain_snapshot = {
+		"strata_band": strata.get("band", 0),
+		"strata_hardness": strata.get("hardness", 0.5),
+		"habitat": Terrain.habitat_at(px, pz),
+		"footing_factor": _env_footing_factor,
+		"footing_reason": footing.get("reason", "firm"),
+		"scree_slide": _env_scree_slide,
+		"wind_exposure": _env_wind_exposure,
+		"shade": Terrain.shade_factor(px, pz, sun_dir),
+		"snow_depth": snow_depth, "soil_moisture": soil,
+		"temp_offset_c": micro.get("temp_offset_c", 0.0),
+		"frost_pocket": micro.get("frost_pocket", false),
+		"mist_likelihood": micro.get("mist_likelihood", 0.0),
+		"audio_cues": Terrain.env_audio_cues(px, pz),
+		"passes": passes, "nearest_pass": nearest_pass,
+		"nearest_pass_dist": nearest_d,
+		"feature_points": Terrain.env_feature_points(chunk)}
 
 
 ## 2 Hz environment context: weather/calendar -> elements snapshot,
@@ -918,6 +1102,7 @@ func _update_env_context(step: float, force: bool,
 	if wp.is_empty() and weather:
 		wp = weather.params(biome, floor_num, time_of_day)
 	_env_rain01 = float(wp.get("rain01", wp.get("rain_amount", 0.0)))
+	_refresh_env_terrain(season)
 	if elements_fx:
 		env_snapshot = elements_fx.set_context({
 			"weather_state": state, "biome": biome, "floor_num": floor_num,
@@ -938,8 +1123,8 @@ func _update_env_context(step: float, force: bool,
 		var grass_mat := WV.grass_material()
 		if grass_mat:
 			grass_mat.set_shader_parameter("wind_strength",
-				clampf(0.05 + float(sway.get("grass_sway_amp", 0.06)) * 1.6,
-					0.04, 0.34))
+				clampf((0.05 + float(sway.get("grass_sway_amp", 0.06)) * 1.6)
+					* (0.7 + 0.6 * _env_wind_exposure), 0.04, 0.4))
 			grass_mat.set_shader_parameter("wind_speed",
 				clampf(float(sway.get("grass_sway_freq", 1.3)), 0.7, 3.2))
 	# Terrain weather/season hooks (E1): wetness soaks in rain, dries
@@ -948,7 +1133,14 @@ func _update_env_context(step: float, force: bool,
 		_env_wetness = clampf(_env_wetness + _env_rain01 * step / 20.0,
 			0.0, 1.0)
 	else:
-		_env_wetness = clampf(_env_wetness - step / 170.0, 0.0, 1.0)
+		# Drying rate: wind + sun exposure dry faster; shade/moist soil
+		# (E1 shade + soil-moisture APIs) keeps ground wet longer.
+		var dry_div := (170.0 * (0.55 + _env_wind_exposure * 0.7
+			+ (1.0 - float(env_terrain_snapshot.get("shade", 0.5))) * 0.45)
+			* (1.0 - float(env_terrain_snapshot.get("soil_moisture", 0.4))
+				* 0.35))
+		_env_wetness = clampf(_env_wetness - step / maxf(dry_div, 40.0),
+			0.0, 1.0)
 	Terrain.set_wetness(_env_wetness)
 	var snowline := 30.0
 	match season:
@@ -960,6 +1152,11 @@ func _update_env_context(step: float, force: bool,
 			snowline = 27.0
 	if state == "storm":
 		snowline -= 3.0
+	# Local snow depth + frost-pocket cold (E1 APIs) pull the visible
+	# snowline down around the player.
+	snowline -= float(env_terrain_snapshot.get("snow_depth", 0.0)) * 1.6
+	if bool(env_terrain_snapshot.get("frost_pocket", false)):
+		snowline -= 1.5
 	Terrain.set_snowline(snowline)
 	var season_tints := {
 		"spring": Color(0.96, 1.07, 0.93), "summer": Color(1.05, 1.02, 0.89),
@@ -974,6 +1171,12 @@ func _update_env_context(step: float, force: bool,
 		env_round2.set_context({"season": season,
 			"weather_state": state, "rain01": _env_rain01,
 			"time_of_day": time_of_day, "wetness": _env_wetness,
+			"focus": player.position if player else Vector3.ZERO})
+	if env_round3:
+		env_round3.set_context({"season": season,
+			"weather_state": state, "rain01": _env_rain01,
+			"time_of_day": time_of_day, "wetness": _env_wetness,
+			"wind_exposure": _env_wind_exposure,
 			"focus": player.position if player else Vector3.ZERO})
 	if force:
 		_env_timer = 0.0
@@ -1021,6 +1224,7 @@ func _build_floor_edge_and_tower() -> void:
 			return Terrain.height(pos.x, pos.z)})
 	var tower_pos := Vector3(30, 0, -56)
 	tower_pos.y = Terrain.height(tower_pos.x, tower_pos.z)
+	tower_door_pos = tower_pos + Vector3(0, 0, 8.6)  # Lane S2 door [E]
 	var tower: Dictionary = BBFloorThemesRef.build_labyrinth_tower(
 		self, tower_pos, {"floor": 1, "scale": 0.8})
 	colliders.append_array(tower.get("colliders", []))
@@ -1034,6 +1238,8 @@ func _build_floor_edge_and_tower() -> void:
 ## plane -> existing death flow. Open-world terrain normally catches
 ## the player long before this; it is the safety net for true falls.
 func _check_fall_death() -> void:
+	if dungeon and dungeon.active:
+		return  # Lane S2: interior is far from the island edge
 	if dead or _fall_death_done or game_state != "playing" or not player:
 		return
 	var centre := Vector3(0, 0, 8) if floor_num == 1 else \
@@ -1589,7 +1795,8 @@ func _build_floor_zone(n: int) -> Dictionary:
 	colliders.append_array(ftower.get("colliders", []))
 	colliders.append({"pos": centre + ftower_pos, "radius": 6.5})
 	var zone := {"center": centre, "portal_pos": gate_pos, "portal_node": portal,
-		"return_pos": centre + Vector3(10, 0, 38), "spawn_pos": centre + Vector3(0, 0, 34)}
+		"return_pos": centre + Vector3(10, 0, 38), "spawn_pos": centre + Vector3(0, 0, 34),
+		"tower_door_pos": centre + ftower_pos + Vector3(0, 0, 7.6)}
 	floor_zones[n] = zone
 	return zone
 
@@ -2009,6 +2216,13 @@ func _aim_direction() -> Vector3:
 # ---- Interaction ---------------------------------------------------------------
 
 func _nearest_interact() -> Dictionary:
+	# Lane S2: inside the dungeon its interactables own [E]; outside,
+	# the tower door offers entry (priority over the nearby plaque).
+	if dungeon and dungeon.active:
+		return dungeon.nearest_interact(player.position)
+	if dungeon and player.position.distance_to(_dungeon_tower_door_pos()) < 3.6:
+		return {"kind": "dungeon_enter",
+			"prompt": "[E] Enter the Labyrinth Tower"}
 	var best: Dictionary = {}
 	var best_dist := 3.6
 	for house in houses:
@@ -2194,6 +2408,10 @@ func _interact() -> void:
 							audio.play_ui("quest_complete")
 						_update_objective()
 						_update_hud()
+		"dungeon_enter":
+			_enter_dungeon()
+		"dungeon":
+			_dungeon_interact()
 		"door":
 			var house: Dictionary = target.house
 			house.door_target = 0.0 if house.door_target > 0.5 else 1.0
@@ -2227,6 +2445,7 @@ func _interact() -> void:
 			skills_layer.visible = false
 			if skill_tree_screen:
 				skill_tree_screen.visible = false
+			_economy_daily_tick()
 			shop_screen.open(target.vendor_id, self)
 			_refresh_panel_hud()
 		"gate":
@@ -2246,6 +2465,155 @@ func _interact() -> void:
 				_play_sfx("loot_gem", 1.2)
 				_spawn_xp_orbs(animal.node.position, 5)
 				_show_message("You pet the %s. +5 XP" % animal.data.species)
+
+
+# ---- Lane S2: Labyrinth Tower dungeon -----------------------------------------
+# dungeon.gd owns layout/keys/chests/traps/fog/loot tables; these hooks
+# own the player teleport, loot granting and guard/boss enemies.
+
+func _dungeon_tower_door_pos() -> Vector3:
+	if floor_num > 1 and floor_zones.has(floor_num) \
+			and floor_zones[floor_num].has("tower_door_pos"):
+		return floor_zones[floor_num].tower_door_pos
+	return tower_door_pos
+
+
+func _enter_dungeon() -> void:
+	if not dungeon or dungeon.active:
+		return
+	var return_at := _dungeon_tower_door_pos() + Vector3(0, 0, 1.6)
+	var result: Dictionary = dungeon.enter(floor_num, return_at)
+	_clear_dungeon_enemies()
+	player.position = result.spawn
+	player.rotation.y = PI  # face into the hall (north)
+	cam_yaw = 0.0
+	cam_pitch = 0.32
+	cam_pos = Vector3.ZERO
+	move_velocity = Vector3.ZERO
+	vertical_vel = 0.0
+	grounded = true
+	_spawn_dungeon_guards(1)
+	_play_sfx("door_open_1", 0.7)
+	if audio:
+		audio.set_music_context("night")  # shrine loop = dungeon mood
+	_show_message(str(result.get("msg", "")))
+	_chat_system("Entered the Labyrinth Tower (Floor %d). Keys open the way up." % floor_num)
+	_update_minimap()
+
+
+func _dungeon_interact() -> void:
+	if not dungeon:
+		return
+	var result: Dictionary = dungeon.interact(player.position)
+	var msg := str(result.get("msg", ""))
+	if msg != "":
+		_show_message(msg)
+	if not bool(result.get("ok", false)):
+		_play_sfx("ui_click", 0.8)
+		return
+	match str(result.get("action", "")):
+		"chest":
+			_apply_dungeon_loot(result.get("loot", {}))
+			_play_sfx("loot_gem", 0.9)
+		"key":
+			_play_sfx("loot_gem", 1.3)
+			_chat_system(msg)
+		"door", "boss_gate":
+			_play_sfx("door_open_1", 0.6)
+			shake = maxf(shake, 0.25)
+		"stairs_up", "stairs_down":
+			_clear_dungeon_enemies()
+			player.position = result.spawn
+			player.rotation.y = PI
+			cam_yaw = 0.0
+			cam_pos = Vector3.ZERO
+			move_velocity = Vector3.ZERO
+			grounded = true
+			_spawn_dungeon_guards(dungeon.current_level)
+			_play_sfx("levelup", 0.7)
+		"exit", "return_crystal":
+			_clear_dungeon_enemies()
+			player.position = result.spawn
+			player.rotation.y = 0.0
+			cam_yaw = PI
+			cam_pos = Vector3.ZERO
+			move_velocity = Vector3.ZERO
+			grounded = true
+			_play_sfx("door_open_1", 0.8)
+			if audio:
+				audio.set_music_context("town")
+	_update_hud()
+	_update_minimap()
+
+
+func _apply_dungeon_loot(loot: Dictionary) -> void:
+	if loot.is_empty():
+		return
+	var gained_gold := int(loot.get("gold", 0))
+	gold += gained_gold
+	stats.gold_earned = int(stats.gold_earned) + gained_gold
+	_add_xp(int(loot.get("xp", 0)))
+	var parts: Array = ["%d gold" % gained_gold,
+		"%d XP" % int(loot.get("xp", 0))]
+	var items: Dictionary = loot.get("items", {})
+	for item_id in items:
+		var count := int(items[item_id])
+		inventory[item_id] = int(inventory.get(item_id, 0)) + count
+		if item_id == "hp_potion":
+			hp_potions += count
+			inventory[item_id] = hp_potions
+		elif item_id == "mp_potion":
+			mp_potions += count
+			inventory[item_id] = mp_potions
+		var def: Dictionary = BBEconomyRef.item_def(str(item_id))
+		parts.append("%s x%d" % [str(def.get("name", item_id)), count])
+		if quests:
+			_quest_events(quests.on_collect(str(item_id), count))
+	_show_message("Chest loot: " + ", ".join(parts))
+	_chat_system("Dungeon chest: " + ", ".join(parts))
+	_burst(player.position + Vector3(0, 1.4, 0), Color(1.0, 0.85, 0.35))
+
+
+func _spawn_dungeon_guards(level: int) -> void:
+	if not dungeon:
+		return
+	for spec in dungeon.guard_spawns(level):
+		# wild=true: no field respawn timer when a guard dies.
+		var enemy := _spawn_enemy(false, spec.pos, float(spec.mult), true)
+		enemy["dungeon"] = true
+		enemy["home"] = spec.pos
+
+
+func _spawn_dungeon_boss() -> void:
+	if not dungeon or dungeon.boss_spawned or dungeon.boss_cleared_flag:
+		return
+	dungeon.boss_spawned = true
+	var mult := 2.6 * (1.0 + 0.6 * float(floor_num - 1))
+	var boss := _spawn_enemy(true, dungeon.boss_spawn_pos(), mult, true)
+	boss["dungeon"] = true
+	boss["dungeon_boss"] = true
+	boss["home"] = dungeon.boss_spawn_pos()
+	_show_message("THE TOWER WARDEN AWAKENS!")
+	_chat_system("The Tower Warden guards the boss chest. Good luck, climber.")
+	if audio:
+		audio.set_music_context("boss")
+
+
+func _clear_dungeon_enemies() -> void:
+	var keep: Array = []
+	for enemy in enemies:
+		if enemy.get("dungeon", false):
+			if is_instance_valid(enemy.node):
+				enemy.node.queue_free()
+			if enemy.has("bar_root") and is_instance_valid(enemy.bar_root):
+				enemy.bar_root.queue_free()
+			if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+				enemy.telegraph.finish()
+		else:
+			keep.append(enemy)
+	enemies = keep
+	if locked_target.get("dungeon", false):
+		locked_target = {}
 
 
 # ---- Character / weapon / shield / helmet registries -------------------------
@@ -3510,6 +3878,18 @@ func _map_points(for_minimap := false) -> Array:
 		points.append({"pos": cave.pos, "w": Vector2(cave.pos.x, cave.pos.z),
 			"color": Color(0.75, 0.6, 0.45), "kind": "cave",
 			"label": cave.name, "big": true})
+	for pass_def in env_terrain_snapshot.get("passes", []):
+		points.append({"pos": pass_def.pos,
+			"w": Vector2(pass_def.pos.x, pass_def.pos.z),
+			"color": Color(0.85, 0.8, 0.95), "kind": "pass",
+			"label": pass_def.name, "big": true})
+	for feat in env_terrain_snapshot.get("feature_points", []):
+		if str(feat.get("kind", "")) in ["spring", "arch_site", "hoodoo"]:
+			points.append({"pos": feat.pos,
+				"w": Vector2(feat.pos.x, feat.pos.z),
+				"color": Color(0.6, 0.9, 0.85), "kind": feat.kind,
+				"label": str(feat.kind).replace("_site", "").capitalize(),
+				"big": false})
 	points.append({"pos": Vector3(120, 0, 345), "w": Vector2(120, 345),
 		"color": Color(0.35, 0.65, 0.95), "kind": "lake",
 		"label": "Mirror Lake", "big": true})
@@ -3537,8 +3917,13 @@ func _update_minimap() -> void:
 	if not minimap_canvas or game_state != "playing":
 		return
 	minimap_canvas.center = Vector2(player.position.x, player.position.z)
-	minimap_canvas.map_scale = 92.0 / 280.0
-	minimap_canvas.points = _map_points(true)
+	if dungeon and dungeon.active:
+		# Lane S2: dungeon fog-of-war points, tighter scale.
+		minimap_canvas.map_scale = 92.0 / 90.0
+		minimap_canvas.points = dungeon.minimap_points()
+	else:
+		minimap_canvas.map_scale = 92.0 / 280.0
+		minimap_canvas.points = _map_points(true)
 	minimap_canvas.player_pos = minimap_canvas.center
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	minimap_canvas.facing = atan2(facing.x, -facing.z)
@@ -4025,7 +4410,9 @@ func _hurt_player(amount: float, from_dir: Vector3) -> void:
 		shake_rig.add(clampf(0.3 + amount / 55.0, 0.3, 0.85), from_dir)
 		hurt_flash_alpha = clampf(0.3 + amount / 90.0, 0.3, 0.62)
 		_hitstop_kind("hurt", amount)
-	dealt = maxf(1.0, dealt - float(BBEconomyRef.UPGRADE_TIERS[clampi(armor_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].defense_bonus))
+	var _ward: Dictionary = BBEconomyDepthRef.enchant_effect(economy_state, "armour")
+	dealt = maxf(1.0, dealt - float(BBEconomyRef.UPGRADE_TIERS[clampi(armor_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].defense_bonus) * BBEconomyDepthRef.gear_effectiveness(economy_state, "armour") - (float(_ward.value) if str(_ward.stat) == "ward_flat" else 0.0))
+	BBEconomyDepthRef.wear_gear(economy_state, "armour", 0.5)
 	player_hp -= dealt
 	knockback_vel = from_dir.normalized() * (2.0 if blocking else 5.5)
 	_damage_number(player.position + Vector3(0, 2.7, 0), dealt, Color(1.0, 0.35, 0.3))
@@ -4816,14 +5203,16 @@ func _toggle_inventory() -> void:
 	skills_layer.visible = false
 	if open:
 		var _c := _current_character()
-		inventory_label.text = "◆ INVENTORY\n\n%s · Lv%d · Floor %d\n◉ Gold: %d\n\n✚ HP Potions [4]: x%d\n◆ MP Potions [5]: x%d\n\n⚔ Weapon: %s\n◈ Shield: %s\n▲ Helmet: %s\n◆ Cape: %s · Pauldrons: %s\n\nHP %d/%d · MP %d/%d · XP %d/%d\n\n[I] Close" % [
+		inventory_label.text = "◆ INVENTORY\n\n%s · Lv%d · Floor %d\n◉ Gold: %d\n\n✚ HP Potions [4]: x%d\n◆ MP Potions [5]: x%d\n\n⚔ Weapon: %s\n◈ Shield: %s\n▲ Helmet: %s\n◆ Cape: %s · Pauldrons: %s\n\nHP %d/%d · MP %d/%d · XP %d/%d\n\n%s\n[B] Stall · [T] Contract · [I] Close" % [
 			player_name, level, floor_num, gold, hp_potions, mp_potions,
 			WEAPON_REGISTRY[appearance.weapon].name,
 			SHIELD_REGISTRY[appearance.shield].name,
 			HELMET_REGISTRY[appearance.helmet].name,
 			"On" if appearance.cape == 1 else "Off",
 			"On" if appearance.pauldrons == 1 else "Off",
-			int(player_hp), int(player_max_hp), int(mana), int(mana_max), xp, xp_next]
+			int(player_hp), int(player_max_hp), int(mana), int(mana_max), xp, xp_next,
+			"\n".join(PackedStringArray(
+				BBEconomyDepthRef.summary_lines(economy_state)))]
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
 	_refresh_panel_hud()
 
@@ -6808,7 +7197,16 @@ func _process(delta: float) -> void:
 		_update_horse(delta)
 		_update_aim()
 		_update_houses(delta)
-		_update_chunks(delta)
+		if dungeon and dungeon.active:
+			for ev in dungeon.update(delta, player.position):
+				if str(ev.get("type", "")) == "trap_hit":
+					var from_pos: Vector3 = ev.get("from", player.position)
+					_hurt_player(float(ev.get("damage", 8.0)),
+						(player.position - from_pos).normalized())
+				elif str(ev.get("type", "")) == "message":
+					_show_message(str(ev.get("text", "")))
+		else:
+			_update_chunks(delta)
 		_update_loot(delta)
 		_update_xp_orbs(delta)
 		_interact_timer -= delta
@@ -6911,12 +7309,28 @@ func _update_swarm(delta: float) -> void:
 		_update_env_context(0.5, false, wp, biome.name)
 		if environment_ref:
 			environment_ref.fog_density = lerpf(environment_ref.fog_density,
-				0.0035 + float(wp.get("fog_density_add", 0.0)), 0.4)
+				0.0035 + float(wp.get("fog_density_add", 0.0))
+				+ _env_fog_add, 0.4)
 		if rain_particles:
 			weather.configure_rain(rain_particles, wp, player.position)
 		if audio:
 			var day_f := clampf(sin((time_of_day - 0.25) * TAU) * 2.2 + 0.25, 0.0, 1.0)
-			audio.set_ambience(day_f, 0.6, 60.0, float(wp.get("rain01", 0.0)),
+			# Habitat + audio cues (E1 APIs) shape the ambience mix:
+			# forest floor raises birds/wind, water cues set river gain.
+			var habitat := str(env_terrain_snapshot.get("habitat", "meadow"))
+			var forest01: float = {"forest_floor": 0.95, "bog": 0.7,
+				"flower_meadow": 0.55, "meadow": 0.5, "shore": 0.35,
+				"dry_scrub": 0.25, "dry_dune": 0.1, "scree": 0.15,
+				"alpine_rock": 0.1, "snowfield": 0.05,
+				"open_water": 0.2}.get(habitat, 0.5)
+			var water_dist := 60.0
+			for cue in env_terrain_snapshot.get("audio_cues", []):
+				if str(cue.get("cue", "")) in ["river_flow", "shore_lap",
+						"waterfall", "spring_trickle"]:
+					water_dist = minf(water_dist,
+						(1.0 - float(cue.get("gain", 0.0))) * 45.0)
+			audio.set_ambience(day_f, forest01, water_dist,
+				float(wp.get("rain01", 0.0)),
 				not inside_house.is_empty())
 			audio.check_bell(time_of_day, Vector3(0, 8, 16))
 			var ctx := "town"
@@ -6935,6 +7349,7 @@ func _update_swarm(delta: float) -> void:
 			_bounty_day = calendar.day_of_year()
 			quests.refresh_bounty_board(_bounty_day)
 			_chat_system("A new day — the bounty board has fresh posters.")
+			_economy_daily_tick()
 			if housing:
 				for rent_event in housing.tick_day():
 					_chat_system(str(rent_event))
@@ -6955,6 +7370,8 @@ func _update_swarm(delta: float) -> void:
 
 func _nearby_colliders(pos: Vector3) -> Array:
 	var result: Array = []
+	if dungeon and dungeon.active:
+		result.append_array(dungeon.colliders_for_current())
 	for collider in colliders:
 		if collider.pos.distance_squared_to(pos) < 1600.0:
 			result.append(collider)
@@ -7082,9 +7499,13 @@ func _update_player(delta: float) -> void:
 		var speed := (SC.SPRINT_SPEED if sprinting else SC.RUN_SPEED) * action_slow * speed_mult \
 			* (0.3 if snare_timer > 0.0 else 1.0) * (0.45 if blocking else 1.0) \
 			* (1.85 if mounted else 1.0)
-		speed *= Terrain.slope_speed_factor(player.position.x, player.position.z, Vector2(move.x, move.z)) if not mounted else 1.0
-		if surface_fx and inside_house.is_empty():
+		var in_dungeon: bool = dungeon != null and dungeon.active
+		speed *= Terrain.slope_speed_factor(player.position.x, player.position.z, Vector2(move.x, move.z)) if not mounted and not in_dungeon else 1.0
+		if surface_fx and inside_house.is_empty() and not in_dungeon:
 			speed *= surface_fx.speed_factor_at(player.position)
+		if inside_house.is_empty() and not in_dungeon:
+			# E1 footing (bog/scree/sand/snow/strata) from 2 Hz snapshot.
+			speed *= _env_footing_factor
 		target_velocity = move * speed
 		var turn_rate := 11.0 if sprinting else 9.0
 		var face_dir := forward if aiming else move
@@ -7124,11 +7545,19 @@ func _update_player(delta: float) -> void:
 	if surface_fx and grounded and not mounted and inside_house.is_empty():
 		move_velocity += surface_fx.slope_slide(
 			Terrain.normal_at(player.position.x, player.position.z)) * delta
+	if grounded and not mounted and inside_house.is_empty() \
+			and _env_scree_slide > 0.03:
+		# Loose scree creeps downhill underfoot (E1 scree slide API).
+		var sn := Terrain.normal_at(player.position.x, player.position.z)
+		var down := Vector3.DOWN - sn * sn.dot(Vector3.DOWN)
+		if down.length_squared() > 0.0001:
+			move_velocity += down.normalized() * _env_scree_slide \
+				* 3.2 * delta
 	player.position += move_velocity * delta
 	var speed_now := move_velocity.length()
 	_smoothed_speed = lerpf(_smoothed_speed, speed_now, 1.0 - exp(-7.0 * delta))
 	# Jump (Space) with gravity on terrain / house floor.
-	var ground_y := SC.HOUSE_FLOOR_Y if not inside_house.is_empty() else Terrain.ground_height(player.position.x, player.position.z, player.position.y)
+	var ground_y: float = dungeon.floor_y_at(player.position) if dungeon and dungeon.active else (SC.HOUSE_FLOOR_Y if not inside_house.is_empty() else Terrain.ground_height(player.position.x, player.position.z, player.position.y))
 	if grounded and Input.is_key_pressed(KEY_SPACE) and not mounted:
 		grounded = false
 		vertical_vel = SC.JUMP_VEL
@@ -7154,7 +7583,7 @@ func _update_player(delta: float) -> void:
 			player.position.y = ground_y
 	# Swimming: chest-deep water slows + bobs; E2 river current pushes
 	# the swimmer downstream (scaled by depth so wading barely drifts).
-	if not mounted and inside_house.is_empty():
+	if not mounted and inside_house.is_empty() and not (dungeon and dungeon.active):
 		var depth := Terrain.swim_depth(player.position)
 		if depth > 0.55 and grounded:
 			player.position.y = Terrain.water_level_at(player.position.x, player.position.z) - 0.55 + sin(elapsed * 2.2) * 0.08
@@ -7400,7 +7829,12 @@ func _attack() -> void:
 		var reach := 3.4 if enemy.boss else 2.7
 		if to_enemy.length() < reach and facing.dot(to_enemy.normalized()) > 0.25:
 			hit_any = true
-			var damage := (16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)) * float(BBEconomyRef.UPGRADE_TIERS[clampi(weapon_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].damage_mult)
+			var damage := (16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)) * float(BBEconomyRef.UPGRADE_TIERS[clampi(weapon_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].damage_mult) * BBEconomyDepthRef.gear_effectiveness(economy_state, "weapon")
+			var _ench: Dictionary = BBEconomyDepthRef.enchant_effect(economy_state, "weapon")
+			if str(_ench.stat) in ["burn_dps", "chain_damage"]:
+				damage += float(_ench.value)
+			elif str(_ench.stat) == "lifesteal_pct":
+				player_hp = minf(player_max_hp, player_hp + damage * float(_ench.value))
 			_damage_enemy(enemy, damage, to_enemy.normalized() * 0.8,
 				Color(0.95, 0.8, 0.35))
 	for animal in animals.duplicate():
@@ -7410,6 +7844,10 @@ func _attack() -> void:
 			hit_any = true
 			_damage_animal(animal, 16.0 + level * 4.0)
 	if hit_any:
+		var _dur_before := float(BBEconomyDepthRef.gear(economy_state, "weapon").durability)
+		var _dur_after := BBEconomyDepthRef.wear_gear(economy_state, "weapon", 0.35)
+		if _dur_before >= 25.0 and _dur_after < 25.0:
+			_show_message("Your weapon is falling apart — repair it at a smithy!")
 		_play_sfx("hit_metal")
 	_update_hud()
 
@@ -7454,6 +7892,11 @@ func _kill_enemy(enemy: Dictionary, credited := true) -> void:
 		_show_message("%s defeated! +%d XP — the villages will sing of this." % [
 			enemy.villain.name, enemy.xp])
 		_chat_system("%s has fallen to %s!" % [enemy.villain.name, player_name])
+	elif enemy.boss and enemy.get("dungeon_boss", false):
+		# Lane S2: tower boss — unseal the boss chest, never the portal.
+		if dungeon:
+			dungeon.mark_boss_cleared()
+		_update_hud()
 	elif enemy.boss:
 		bosses_defeated[floor_num] = true
 		portal_open = true
@@ -7654,7 +8097,7 @@ func _update_enemies(delta: float) -> void:
 				_play_anim(enemy.anim, "1H_Melee_Attack_Chop", 0.55)
 		elif enemy.attack_cd < 0.75:
 			_play_anim(enemy.anim, "Idle")
-		node.position.y = Terrain.ground_height(node.position.x, node.position.z, node.position.y)
+		node.position.y = dungeon.floor_y_at(node.position) if enemy.get("dungeon", false) and dungeon else Terrain.ground_height(node.position.x, node.position.z, node.position.y)
 		_resolve_collisions(node, 1.6 if enemy.boss else 0.6)
 		# Separation: don't stack into the player or each other.
 		var from_player: Vector3 = node.position - player.position
@@ -7683,14 +8126,15 @@ func _update_camera(delta: float = 0.016) -> void:
 	if not inside_house.is_empty():
 		target = player.position + Vector3(0, SC.CAM_TARGET_Y_INSIDE, 0)
 	var dist := cam_distance
-	if not inside_house.is_empty():
+	if not inside_house.is_empty() or (dungeon and dungeon.active):
 		dist = minf(dist, 4.6)
 	# Sky-look fix: pitching up used to push the camera underground, where a
 	# hard y-clamp flattened the view to ~10 degrees. Now the orbit distance
 	# shrinks as pitch goes negative so the camera stays above ground while
 	# the look angle really tilts up to the sky/sun/moon/stars.
 	if cam_pitch < 0.0:
-		var max_drop := target.y - (Terrain.ground_height(player.position.x, player.position.z, player.position.y) + 0.45)
+		var cam_ground: float = dungeon.floor_y_at(player.position) if dungeon and dungeon.active else Terrain.ground_height(player.position.x, player.position.z, player.position.y)
+		var max_drop := target.y - (cam_ground + 0.45)
 		dist = minf(dist, max_drop / maxf(0.05, -sin(cam_pitch)))
 		dist = maxf(dist, 1.6)
 	if player_model:
@@ -7705,7 +8149,7 @@ func _update_camera(delta: float = 0.016) -> void:
 		sin(cam_pitch),
 		cos(cam_yaw) * cos(cam_pitch)) * dist
 	var desired := target + offset
-	desired.y = maxf(desired.y, Terrain.ground_height(desired.x, desired.z, player.position.y) + 0.45)
+	desired.y = maxf(desired.y, (dungeon.floor_y_at(desired) if dungeon and dungeon.active else Terrain.ground_height(desired.x, desired.z, player.position.y)) + 0.45)
 	if cam_pos == Vector3.ZERO or game_state != "playing":
 		cam_pos = desired
 	else:
@@ -7716,7 +8160,7 @@ func _update_camera(delta: float = 0.016) -> void:
 	var forward := _view_forward()
 	var eye := player.position + Vector3(0, SC.EYE_Y + 0.08, 0) \
 		+ Vector3(forward.x, 0, forward.z).normalized() * 0.55
-	eye.y = maxf(eye.y, Terrain.ground_height(eye.x, eye.z, player.position.y) + 0.55)
+	eye.y = maxf(eye.y, (dungeon.floor_y_at(eye) if dungeon and dungeon.active else Terrain.ground_height(eye.x, eye.z, player.position.y)) + 0.55)
 	var look_target := target
 	var final_pos := cam_pos
 	if fpp_blend > 0.001 and game_state == "playing":
@@ -7853,6 +8297,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_G: _toggle_guild()
 			KEY_O: _toggle_friends()
 			KEY_J: _toggle_quest_log()
+			KEY_B: _toggle_stall()  # Lane S3 player stall
+			KEY_T: _trade_contract_key()  # Lane S3 trade contracts
 			KEY_F1: _toggle_help()
 			KEY_F3:
 				if fps_widget:
@@ -8023,10 +8469,12 @@ func _save_game() -> void:
 		"quests": quests.to_dict() if quests else {},
 		"achievements": achievements.to_dict() if achievements and achievements.has_method("to_dict") else {},
 		"weapon_tier": weapon_tier, "armor_tier": armor_tier,
+		"economy_state": economy_state,
 		"calendar": calendar.to_dict() if calendar else {},
 		"dive_appearance": dive_appearance, "dive_language": dive_language,
 		"skill_tree": skill_tree.to_dict() if skill_tree else {},
 		"housing": housing.to_dict() if housing else {},
+		"dungeon": dungeon.to_dict() if dungeon else {},
 		"social": social.to_dict() if social else {},
 		"rested_xp_mult": rested_xp_mult,
 		"rested_left_sec": maxf(0.0, rested_until - elapsed)}
@@ -8064,6 +8512,10 @@ func _load_game() -> void:
 		_build_player()
 	weapon_tier = int(state.get("weapon_tier", 0))
 	armor_tier = int(state.get("armor_tier", 0))
+	if state.get("economy_state") is Dictionary:
+		economy_state = BBEconomyDepthRef.ensure_state(
+			(state.economy_state as Dictionary).duplicate(true))
+		_economy_daily_tick()  # catch the market/stall up to today
 	if skill_tree and state.has("skill_tree"):
 		skill_tree.from_dict(state.skill_tree, level)
 		skill_mods = skill_tree.modifiers()
@@ -8072,6 +8524,11 @@ func _load_game() -> void:
 		quests.from_dict(state.quests)
 	if housing and state.has("housing"):
 		housing.from_dict(state.housing)
+	if dungeon and state.has("dungeon"):
+		dungeon.from_dict(state.dungeon)
+		if bool((state.dungeon as Dictionary).get("active", false)):
+			dungeon.restore_inside(dungeon.current_level)
+			_spawn_dungeon_guards(dungeon.current_level)
 	if social and state.has("social"):
 		social.from_dict(state.social)
 	rested_xp_mult = float(state.get("rested_xp_mult", 1.0))
