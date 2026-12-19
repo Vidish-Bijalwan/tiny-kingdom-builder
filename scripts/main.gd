@@ -106,12 +106,12 @@ func _box(parent: Node, pos: Vector3, size: Vector3, color: Color) -> MeshInstan
 func _build_world() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.45, 0.7, 0.92)
+	env.background_color = Color(0.55, 0.78, 0.95)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.75, 0.82, 0.95)
 	env.ambient_light_energy = 0.45
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.45, 0.7, 0.92)
+	env.fog_light_color = Color(0.55, 0.78, 0.95)
 	env.fog_density = 0.006
 	var world_env := WorldEnvironment.new()
 	world_env.environment = env
@@ -125,12 +125,12 @@ func _build_world() -> void:
 	add_child(sun)
 
 	# Sea, island slab, checker grass tiles.
-	_box(self, Vector3(0, -1.4, 0), Vector3(220, 1, 220), Color(0.1, 0.38, 0.66))
+	_box(self, Vector3(0, -1.4, 0), Vector3(220, 1, 220), Color(0.13, 0.47, 0.72))
 	_box(self, Vector3(0, -0.55, 0), Vector3(GRID * CELL + 3, 1.1, GRID * CELL + 3),
 		Color(0.76, 0.66, 0.45))
 	for x in GRID:
 		for z in GRID:
-			var color := Color(0.15, 0.43, 0.23) if (x + z) % 2 == 0 else Color(0.18, 0.49, 0.26)
+			var color := Color(0.17, 0.44, 0.21) if (x + z) % 2 == 0 else Color(0.2, 0.5, 0.24)
 			_box(self, _cell_to_world(Vector2i(x, z)) + Vector3(0, 0.02, 0),
 				Vector3(CELL - 0.06, 0.05, CELL - 0.06), color)
 
@@ -153,49 +153,29 @@ func _build_world() -> void:
 		rock.position = Vector3(cos(angle) * radius, 0.1, sin(angle) * radius)
 		add_child(rock)
 
-	# Blocky clouds.
-	for i in 7:
-		var cloud := Node3D.new()
-		cloud.position = Vector3(randf_range(-42, 42), randf_range(17, 23), randf_range(-46, -14))
-		add_child(cloud)
-		for j in 3:
-			var puff := SphereMesh.new()
-			puff.radius = randf_range(1.4, 2.2)
-			puff.height = puff.radius * 2.0
-			puff.radial_segments = 12
-			puff.rings = 6
-			var node := MeshInstance3D.new()
-			node.mesh = puff
-			node.material_override = _mat(Color.WHITE)
-			node.position = Vector3(j * 2.1 - 2.1, randf_range(-0.3, 0.3), 0)
-			cloud.add_child(node)
+	# KayKit clouds drifting over the island.
+	for i in 6:
+		var cloud_scene: PackedScene = load(
+			"res://assets/kaykit/nature/cloud_big.gltf" if i % 2 == 0
+			else "res://assets/kaykit/nature/cloud_small.gltf")
+		if cloud_scene:
+			var cloud := cloud_scene.instantiate()
+			cloud.position = Vector3(randf_range(-40, 40), randf_range(16, 22), randf_range(-44, -16))
+			cloud.scale = Vector3.ONE * randf_range(1.4, 2.2)
+			add_child(cloud)
 
 
 func _make_tree(pos: Vector3, scale_factor: float) -> void:
-	var tree := Node3D.new()
+	var scene: PackedScene = load(
+		"res://assets/kaykit/nature/tree_single_A.gltf" if randf() < 0.5
+		else "res://assets/kaykit/nature/tree_single_B.gltf")
+	if not scene:
+		return
+	var tree := scene.instantiate()
 	tree.position = pos
-	tree.scale = Vector3.ONE * scale_factor
+	tree.rotation.y = randf() * TAU
+	tree.scale = Vector3.ONE * scale_factor * 3.2
 	add_child(tree)
-	var trunk := CylinderMesh.new()
-	trunk.top_radius = 0.2
-	trunk.bottom_radius = 0.28
-	trunk.height = 1.5
-	trunk.radial_segments = 8
-	var trunk_node := MeshInstance3D.new()
-	trunk_node.mesh = trunk
-	trunk_node.material_override = _mat(Color(0.4, 0.27, 0.16))
-	trunk_node.position.y = 0.75
-	tree.add_child(trunk_node)
-	var cone := CylinderMesh.new()
-	cone.top_radius = 0.0
-	cone.bottom_radius = 1.45
-	cone.height = 3.4
-	cone.radial_segments = 10
-	var cone_node := MeshInstance3D.new()
-	cone_node.mesh = cone
-	cone_node.material_override = _mat(Color(0.1, 0.38, 0.2))
-	cone_node.position.y = 3.1
-	tree.add_child(cone_node)
 
 
 func _build_camera() -> void:

@@ -34,3 +34,7 @@ cd ~/snap/godot-4/common/tiny-kingdom-builder && git pull
 
 Grow to 40 population: houses for people + taxes, lumber/quarry/farm for
 resources, towers for defence. Watch your food — hungry villagers leave.
+
+## Assets
+
+Building/tree/cloud models: KayKit Medieval Hexagon Pack by Kay Lousberg (CC0). See ASSETS.md for the full open-source resource list and licence.

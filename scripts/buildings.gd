@@ -15,7 +15,42 @@ const STONE := Color(0.72, 0.75, 0.8)
 const STONE_DARK := Color(0.52, 0.55, 0.6)
 
 
+const MODELS := {
+	"house": ["res://assets/kaykit/buildings/building_home_A_blue.gltf",
+		"res://assets/kaykit/buildings/building_home_B_blue.gltf"],
+	"lumber": ["res://assets/kaykit/buildings/building_lumbermill_blue.gltf"],
+	"quarry": ["res://assets/kaykit/buildings/building_mine_blue.gltf"],
+	"farm": ["res://assets/kaykit/buildings/building_windmill_blue.gltf"],
+	"tower": ["res://assets/kaykit/buildings/building_tower_A_blue.gltf"],
+	"keep": ["res://assets/kaykit/buildings/building_castle_blue.gltf"],
+	"market": ["res://assets/kaykit/buildings/building_market_blue.gltf"],
+	"blacksmith": ["res://assets/kaykit/buildings/building_blacksmith_blue.gltf"],
+	"tavern": ["res://assets/kaykit/buildings/building_tavern_blue.gltf"],
+	"well": ["res://assets/kaykit/buildings/building_well_blue.gltf"],
+	"barracks": ["res://assets/kaykit/buildings/building_barracks_blue.gltf"],
+	"church": ["res://assets/kaykit/buildings/building_church_blue.gltf"],
+	"grain": ["res://assets/kaykit/buildings/building_grain.gltf"],
+}
+
+# KayKit models are authored for hex tiles; scale to our 2 m grid cells.
+const MODEL_SCALE := {
+	"keep": 2.3, "tower": 2.0, "farm": 2.1, "house": 2.2,
+	"lumber": 2.0, "quarry": 2.2,
+}
+
+
 static func make(type: String) -> Node3D:
+	# Primary: KayKit Medieval Hexagon Pack models (CC0, see ASSETS.md).
+	if MODELS.has(type):
+		var paths: Array = MODELS[type]
+		var scene: PackedScene = load(paths[randi() % paths.size()])
+		if scene:
+			var root := Node3D.new()
+			var model := scene.instantiate()
+			model.scale = Vector3.ONE * float(MODEL_SCALE.get(type, 1.0))
+			root.add_child(model)
+			return root
+	# Fallback: original code-built primitives.
 	match type:
 		"house":
 			return _house()
