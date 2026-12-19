@@ -125,7 +125,7 @@ func _box(parent: Node, pos: Vector3, size: Vector3, color: Color) -> MeshInstan
 	return node
 
 
-func _tile_model(path: String, pos: Vector3, rot_y := 0.0, scale_factor := TILE) -> void:
+func _tile_model(path: String, pos: Vector3, rot_y := 0.0, scale_factor := TILE, tint := Color.TRANSPARENT) -> void:
 	var scene: PackedScene = load(path)
 	if not scene:
 		return
@@ -133,6 +133,9 @@ func _tile_model(path: String, pos: Vector3, rot_y := 0.0, scale_factor := TILE)
 	tile.position = pos
 	tile.rotation.y = rot_y
 	tile.scale = Vector3.ONE * scale_factor
+	if tint.a > 0.0:
+		for node in tile.find_children("*", "MeshInstance3D", true, false):
+			(node as MeshInstance3D).material_override = _mat(tint)
 	add_child(tile)
 
 
@@ -140,17 +143,17 @@ func _build_world() -> void:
 	var env_node := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.36, 0.62, 0.88)
+	env.background_color = Color(0.62, 0.76, 0.88)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.75, 0.85, 1.0)
+	env.ambient_light_color = Color(0.92, 0.94, 0.96)
 	env.ambient_light_energy = 0.32
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.36, 0.62, 0.88)
+	env.fog_light_color = Color(0.62, 0.76, 0.88)
 	env.fog_density = 0.004
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.18
-	env.adjustment_brightness = 0.94
+	env.adjustment_saturation = 1.0
+	env.adjustment_brightness = 0.95
 	env.adjustment_contrast = 1.05
 	env_node.environment = env
 	add_child(env_node)
@@ -162,7 +165,7 @@ func _build_world() -> void:
 	add_child(sun)
 
 	# Deep sea under everything.
-	_box(self, Vector3(0, -2.2, 0), Vector3(220, 0.5, 220), Color(0.1, 0.42, 0.68))
+	_box(self, Vector3(0, -2.2, 0), Vector3(220, 0.5, 220), Color(0.08, 0.3, 0.42))
 
 	# Hex island: KayKit grass tiles, a road through the middle,
 	# water hexes as the coast ring.
@@ -173,14 +176,14 @@ func _build_world() -> void:
 			var pos := _cell_to_world(cell)
 			if _in_grid(cell):
 				if r == road_row and q >= 2 and q <= 10:
-					_tile_model("res://assets/kaykit/tiles/hex_road_A.gltf", pos, 0.0)
+					_tile_model("res://assets/kaykit/tiles/hex_road_A.gltf", pos, 0.0, TILE, Color(0.55, 0.45, 0.32))
 				else:
 					_tile_model("res://assets/kaykit/tiles/hex_grass.gltf", pos)
 			else:
 				var nx := (q + 0.5 * r - 6.5) / 7.6
 				var nz := (r - 5.0) / 6.2
 				if nx * nx + nz * nz <= 1.0:
-					_tile_model("res://assets/kaykit/tiles/hex_water.gltf", pos + Vector3(0, 0.55, 0))
+					_tile_model("res://assets/kaykit/tiles/hex_water.gltf", pos + Vector3(0, 0.55, 0), 0.0, TILE, Color(0.09, 0.3, 0.42))
 
 	# Nature dressing on the island rim (outside the buildable area):
 	# pine clusters, rocks, and banner-style mountains at the back.
