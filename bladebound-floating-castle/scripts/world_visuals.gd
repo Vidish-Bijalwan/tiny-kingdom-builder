@@ -1,0 +1,1862 @@
+extends RefCounted
+## WorldVisuals — Lane 1 world-visuals module for Bladebound: Floating Castle.
+##
+## Self-contained, preload-only:
+##   const WV = preload("res://scripts/world_visuals.gd")
+##   ground.mesh.material = WV.ground_material()
+##   var colliders: Array = WV.scatter_forest(self, Vector3.ZERO, 70.0, 42, 1.0,
+##       [Rect2(-8, -80, 16, 130)])   # keep the path/plaza clear
+##   WV.grass_field(self, Vector3.ZERO, 60.0, 6000, 7)
+##   WV.apply_environment(env, sun_light)
+##
+## Design targets (user complaint: "trees look like candy, ground low class,
+## wants HD properly rendered, no see-through, proper forest"; references
+## batch8-world / batch10-vistas / batch12-cities = moody, desaturated,
+## aerial-perspective AAA vistas):
+##  * No flat saturated colour anywhere: every surface gets a detailed
+##    procedural seamless texture (generated in code, cached, mipmapped,
+##    anisotropic) + a derived normal map where relief matters.
+##  * Trees are real CC0 models already in the project (KayKit + Kenney,
+##    see assets/CREDITS-world-visuals.md), instanced per species with
+##    MultiMesh, clumped like a real forest, dark desaturated instance
+##    tints, undergrowth underneath so the ground never reads bare.
+##  * Performance first (i3 / 8 GB / Intel UHD, 1280x720, Compatibility):
+##    one draw call per species/material type, capped instance counts,
+##    no per-frame code at all (wind/water animate in shaders), particles
+##    are tiny CPU budgets. Nothing here allocates per frame.
+##  * Opaque by default ("no see-through"): alpha is used only where it
+##    belongs (water, smoke, fireflies, leaf cards with alpha-scissor).
+
+# ---------------------------------------------------------------- caches ---
+static var _tex_cache: Dictionary = {}
+static var _mat_cache: Dictionary = {}
+static var _mesh_cache: Dictionary = {}
+static var _shader_cache: Dictionary = {}
+
+const TEX_SIZE := 512
+
+# ------------------------------------------------------------ noise utils --
+## Seamless grayscale noise bytes (0..255), size*size, row-major.
+static func _noise_bytes(seed_v: int, freq: float, size: int, octaves: int = 4) -> PackedByteArray:
+	var n := FastNoiseLite.new()
+	n.seed = seed_v
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.frequency = freq
+	n.fractal_type = FastNoiseLite.FRACTAL_FBM
+	n.fractal_octaves = octaves
+	var img := n.get_seamless_image(size, size)
+	img.convert(Image.FORMAT_L8)
+	return img.get_data()
+
+
+static func _lerp3(a: Color, b: Color, c: Color, t: float) -> Color:
+	if t < 0.5:
+		return a.lerp(b, t * 2.0)
+	return b.lerp(c, t * 2.0 - 1.0)
+
+
+## 256-entry colour LUT (r,g,b bytes) — per-pixel loops index this instead
+## of building Colors, ~4x faster texture generation.
+static func _lut(a: Color, b: Color, c: Color) -> PackedByteArray:
+	var out := PackedByteArray()
+	out.resize(256 * 3)
+	for i in 256:
+		var col := _lerp3(a, b, c, float(i) / 255.0)
+		out[i * 3] = int(col.r * 255.0)
+		out[i * 3 + 1] = int(col.g * 255.0)
+		out[i * 3 + 2] = int(col.b * 255.0)
+	return out
+
+
+static func _finish_image(img: Image) -> ImageTexture:
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+## Wrapped pixel write so stamped detail stays seamless.
+static func _put(data: PackedByteArray, size: int, x: int, y: int, col: Color) -> void:
+	var px := ((x % size) + size) % size
+	var py := ((y % size) + size) % size
+	var i := (py * size + px) * 3
+	data[i] = int(clampf(col.r, 0.0, 1.0) * 255.0)
+	data[i + 1] = int(clampf(col.g, 0.0, 1.0) * 255.0)
+	data[i + 2] = int(clampf(col.b, 0.0, 1.0) * 255.0)
+
+
+static func _blend_px(data: PackedByteArray, size: int, x: int, y: int, col: Color, amt: float) -> void:
+	var px := ((x % size) + size) % size
+	var py := ((y % size) + size) % size
+	var i := (py * size + px) * 3
+	data[i] = int(lerpf(float(data[i]), col.r * 255.0, amt))
+	data[i + 1] = int(lerpf(float(data[i + 1]), col.g * 255.0, amt))
+	data[i + 2] = int(lerpf(float(data[i + 2]), col.b * 255.0, amt))
+
+
+static func _img_from(data: PackedByteArray, size: int) -> Image:
+	return Image.create_from_data(size, size, false, Image.FORMAT_RGB8, data)
+
+
+## Sobel normal map from albedo luminance (dark mortar/grooves read as low).
+static func _normal_texture(key: String, albedo: Image, strength: float) -> Texture2D:
+	var ck := key + "_n"
+	if _tex_cache.has(ck):
+		return _tex_cache[ck]
+	var png_path := "res://assets/textures/" + key + "_n.png"
+	if ResourceLoader.exists(png_path):
+		var loaded: Texture2D = load(png_path)
+		if loaded:
+			_tex_cache[ck] = loaded
+			return loaded
+	var size := albedo.get_width()
+	var src := albedo.duplicate() as Image
+	src.convert(Image.FORMAT_L8)
+	var h := src.get_data()
+	var out := PackedByteArray()
+	out.resize(size * size * 3)
+	for y in size:
+		var yu := ((y - 1 + size) % size) * size
+		var yd := ((y + 1) % size) * size
+		var yc := y * size
+		for x in size:
+			var xl := (x - 1 + size) % size
+			var xr := (x + 1) % size
+			var dx := (float(h[yc + xr]) - float(h[yc + xl])) / 255.0 * strength
+			var dy := (float(h[yd + x]) - float(h[yu + x])) / 255.0 * strength
+			var inv := 1.0 / sqrt(dx * dx + dy * dy + 1.0)
+			var i := (yc + x) * 3
+			out[i] = int((-dx * inv * 0.5 + 0.5) * 255.0)
+			out[i + 1] = int((dy * inv * 0.5 + 0.5) * 255.0)
+			out[i + 2] = int((inv * 0.5 + 0.5) * 255.0)
+	var tex := _finish_image(_img_from(out, size))
+	_tex_cache[ck] = tex
+	return tex
+
+
+# ------------------------------------------------------- texture painters --
+## Each painter returns an Image; texture() caches + mipmaps it.
+static func _paint_grass(size: int) -> Image:
+	var large := _noise_bytes(101, 0.012, size)      # meadow patchiness
+	var fine := _noise_bytes(202, 0.09, size)        # per-blade clumps
+	var dirt_n := _noise_bytes(303, 0.02, size, 3)   # worn earth patches
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	var deep := Color(0.055, 0.16, 0.045)
+	var mid := Color(0.13, 0.32, 0.09)
+	var lit := Color(0.32, 0.48, 0.16)
+	var dry := Color(0.45, 0.46, 0.20)
+	var earth := Color(0.30, 0.22, 0.13)
+	var lut := _lut(deep, mid, lit)
+	var dry_i := [int(dry.r * 255.0), int(dry.g * 255.0), int(dry.b * 255.0)]
+	var earth_i := [int(earth.r * 255.0), int(earth.g * 255.0), int(earth.b * 255.0)]
+	for i in size * size:
+		var t := clampf(float(large[i]) * 0.72 + float(fine[i]) * 0.38 - 13.0, 0.0, 255.0)
+		var li := int(t) * 3
+		var r := float(lut[li])
+		var g := float(lut[li + 1])
+		var b := float(lut[li + 2])
+		if t > 209.0:
+			var k := (t - 209.0) / 46.0 * 0.62
+			r = lerpf(r, float(dry_i[0]), k)
+			g = lerpf(g, float(dry_i[1]), k)
+			b = lerpf(b, float(dry_i[2]), k)
+		var d := float(dirt_n[i])
+		if d > 189.0:
+			var k2 := clampf((d - 189.0) / 66.0, 0.0, 0.85)
+			r = lerpf(r, float(earth_i[0]), k2)
+			g = lerpf(g, float(earth_i[1]), k2)
+			b = lerpf(b, float(earth_i[2]), k2)
+		data[i * 3] = int(r)
+		data[i * 3 + 1] = int(g)
+		data[i * 3 + 2] = int(b)
+	# Blade speckle: thousands of short vertical strokes, light + dark.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4242
+	for k in size * 10:
+		var x := rng.randi_range(0, size - 1)
+		var y := rng.randi_range(0, size - 1)
+		var h := rng.randi_range(2, 5)
+		var shade := rng.randf()
+		var col := Color(0.36, 0.55, 0.18) if shade > 0.55 else Color(0.05, 0.13, 0.04)
+		if shade > 0.93:
+			col = Color(0.55, 0.58, 0.26)  # dry seed-head fleck
+		for j in h:
+			_blend_px(data, size, x + (j / 3), y - j, col, 0.75)
+	# Clover / tiny leaf dots.
+	for k in size * 2:
+		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
+			Color(0.20, 0.44, 0.16), 0.8)
+	return _img_from(data, size)
+
+
+static func _paint_dirt(size: int) -> Image:
+	var large := _noise_bytes(404, 0.016, size)
+	var fine := _noise_bytes(505, 0.11, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	var dark := Color(0.23, 0.17, 0.11)
+	var mid := Color(0.42, 0.32, 0.20)
+	var worn := Color(0.58, 0.47, 0.32)
+	var lut := _lut(dark, mid, worn)
+	for i in size * size:
+		var li := int(clampf(float(large[i]) * 0.7 + float(fine[i]) * 0.45 - 20.0, 0.0, 255.0)) * 3
+		data[i * 3] = lut[li]
+		data[i * 3 + 1] = lut[li + 1]
+		data[i * 3 + 2] = lut[li + 2]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 777
+	# Embedded pebbles with a lit top edge.
+	for k in size * 3:
+		var x := rng.randi_range(0, size - 1)
+		var y := rng.randi_range(0, size - 1)
+		var r := rng.randi_range(1, 3)
+		var g := rng.randf_range(0.38, 0.62)
+		for dy in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if dx * dx + dy * dy <= r * r:
+					_blend_px(data, size, x + dx, y + dy, Color(g, g * 0.97, g * 0.9), 0.9)
+		_blend_px(data, size, x, y - r, Color(0.75, 0.72, 0.66), 0.8)
+	# Sparse grass flecks creeping in from the edges of the worn track.
+	for k in size * 3:
+		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
+			Color(0.16, 0.34, 0.11), 0.65)
+	return _img_from(data, size)
+
+
+static func _paint_cobble(size: int) -> Image:
+	var fine := _noise_bytes(606, 0.10, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	var mortar := Color(0.16, 0.145, 0.125)
+	for i in size * size:
+		var v := 0.85 + float(fine[i]) / 255.0 * 0.3
+		data[i * 3] = int(mortar.r * v * 255.0)
+		data[i * 3 + 1] = int(mortar.g * v * 255.0)
+		data[i * 3 + 2] = int(mortar.b * v * 255.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 909
+	var rows := 6
+	var rh := size / rows
+	for row in rows:
+		var cols := 5
+		var cw := size / cols
+		var off := (cw / 2) if row % 2 == 1 else 0
+		for c in cols + 1:
+			var x0 := c * cw + off - cw / 2
+			var y0 := row * rh
+			var inset := rng.randi_range(3, 6)
+			var warm := rng.randf_range(-0.03, 0.05)
+			var base := Color(0.46 + warm, 0.44 + warm * 0.6, 0.41) \
+				.darkened(rng.randf_range(0.0, 0.22))
+			for y in range(y0 + inset, y0 + rh - inset):
+				for x in range(x0 + inset, x0 + cw - inset):
+					# Rounded corners + domed shading (bright centre-top).
+					var fx := float(x - x0) / float(cw)
+					var fy := float(y - y0) / float(rh)
+					var dome := 1.0 - (absf(fx - 0.5) * 0.55 + absf(fy - 0.38) * 0.7)
+					var sp := 0.88 + float(fine[((y % size) * size) + (x % size)]) / 255.0 * 0.24
+					var col := base * clampf(dome * sp, 0.45, 1.18)
+					_put(data, size, x, y, col)
+			# Moss in a few joints.
+			if rng.randf() < 0.4:
+				for k in 14:
+					_blend_px(data, size, x0 + rng.randi_range(0, cw),
+						y0 + rh - rng.randi_range(0, 5), Color(0.14, 0.30, 0.10), 0.7)
+	return _img_from(data, size)
+
+
+static func _paint_plaster(size: int) -> Image:
+	var large := _noise_bytes(707, 0.014, size)
+	var fine := _noise_bytes(808, 0.13, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	var shadow := Color(0.62, 0.55, 0.44)
+	var mid := Color(0.80, 0.73, 0.60)
+	var lit := Color(0.90, 0.84, 0.71)
+	var lut := _lut(shadow, mid, lit)
+	for i in size * size:
+		var li := int(clampf(float(large[i]) * 0.65 + float(fine[i]) * 0.4 - 8.0, 0.0, 255.0)) * 3
+		data[i * 3] = lut[li]
+		data[i * 3 + 1] = lut[li + 1]
+		data[i * 3 + 2] = lut[li + 2]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 111
+	# Rain stains running down + hairline cracks + exposed grit.
+	for k in 26:
+		var x := rng.randi_range(0, size - 1)
+		var y := rng.randi_range(0, size - 1)
+		var len_v := rng.randi_range(30, 130)
+		for j in len_v:
+			_blend_px(data, size, x + int(sin(float(j) * 0.08) * 2.0), y + j,
+				Color(0.52, 0.46, 0.37), 0.16)
+	for k in 9:
+		var x := rng.randi_range(0, size - 1)
+		var y := rng.randi_range(0, size - 1)
+		for j in rng.randi_range(20, 70):
+			x += rng.randi_range(-1, 1)
+			y += 1
+			_blend_px(data, size, x, y, Color(0.40, 0.35, 0.28), 0.55)
+	for k in size * 4:
+		var g := rng.randf_range(0.5, 0.85)
+		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
+			Color(g, g * 0.94, g * 0.82), 0.5)
+	return _img_from(data, size)
+
+
+static func _paint_stone_blocks(size: int) -> Image:
+	var fine := _noise_bytes(1212, 0.09, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	var joint := Color(0.20, 0.19, 0.17)
+	for i in size * size:
+		var v := 0.85 + float(fine[i]) / 255.0 * 0.3
+		data[i * 3] = int(joint.r * v * 255.0)
+		data[i * 3 + 1] = int(joint.g * v * 255.0)
+		data[i * 3 + 2] = int(joint.b * v * 255.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 222
+	var rows := 5
+	var rh := size / rows
+	for row in rows:
+		var cols := 3
+		var cw := size / cols
+		var off := (cw / 2) if row % 2 == 1 else 0
+		for c in cols + 1:
+			var x0 := c * cw + off - cw / 2
+			var y0 := row * rh
+			var warm := rng.randf_range(-0.02, 0.045)
+			var base := Color(0.52 + warm, 0.50 + warm * 0.5, 0.46) \
+				.darkened(rng.randf_range(0.0, 0.20))
+			for y in range(y0 + 3, y0 + rh - 3):
+				for x in range(x0 + 3, x0 + cw - 3):
+					var sp := 0.86 + float(fine[((y % size) * size) + (x % size)]) / 255.0 * 0.28
+					var edge := 1.0
+					if y < y0 + 7:
+						edge = 1.14        # lit top arris
+					elif y > y0 + rh - 8:
+						edge = 0.72        # shadow under the course
+					_put(data, size, x, y, base * sp * edge)
+			# Chisel pits + moss at the foot of some blocks.
+			for k in 60:
+				_blend_px(data, size, x0 + rng.randi_range(4, cw - 4),
+					y0 + rng.randi_range(4, rh - 4), base.darkened(0.35), 0.6)
+			if rng.randf() < 0.5:
+				for k in 22:
+					_blend_px(data, size, x0 + rng.randi_range(0, cw),
+						y0 + rh - rng.randi_range(0, 7), Color(0.15, 0.32, 0.11), 0.65)
+	return _img_from(data, size)
+
+
+static func _paint_wood(size: int) -> Image:
+	var grain := _noise_bytes(1313, 0.05, size)
+	var fine := _noise_bytes(1414, 0.16, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	var planks := 5
+	var pw := size / planks
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 333
+	var tones: Array = []
+	for p in planks:
+		tones.append(rng.randf_range(0.82, 1.12))
+	for y in size:
+		for x in size:
+			var p := mini(x / pw, planks - 1)
+			var i := y * size + x
+			# Long grain: sine rings warped by noise, running down the plank.
+			var ring := sin((float(x) * 0.55 + float(grain[i]) * 0.09)) * 0.5 + 0.5
+			var t := clampf(ring * 0.45 + float(fine[i]) / 255.0 * 0.55, 0.0, 1.0)
+			var col := _lerp3(Color(0.30, 0.19, 0.10), Color(0.48, 0.32, 0.18),
+				Color(0.62, 0.44, 0.26), t) * float(tones[p])
+			if x % pw < 3:
+				col = Color(0.14, 0.09, 0.05)          # gap shadow
+			elif x % pw < 6:
+				col = col.lightened(0.10)               # worn arris
+			data[i * 3] = int(col.r * 255.0)
+			data[i * 3 + 1] = int(col.g * 255.0)
+			data[i * 3 + 2] = int(col.b * 255.0)
+	# Knots with dark hearts + nail heads at plank ends.
+	for k in 14:
+		var x := rng.randi_range(8, size - 8)
+		var y := rng.randi_range(8, size - 8)
+		for dy in range(-5, 6):
+			for dx in range(-4, 5):
+				var d := sqrt(float(dx * dx) + float(dy * dy) * 0.6)
+				if d < 5.0:
+					_blend_px(data, size, x + dx, y + dy,
+						Color(0.22, 0.13, 0.07).lightened(d * 0.06), 0.85)
+	for p in planks:
+		for yy in [14, size - 14]:
+			_put(data, size, p * pw + pw / 2, yy, Color(0.12, 0.11, 0.11))
+	return _img_from(data, size)
+
+
+static func _paint_shingles(size: int) -> Image:
+	var fine := _noise_bytes(1515, 0.10, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 444
+	var rows := 7
+	var rh := size / rows
+	for row in rows:
+		var cols := 6
+		var cw := size / cols
+		var off := (cw / 2) if row % 2 == 1 else 0
+		for c in cols + 1:
+			var x0 := c * cw + off - cw / 2
+			var y0 := row * rh
+			# Neutral warm grey-brown; roof colour comes from material tint.
+			var base := Color(0.62, 0.55, 0.50).darkened(rng.randf_range(0.0, 0.28))
+			for y in range(y0, y0 + rh + rh / 3):
+				for x in range(x0 + 2, x0 + cw - 2):
+					var fy := float(y - y0) / float(rh)
+					var shade := lerpf(1.08, 0.62, clampf(fy, 0.0, 1.25))  # overlap shadow
+					var sp := 0.88 + float(fine[(((y % size) + size) % size) * size
+						+ ((x % size) + size) % size]) / 255.0 * 0.24
+					_put(data, size, x, y, base * shade * sp)
+			# Weather streaks + a few mossy shingles.
+			if rng.randf() < 0.35:
+				for k in 26:
+					_blend_px(data, size, x0 + rng.randi_range(2, cw - 2),
+						y0 + rng.randi_range(0, rh), Color(0.20, 0.34, 0.14), 0.55)
+	return _img_from(data, size)
+
+
+static func _paint_rock(size: int) -> Image:
+	var large := _noise_bytes(1616, 0.018, size)
+	var fine := _noise_bytes(1717, 0.12, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	for y in size:
+		for x in size:
+			var i := y * size + x
+			# Diagonal strata warped by noise.
+			var strata := sin((float(x) * 0.35 + float(y) * 0.9
+				+ float(large[i]) * 0.14) * 0.11) * 0.5 + 0.5
+			var t := clampf(strata * 0.4 + float(large[i]) / 255.0 * 0.45
+				+ float(fine[i]) / 255.0 * 0.3 - 0.08, 0.0, 1.0)
+			var col := _lerp3(Color(0.24, 0.23, 0.22), Color(0.45, 0.43, 0.40),
+				Color(0.64, 0.61, 0.55), t)
+			data[i * 3] = int(col.r * 255.0)
+			data[i * 3 + 1] = int(col.g * 255.0)
+			data[i * 3 + 2] = int(col.b * 255.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 555
+	for k in 16:  # cracks
+		var x := rng.randi_range(0, size - 1)
+		var y := rng.randi_range(0, size - 1)
+		for j in rng.randi_range(25, 90):
+			x += rng.randi_range(-1, 1)
+			y += rng.randi_range(0, 1)
+			_blend_px(data, size, x, y, Color(0.13, 0.12, 0.11), 0.6)
+	for k in size * 2:  # lichen flecks
+		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
+			Color(0.42, 0.50, 0.30), 0.5)
+	return _img_from(data, size)
+
+
+static func _paint_sand(size: int) -> Image:
+	var large := _noise_bytes(1818, 0.02, size)
+	var fine := _noise_bytes(1919, 0.18, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	for y in size:
+		for x in size:
+			var i := y * size + x
+			var ripple := sin((float(y) + float(large[i]) * 0.12) * 0.35) * 0.5 + 0.5
+			var t := clampf(ripple * 0.3 + float(large[i]) / 255.0 * 0.4
+				+ float(fine[i]) / 255.0 * 0.45 - 0.06, 0.0, 1.0)
+			var col := _lerp3(Color(0.62, 0.52, 0.36), Color(0.78, 0.68, 0.48),
+				Color(0.90, 0.82, 0.62), t)
+			data[i * 3] = int(col.r * 255.0)
+			data[i * 3 + 1] = int(col.g * 255.0)
+			data[i * 3 + 2] = int(col.b * 255.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 666
+	for k in size * 5:
+		var g := rng.randf_range(0.45, 0.95)
+		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
+			Color(g, g * 0.95, g * 0.85), 0.7)
+	return _img_from(data, size)
+
+
+static func _paint_bark(size: int) -> Image:
+	var warp := _noise_bytes(2020, 0.03, size)
+	var fine := _noise_bytes(2121, 0.14, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	for y in size:
+		for x in size:
+			var i := y * size + x
+			# Vertical fissures: ridged sine warped sideways by noise.
+			var fiss := absf(sin((float(x) + float(warp[i]) * 0.22) * 0.32))
+			var t := clampf(pow(fiss, 0.6) * 0.75 + float(fine[i]) / 255.0 * 0.4 - 0.1, 0.0, 1.0)
+			var col := _lerp3(Color(0.10, 0.07, 0.045), Color(0.30, 0.20, 0.12),
+				Color(0.48, 0.36, 0.24), t)
+			data[i * 3] = int(col.r * 255.0)
+			data[i * 3 + 1] = int(col.g * 255.0)
+			data[i * 3 + 2] = int(col.b * 255.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 888
+	for k in size * 3:  # moss in the fissures
+		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
+			Color(0.16, 0.32, 0.12), 0.45)
+	return _img_from(data, size)
+
+
+static func _paint_leaves(size: int, alpha_cards: bool) -> Image:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 999
+	if alpha_cards:
+		var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+		img.fill(Color(0, 0, 0, 0))
+		for k in size * 5:
+			var cx := rng.randi_range(0, size - 1)
+			var cy := rng.randi_range(0, size - 1)
+			var rx := rng.randi_range(4, 9)
+			var ry := rng.randi_range(2, 4)
+			var ang := rng.randf() * TAU
+			var t := rng.randf()
+			var col := _lerp3(Color(0.05, 0.15, 0.04), Color(0.13, 0.34, 0.10),
+				Color(0.34, 0.52, 0.18), t)
+			for dy in range(-ry - 2, ry + 3):
+				for dx in range(-rx - 2, rx + 3):
+					var lx := cos(ang) * dx + sin(ang) * dy
+					var ly := -sin(ang) * dx + cos(ang) * dy
+					if (lx * lx) / float(rx * rx) + (ly * ly) / float(ry * ry) <= 1.0:
+						var px := ((cx + dx) % size + size) % size
+						var py := ((cy + dy) % size + size) % size
+						img.set_pixel(px, py, Color(col.r, col.g, col.b, 1.0))
+		return img
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	var bg := Color(0.04, 0.11, 0.035)
+	for i in size * size:
+		data[i * 3] = int(bg.r * 255.0)
+		data[i * 3 + 1] = int(bg.g * 255.0)
+		data[i * 3 + 2] = int(bg.b * 255.0)
+	for k in size * 6:
+		var cx := rng.randi_range(0, size - 1)
+		var cy := rng.randi_range(0, size - 1)
+		var rx := rng.randi_range(4, 10)
+		var ry := rng.randi_range(2, 5)
+		var ang := rng.randf() * TAU
+		var col := _lerp3(Color(0.06, 0.17, 0.05), Color(0.15, 0.37, 0.11),
+			Color(0.38, 0.55, 0.20), rng.randf())
+		for dy in range(-ry - 2, ry + 3):
+			for dx in range(-rx - 2, rx + 3):
+				var lx := cos(ang) * dx + sin(ang) * dy
+				var ly := -sin(ang) * dx + cos(ang) * dy
+				var e := (lx * lx) / float(rx * rx) + (ly * ly) / float(ry * ry)
+				if e <= 1.0:
+					_blend_px(data, size, cx + dx, cy + dy,
+						col.darkened(e * 0.35), 0.92)
+	return _img_from(data, size)
+
+
+static func _paint_thatch(size: int) -> Image:
+	var fine := _noise_bytes(2323, 0.15, size)
+	var data := PackedByteArray()
+	data.resize(size * size * 3)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1010
+	for y in size:
+		for x in size:
+			var i := y * size + x
+			var t := clampf(float(fine[i]) / 255.0 * 0.7
+				+ sin(float(x) * 1.7) * 0.12 + 0.12, 0.0, 1.0)
+			var col := _lerp3(Color(0.34, 0.26, 0.13), Color(0.55, 0.44, 0.24),
+				Color(0.72, 0.60, 0.36), t)
+			if y % (size / 6) < 4:
+				col = col.darkened(0.38)   # layer shadow line
+			data[i * 3] = int(col.r * 255.0)
+			data[i * 3 + 1] = int(col.g * 255.0)
+			data[i * 3 + 2] = int(col.b * 255.0)
+	for k in size * 16:  # individual straw strokes
+		var x := rng.randi_range(0, size - 1)
+		var y := rng.randi_range(0, size - 1)
+		var col := Color(0.78, 0.66, 0.40) if rng.randf() > 0.5 else Color(0.28, 0.21, 0.10)
+		for j in rng.randi_range(6, 16):
+			_blend_px(data, size, x + j / 6, y + j, col, 0.6)
+	return _img_from(data, size)
+
+
+## Soft radial sprite (smoke / firefly / pollen billboards).
+static func _paint_soft_dot(size: int) -> Image:
+	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var c := size / 2.0
+	for y in size:
+		for x in size:
+			var d := Vector2(x - c, y - c).length() / c
+			var a := clampf(1.0 - d, 0.0, 1.0)
+			img.set_pixel(x, y, Color(1, 1, 1, a * a * (3.0 - 2.0 * a)))
+	return img
+
+
+static func texture(kind: String) -> Texture2D:
+	if _tex_cache.has(kind):
+		return _tex_cache[kind]
+	# Shipped PNG cache (assets/textures/<kind>.png, written by
+	# export_textures) loads in milliseconds; procedural generation is
+	# the fallback so the module works with no assets at all.
+	var png_path := "res://assets/textures/" + kind + ".jpg"
+	if not ResourceLoader.exists(png_path):
+		png_path = "res://assets/textures/" + kind + ".png"
+	if ResourceLoader.exists(png_path):
+		var loaded: Texture2D = load(png_path)
+		if loaded:
+			_tex_cache[kind] = loaded
+			_tex_cache[kind + "_img"] = loaded.get_image()
+			return loaded
+	var img: Image
+	match kind:
+		"grass": img = _paint_grass(TEX_SIZE)
+		"dirt": img = _paint_dirt(TEX_SIZE)
+		"cobble": img = _paint_cobble(TEX_SIZE)
+		"plaster": img = _paint_plaster(TEX_SIZE)
+		"stone": img = _paint_stone_blocks(TEX_SIZE)
+		"wood": img = _paint_wood(TEX_SIZE)
+		"shingle": img = _paint_shingles(TEX_SIZE)
+		"rock": img = _paint_rock(TEX_SIZE)
+		"sand": img = _paint_sand(TEX_SIZE)
+		"bark": img = _paint_bark(TEX_SIZE)
+		"leaves": img = _paint_leaves(TEX_SIZE, false)
+		"leaf_cards": img = _paint_leaves(256, true)
+		"thatch": img = _paint_thatch(TEX_SIZE)
+		"soft_dot": img = _paint_soft_dot(64)
+		_:
+			push_warning("WorldVisuals: unknown texture kind " + kind)
+			img = _paint_grass(64)
+	var tex := _finish_image(img)
+	_tex_cache[kind] = tex
+	_tex_cache[kind + "_img"] = img
+	return tex
+
+
+## Save every procedural texture as PNG under assets/textures/ (optional;
+## the game does not need the files — textures regenerate in code).
+static func export_textures(dir_path: String = "res://assets/textures") -> int:
+	var kinds := ["grass", "dirt", "cobble", "plaster", "stone", "wood",
+		"shingle", "rock", "sand", "bark", "leaves", "leaf_cards", "thatch"]
+	var written := 0
+	for kind in kinds:
+		texture(kind)
+		var img: Image = _tex_cache[kind + "_img"]
+		if kind == "leaf_cards":
+			if img.save_png(dir_path + "/" + kind + ".png") == OK:
+				written += 1
+		elif img.save_jpg(dir_path + "/" + kind + ".jpg", 0.88) == OK:
+			written += 1
+		if kind != "leaf_cards":
+			_normal_texture(kind, img, 1.0)
+			var nimg: Image = (_tex_cache[kind + "_n"] as Texture2D).get_image()
+			nimg.resize(256, 256, Image.INTERPOLATE_BILINEAR)
+			if nimg.save_png(dir_path + "/" + kind + "_n.png") == OK:
+				written += 1
+	return written
+
+
+# ------------------------------------------------------------- materials ---
+static func _make_mat(key: String, kind: String, tint: Color, uv_scale: float,
+		rough: float, normal_strength: float = 0.0) -> StandardMaterial3D:
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = texture(kind)
+	m.albedo_color = tint
+	m.roughness = rough
+	m.metallic = 0.0
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	m.set("texture_repeat", 1)  # TEXTURE_REPEAT_ENABLED (enum absent in 4.3)
+	m.uv1_scale = Vector3(uv_scale, uv_scale, uv_scale)
+	if normal_strength > 0.0:
+		m.normal_enabled = true
+		m.normal_texture = _normal_texture(kind, _tex_cache[kind + "_img"], normal_strength)
+		m.normal_scale = clampf(normal_strength, 0.2, 2.0)
+	_mat_cache[key] = m
+	return m
+
+
+## uv_scale = texture tiles across the mesh UV 0..1. For a ground disc/box
+## whose UV spans the whole island, 28-40 gives ~3 m per tile (detailed,
+## no visible repeat at play distance). For chunk boxes (40 m) use ~13.
+static func ground_material(tint: Color = Color(0.86, 0.90, 0.84), uv_scale: float = 30.0) -> StandardMaterial3D:
+	return _make_mat("ground_%s_%f" % [tint.to_html(), uv_scale], "grass", tint, uv_scale, 0.96, 0.35)
+
+
+static func path_material(tint: Color = Color(0.84, 0.80, 0.74), uv_scale: float = 6.0) -> StandardMaterial3D:
+	return _make_mat("path_%s_%f" % [tint.to_html(), uv_scale], "dirt", tint, uv_scale, 0.98, 0.4)
+
+
+static func cobble_material(tint: Color = Color.WHITE, uv_scale: float = 5.0) -> StandardMaterial3D:
+	return _make_mat("cobble_%s_%f" % [tint.to_html(), uv_scale], "cobble", tint, uv_scale, 0.9, 1.4)
+
+
+static func plaster_material(tint: Color = Color.WHITE, uv_scale: float = 1.6) -> StandardMaterial3D:
+	return _make_mat("plaster_%s_%f" % [tint.to_html(), uv_scale], "plaster", tint, uv_scale, 0.94, 0.5)
+
+
+static func stone_material(tint: Color = Color.WHITE, uv_scale: float = 1.8) -> StandardMaterial3D:
+	return _make_mat("stone_%s_%f" % [tint.to_html(), uv_scale], "stone", tint, uv_scale, 0.92, 1.2)
+
+
+static func wood_material(tint: Color = Color.WHITE, uv_scale: float = 1.4) -> StandardMaterial3D:
+	return _make_mat("wood_%s_%f" % [tint.to_html(), uv_scale], "wood", tint, uv_scale, 0.85, 0.8)
+
+
+static func shingle_material(tint: Color = Color(0.72, 0.42, 0.34), uv_scale: float = 2.2) -> StandardMaterial3D:
+	return _make_mat("shingle_%s_%f" % [tint.to_html(), uv_scale], "shingle", tint, uv_scale, 0.9, 1.1)
+
+
+static func rock_material(tint: Color = Color.WHITE, uv_scale: float = 1.6) -> StandardMaterial3D:
+	return _make_mat("rock_%s_%f" % [tint.to_html(), uv_scale], "rock", tint, uv_scale, 0.97, 1.3)
+
+
+static func sand_material(tint: Color = Color.WHITE, uv_scale: float = 8.0) -> StandardMaterial3D:
+	return _make_mat("sand_%s_%f" % [tint.to_html(), uv_scale], "sand", tint, uv_scale, 0.99, 0.3)
+
+
+static func bark_material(tint: Color = Color.WHITE, uv_scale: float = 1.2) -> StandardMaterial3D:
+	return _make_mat("bark_%s_%f" % [tint.to_html(), uv_scale], "bark", tint, uv_scale, 0.98, 1.4)
+
+
+static func thatch_material(tint: Color = Color.WHITE, uv_scale: float = 2.0) -> StandardMaterial3D:
+	return _make_mat("thatch_%s_%f" % [tint.to_html(), uv_scale], "thatch", tint, uv_scale, 0.99, 0.9)
+
+
+## Opaque leaf canopy (bushes / hero-tree crowns). Never see-through.
+static func leaf_material(tint: Color = Color.WHITE, uv_scale: float = 2.4) -> StandardMaterial3D:
+	return _make_mat("leaf_%s_%f" % [tint.to_html(), uv_scale], "leaves", tint, uv_scale, 0.95, 0.6)
+
+
+## Alpha-scissor leaf cards (ferns / reed fronds). Scissor = no sorting
+## artefacts, still opaque-looking, cheap in Compatibility.
+static func leaf_card_material(tint: Color = Color.WHITE) -> StandardMaterial3D:
+	var key := "leafcard_" + tint.to_html()
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = texture("leaf_cards")
+	m.albedo_color = tint
+	m.roughness = 0.95
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	m.alpha_scissor_threshold = 0.45
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	_mat_cache[key] = m
+	return m
+
+
+static func window_material(night: bool) -> StandardMaterial3D:
+	var key := "window_night" if night else "window_day"
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var m := StandardMaterial3D.new()
+	if night:
+		m.albedo_color = Color(1.0, 0.72, 0.34)
+		m.emission_enabled = true
+		m.emission = Color(1.0, 0.62, 0.26)
+		m.emission_energy_multiplier = 2.2
+		m.roughness = 0.4
+	else:
+		m.albedo_color = Color(0.16, 0.24, 0.32)
+		m.metallic = 0.55
+		m.roughness = 0.18
+	_mat_cache[key] = m
+	return m
+
+
+## Ready-made house/palace palette. Keys: plaster, plaster_warm, plaster_rose,
+## stone, stone_dark, timber (dark beams), wood, door, roof_red, roof_brown,
+## roof_slate, roof_green, thatch, cobble, window_day, window_night.
+static func building_materials() -> Dictionary:
+	return {
+		"plaster": plaster_material(),
+		"plaster_warm": plaster_material(Color(1.02, 0.94, 0.80)),
+		"plaster_rose": plaster_material(Color(1.04, 0.86, 0.78)),
+		"stone": stone_material(),
+		"stone_dark": stone_material(Color(0.62, 0.64, 0.68)),
+		"timber": wood_material(Color(0.52, 0.38, 0.28)),
+		"wood": wood_material(),
+		"door": wood_material(Color(0.66, 0.46, 0.32), 0.9),
+		"roof_red": shingle_material(Color(0.78, 0.40, 0.30)),
+		"roof_brown": shingle_material(Color(0.62, 0.46, 0.36)),
+		"roof_slate": shingle_material(Color(0.42, 0.48, 0.58)),
+		"roof_green": shingle_material(Color(0.40, 0.58, 0.44)),
+		"thatch": thatch_material(),
+		"cobble": cobble_material(),
+		"window_day": window_material(false),
+		"window_night": window_material(true),
+	}
+
+
+static func cloud_material() -> StandardMaterial3D:
+	if _mat_cache.has("cloud"):
+		return _mat_cache["cloud"]
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.96, 0.97, 0.99, 0.88)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.roughness = 1.0
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	m.emission_enabled = true
+	m.emission = Color(0.92, 0.94, 0.98)
+	m.emission_energy_multiplier = 0.14
+	m.disable_fog = false
+	_mat_cache["cloud"] = m
+	return m
+
+
+# ------------------------------------------------------- environment tune --
+## Aerial-perspective grade matching the references: warm sun, blue-warm
+## fog so distance melts instead of ending, filmic tonemap at honest
+## exposure (the old 0.66 exposure + 0.62 sun is why noon looked murky),
+## mild glow for windows/fireflies (Compatibility-safe), soft 2-split
+## shadows sized for UHD. Call once after creating env + sun; day/night
+## code can keep driving sun energy/colour afterwards.
+static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void:
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.72, 0.80, 0.92)
+	env.ambient_light_energy = 0.30
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.62, 0.72, 0.86)
+	env.fog_light_energy = 0.9
+	env.fog_sun_scatter = 0.35
+	env.fog_density = 0.0026
+	env.fog_height = 26.0
+	env.fog_height_density = 0.004
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 1.02
+	env.tonemap_white = 1.1
+	env.adjustment_enabled = true
+	env.adjustment_brightness = 1.0
+	env.adjustment_contrast = 1.07
+	env.adjustment_saturation = 1.06
+	env.glow_enabled = true
+	env.glow_intensity = 0.35
+	env.glow_strength = 0.75
+	env.glow_bloom = 0.06
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+	if env.sky and env.sky.sky_material is ProceduralSkyMaterial:
+		var psm := env.sky.sky_material as ProceduralSkyMaterial
+		psm.sky_top_color = Color(0.10, 0.27, 0.56)
+		psm.sky_horizon_color = Color(0.72, 0.80, 0.90)
+		psm.sky_curve = 0.09
+		psm.ground_bottom_color = Color(0.14, 0.17, 0.20)
+		psm.ground_horizon_color = Color(0.62, 0.70, 0.82)
+		psm.sun_angle_max = 14.0
+		psm.sun_curve = 0.06
+	if sun:
+		sun.light_color = Color(1.0, 0.93, 0.82)
+		sun.light_energy = 1.06
+		sun.light_angular_distance = 0.6
+		sun.shadow_enabled = true
+		sun.shadow_bias = 0.04
+		sun.shadow_normal_bias = 0.7
+		sun.shadow_blur = 1.4
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+		sun.directional_shadow_max_distance = 170.0
+		sun.directional_shadow_split_1 = 0.18
+		sun.directional_shadow_fade_start = 0.85
+
+
+# ------------------------------------------------------------- mesh utils --
+## Extract the first Mesh from a model scene (for MultiMesh instancing).
+## Returns null if the scene has no mesh. Cached.
+static func model_mesh(path: String) -> Mesh:
+	if _mesh_cache.has(path):
+		return _mesh_cache[path]
+	var scene: PackedScene = load(path)
+	var found: Mesh = null
+	if scene:
+		var inst := scene.instantiate()
+		var stack: Array = [inst]
+		while not stack.is_empty() and found == null:
+			var node: Node = stack.pop_back()
+			if node is MeshInstance3D and (node as MeshInstance3D).mesh:
+				found = (node as MeshInstance3D).mesh
+			for child in node.get_children():
+				stack.append(child)
+		inst.free()
+	_mesh_cache[path] = found
+	return found
+
+
+## One MultiMesh draw call. transforms: Array[Transform3D],
+## colors: Array[Color] or [] (instance tint multiplies the model atlas
+## when the material opts into vertex colour — handled by _tinted_mesh).
+static func _add_multimesh(parent: Node, mesh: Mesh, transforms: Array,
+		colors: Array = [], cast_shadow: bool = true) -> MultiMeshInstance3D:
+	if mesh == null or transforms.is_empty():
+		return null
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	if not colors.is_empty():
+		mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = transforms.size()
+	for i in transforms.size():
+		mm.set_instance_transform(i, transforms[i])
+		if not colors.is_empty():
+			mm.set_instance_color(i, colors[i % colors.size()])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow \
+		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mmi)
+	return mmi
+
+
+## Duplicate a model mesh with its material set to multiply instance colour,
+## so per-tree tint variation works on the shared atlas texture.
+static func _tinted_mesh(path: String) -> Mesh:
+	var key := path + "#tinted"
+	if _mesh_cache.has(key):
+		return _mesh_cache[key]
+	var src := model_mesh(path)
+	if src == null:
+		_mesh_cache[key] = null
+		return null
+	var mesh := src.duplicate() as Mesh
+	for s in mesh.get_surface_count():
+		var mat := mesh.surface_get_material(s)
+		if mat is StandardMaterial3D:
+			var dup := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+			dup.vertex_color_use_as_albedo = true
+			dup.metallic = 0.0  # Kenney glTFs ship metallic=1 (candy shine)
+			dup.roughness = 0.95
+			dup.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+			mesh.surface_set_material(s, dup)
+	_mesh_cache[key] = mesh
+	return mesh
+
+
+static func _avoided(pos: Vector3, avoid: Array) -> bool:
+	for a in avoid:
+		if a is Rect2:
+			if (a as Rect2).has_point(Vector2(pos.x, pos.z)):
+				return true
+		elif a is Dictionary:
+			var d: Dictionary = a
+			var c: Vector3 = d.get("pos", Vector3.ZERO)
+			var r: float = d.get("radius", 4.0)
+			if Vector2(pos.x - c.x, pos.z - c.z).length() < r:
+				return true
+	return false
+
+
+static func _xf(pos: Vector3, rot_y: float, scale_v: Vector3) -> Transform3D:
+	return Transform3D(Basis(Vector3.UP, rot_y).scaled(scale_v), pos)
+
+
+# ---------------------------------------------------------------- forest ---
+## Species already in the project (all CC0 — see CREDITS-world-visuals.md).
+## scale = world height multiplier (models are ~1.1-1.7 units tall, dead
+## tree ~5). weight = relative frequency. tint = instance colour range
+## (dark, desaturated — the anti-candy fix).
+const SPECIES := [
+	{"path": "res://assets/kaykit/nature/tree_single_A.gltf", "weight": 22.0,
+		"smin": 4.6, "smax": 7.2, "col": 0.55},
+	{"path": "res://assets/kaykit/nature/tree_single_B.gltf", "weight": 22.0,
+		"smin": 4.4, "smax": 7.0, "col": 0.55},
+	{"path": "res://assets/props/trees_A_medium.gltf", "weight": 14.0,
+		"smin": 3.6, "smax": 5.4, "col": 1.5},
+	{"path": "res://assets/props/trees_B_medium.gltf", "weight": 14.0,
+		"smin": 3.6, "smax": 5.4, "col": 1.5},
+	{"path": "res://assets/props/trees_A_large.gltf", "weight": 8.0,
+		"smin": 4.6, "smax": 6.4, "col": 1.9},
+	{"path": "res://assets/props/trees_B_large.gltf", "weight": 8.0,
+		"smin": 4.6, "smax": 6.4, "col": 1.9},
+	{"path": "res://assets/floor2/kenney-nature-kit/tree_pineTallA.glb", "weight": 7.0,
+		"smin": 4.2, "smax": 6.4, "col": 0.5},
+	{"path": "res://assets/floor2/kenney-nature-kit/tree_pineRoundA.glb", "weight": 5.0,
+		"smin": 3.8, "smax": 5.6, "col": 0.7},
+	{"path": "res://assets/floor2/kenney-nature-kit/tree_default_fall.glb", "weight": 2.0,
+		"smin": 3.4, "smax": 4.8, "col": 0.6},
+	{"path": "res://assets/floor2/kenney-nature-kit/tree_oak_fall.glb", "weight": 1.2,
+		"smin": 3.6, "smax": 5.0, "col": 0.7},
+	{"path": "res://assets/floor2/kaykit-halloween-bits/tree_dead_large.gltf", "weight": 1.0,
+		"smin": 1.0, "smax": 1.5, "col": 0.6},
+]
+
+
+static func _pick_species(rng: RandomNumberGenerator) -> Dictionary:
+	var total := 0.0
+	for sp in SPECIES:
+		total += float(sp["weight"])
+	var roll := rng.randf() * total
+	for sp in SPECIES:
+		roll -= float(sp["weight"])
+		if roll <= 0.0:
+			return sp
+	return SPECIES[0]
+
+
+## Tree tint: deep forest greens with warm/cool drift, never neon.
+static func _tree_tint(rng: RandomNumberGenerator) -> Color:
+	var v := rng.randf_range(0.28, 0.46)
+	var warm := rng.randf_range(-0.04, 0.10)
+	# Atlas greens are mint; push red up / blue down to land in deep forest.
+	return Color(v * (1.22 + warm), v, v * (0.48 - warm * 0.3))
+
+
+## Dense clumped forest + undergrowth. One draw call per species present
+## (<=11) + ~6 undergrowth calls, regardless of tree count.
+## density 1.0 ≈ 1 tree / 55 m² before clumping (radius 60 ≈ 200 trees,
+## capped 260). avoid_rects: Array of Rect2 (world XZ) and/or
+## {"pos": Vector3, "radius": float}. Returns collider dicts
+## {"pos": Vector3, "radius": float} in world space (parent assumed at
+## origin or centre given in parent space — colliders use centre space).
+static func scatter_forest(parent: Node, centre: Vector3, radius: float,
+		seed_v: int, density: float = 1.0, avoid_rects: Array = []) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var colliders: Array = []
+	var target := clampi(int(PI * radius * radius / 55.0 * density), 0, 260)
+	# Cluster centres: real forests clump, with clearings between.
+	var clusters: Array = []
+	var cluster_count := maxi(3, target / 9)
+	for i in cluster_count:
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * radius * 0.92
+		clusters.append(centre + Vector3(cos(a) * r, 0, sin(a) * r))
+	var per_species: Dictionary = {}
+	var placed: Array = []
+	var attempts := 0
+	while placed.size() < target and attempts < target * 14:
+		attempts += 1
+		var c: Vector3 = clusters[rng.randi_range(0, clusters.size() - 1)]
+		var spread := radius * rng.randf_range(0.10, 0.24)
+		var pos := c + Vector3(rng.randfn(0.0, spread), 0, rng.randfn(0.0, spread))
+		pos.y = centre.y
+		if Vector2(pos.x - centre.x, pos.z - centre.z).length() > radius:
+			continue
+		if _avoided(pos, avoid_rects):
+			continue
+		var too_close := false
+		for q in placed:
+			if (q as Vector3).distance_squared_to(pos) < 7.3:  # ~2.7 m spacing
+				too_close = true
+				break
+		if too_close:
+			continue
+		placed.append(pos)
+		var sp := _pick_species(rng)
+		var s := rng.randf_range(float(sp["smin"]), float(sp["smax"]))
+		var squash := rng.randf_range(0.88, 1.12)
+		var xf := _xf(pos, rng.randf() * TAU, Vector3(s, s * squash, s))
+		var path: String = sp["path"]
+		if not per_species.has(path):
+			per_species[path] = {"xf": [], "col": []}
+		per_species[path]["xf"].append(xf)
+		per_species[path]["col"].append(_tree_tint(rng))
+		colliders.append({"pos": pos, "radius": float(sp["col"])})
+	for path in per_species:
+		_add_multimesh(parent, _tinted_mesh(path),
+			per_species[path]["xf"], per_species[path]["col"])
+	_scatter_undergrowth(parent, centre, radius, rng, density, avoid_rects, placed, colliders)
+	return colliders
+
+
+## Bushes, ferns, fallen logs, mushrooms, rocks, flower drifts — the layer
+## that stops a forest reading as cones on a lawn.
+static func _scatter_undergrowth(parent: Node, centre: Vector3, radius: float,
+		rng: RandomNumberGenerator, density: float, avoid: Array,
+		tree_pos: Array, colliders: Array) -> void:
+	# Bushes: flattened leaf-textured spheres, instance-tinted.
+	var bush_mesh := SphereMesh.new()
+	bush_mesh.radius = 0.85
+	bush_mesh.height = 1.7
+	bush_mesh.radial_segments = 10
+	bush_mesh.rings = 6
+	bush_mesh.material = leaf_material()
+	var bx: Array = []
+	var bc: Array = []
+	var bush_n := clampi(int(radius * radius * 0.035 * density), 0, 240)
+	for i in bush_n:
+		var pos := _disc_point(rng, centre, radius, tree_pos)
+		if _avoided(pos, avoid):
+			continue
+		var s := rng.randf_range(0.55, 1.5)
+		bx.append(_xf(pos + Vector3(0, 0.42 * s, 0), rng.randf() * TAU,
+			Vector3(s, s * rng.randf_range(0.55, 0.8), s)))
+		bc.append(_tree_tint(rng).lightened(rng.randf_range(0.0, 0.12)))
+	_add_multimesh(parent, _vertex_color_mesh(bush_mesh), bx, bc)
+	# Ferns: crossed alpha-scissor leaf cards.
+	var fern_n := clampi(int(radius * radius * 0.05 * density), 0, 320)
+	var fx: Array = []
+	var fc: Array = []
+	for i in fern_n:
+		var pos := _disc_point(rng, centre, radius, tree_pos)
+		if _avoided(pos, avoid):
+			continue
+		var s := rng.randf_range(0.7, 1.5)
+		fx.append(_xf(pos, rng.randf() * TAU, Vector3(s, s, s)))
+		fc.append(Color(0.8, 1.0, 0.8) * rng.randf_range(0.7, 1.05))
+	_add_multimesh(parent, _fern_mesh(), fx, fc, false)
+	# Fallen logs (bark cylinders lying down) + colliders.
+	var log_mesh := CylinderMesh.new()
+	log_mesh.top_radius = 0.30
+	log_mesh.bottom_radius = 0.36
+	log_mesh.height = 3.4
+	log_mesh.radial_segments = 9
+	log_mesh.material = bark_material()
+	var lx: Array = []
+	var log_n := clampi(int(radius * 0.16 * density), 0, 26)
+	for i in log_n:
+		var pos := _disc_point(rng, centre, radius, [])
+		if _avoided(pos, avoid):
+			continue
+		var basis := Basis(Vector3.UP, rng.randf() * TAU) \
+			* Basis(Vector3.RIGHT, PI / 2.0)
+		var s := rng.randf_range(0.8, 1.5)
+		lx.append(Transform3D(basis.scaled(Vector3(s, s, s)),
+			pos + Vector3(0, 0.30 * s, 0)))
+		colliders.append({"pos": pos, "radius": 0.9 * s})
+	_add_multimesh(parent, log_mesh, lx)
+	# Mushroom clusters at tree feet.
+	var mush := _tinted_mesh("res://assets/floor2/kenney-nature-kit/mushroom_redTall.glb")
+	if mush:
+		var mx: Array = []
+		for i in clampi(int(radius * 0.5 * density), 0, 90):
+			var pos := _disc_point(rng, centre, radius, tree_pos)
+			if _avoided(pos, avoid):
+				continue
+			var s := rng.randf_range(1.4, 2.6)
+			mx.append(_xf(pos, rng.randf() * TAU, Vector3(s, s, s)))
+		_add_multimesh(parent, mush, mx, [], false)
+	# Rocks mixed into the forest floor.
+	colliders.append_array(_rock_instances(parent, centre, radius,
+		clampi(int(radius * 0.35 * density), 0, 60), rng, avoid))
+	# Flower drifts in the clearings.
+	scatter_meadow_flowers(parent, centre, radius * 0.9,
+		clampi(int(radius * radius * 0.03 * density), 0, 260),
+		rng.randi(), avoid)
+
+
+static func _disc_point(rng: RandomNumberGenerator, centre: Vector3,
+		radius: float, near: Array) -> Vector3:
+	# 60% near a tree (undergrowth hugs trunks), else anywhere in the disc.
+	if not near.is_empty() and rng.randf() < 0.6:
+		var base: Vector3 = near[rng.randi_range(0, near.size() - 1)]
+		var a := rng.randf() * TAU
+		var r := rng.randf_range(1.2, 4.2)
+		return Vector3(base.x + cos(a) * r, centre.y, base.z + sin(a) * r)
+	var a2 := rng.randf() * TAU
+	var r2 := sqrt(rng.randf()) * radius
+	return centre + Vector3(cos(a2) * r2, 0, sin(a2) * r2)
+
+
+static func _vertex_color_mesh(src: Mesh) -> Mesh:
+	var mesh := src.duplicate() as Mesh
+	for s in mesh.get_surface_count():
+		var mat := mesh.surface_get_material(s)
+		if mat is StandardMaterial3D:
+			var dup := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+			dup.vertex_color_use_as_albedo = true
+			mesh.surface_set_material(s, dup)
+	return mesh
+
+
+## Crossed-quad fern (3 planes at 60°) with leaf-card texture.
+static func _fern_mesh() -> Mesh:
+	if _mesh_cache.has("fern"):
+		return _mesh_cache["fern"]
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for k in 3:
+		var ang := float(k) * PI / 3.0
+		var dir := Vector3(cos(ang), 0, sin(ang))
+		var w := 0.62
+		var h := 0.85
+		var corners := [dir * -w, dir * w, dir * w + Vector3(0, h, 0),
+			dir * -w + Vector3(0, h, 0)]
+		var uvs := [Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0)]
+		for idx in [0, 1, 2, 0, 2, 3]:
+			st.set_uv(uvs[idx])
+			st.set_normal(Vector3.UP)
+			st.add_vertex(corners[idx])
+	var mesh := st.commit()
+	mesh.surface_set_material(0, _vertex_color_mat(leaf_card_material()))
+	_mesh_cache["fern"] = mesh
+	return mesh
+
+
+static func _vertex_color_mat(src: StandardMaterial3D) -> StandardMaterial3D:
+	var dup := src.duplicate() as StandardMaterial3D
+	dup.vertex_color_use_as_albedo = true
+	return dup
+
+
+## Rocks: KayKit rock + Kenney tall rock, instance-tinted greys.
+static func _rock_instances(parent: Node, centre: Vector3, radius: float,
+		count: int, rng: RandomNumberGenerator, avoid: Array) -> Array:
+	var colliders: Array = []
+	var paths := ["res://assets/kaykit/nature/rock_single_A.gltf",
+		"res://assets/floor2/kenney-nature-kit/rock_tallA.glb"]
+	var per: Dictionary = {}
+	for i in count:
+		var pos := _disc_point(rng, centre, radius, [])
+		if _avoided(pos, avoid):
+			continue
+		var path: String = paths[rng.randi_range(0, paths.size() - 1)]
+		var s := rng.randf_range(2.2, 6.0) if path.contains("rock_single") \
+			else rng.randf_range(0.9, 2.4)
+		if not per.has(path):
+			per[path] = {"xf": [], "col": []}
+		per[path]["xf"].append(_xf(pos, rng.randf() * TAU,
+			Vector3(s, s * rng.randf_range(0.7, 1.25), s)))
+		var g := rng.randf_range(0.72, 1.05)
+		per[path]["col"].append(Color(g, g * 0.99, g * 0.96))
+		if s > 3.4 or (path.contains("rock_tall") and s > 1.6):
+			colliders.append({"pos": pos, "radius": 0.42 * s})
+	for path in per:
+		_add_multimesh(parent, _tinted_mesh(path), per[path]["xf"], per[path]["col"])
+	return colliders
+
+
+static func scatter_rocks(parent: Node, centre: Vector3, radius: float,
+		count: int, seed_v: int, avoid_rects: Array = []) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	return _rock_instances(parent, centre, radius, clampi(count, 0, 300), rng, avoid_rects)
+
+
+## Meadow flowers: thin stems + coloured heads, 2 draw calls.
+static func scatter_meadow_flowers(parent: Node, centre: Vector3, radius: float,
+		count: int, seed_v: int, avoid_rects: Array = []) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	count = clampi(count, 0, 900)
+	var stem_mesh := CylinderMesh.new()
+	stem_mesh.top_radius = 0.016
+	stem_mesh.bottom_radius = 0.024
+	stem_mesh.height = 0.42
+	stem_mesh.radial_segments = 5
+	var stem_mat := StandardMaterial3D.new()
+	stem_mat.albedo_color = Color(0.16, 0.34, 0.12)
+	stem_mat.roughness = 0.95
+	stem_mesh.material = stem_mat
+	var head_mesh := SphereMesh.new()
+	head_mesh.radius = 0.058
+	head_mesh.height = 0.15
+	head_mesh.radial_segments = 8
+	head_mesh.rings = 5
+	var head_mat := StandardMaterial3D.new()
+	head_mat.albedo_color = Color.WHITE
+	head_mat.vertex_color_use_as_albedo = true
+	head_mat.roughness = 0.8
+	head_mat.emission_enabled = true
+	head_mat.emission = Color(0.25, 0.22, 0.2)
+	head_mat.emission_energy_multiplier = 0.14
+	head_mesh.material = head_mat
+	var palette := [Color(0.96, 0.94, 0.88), Color(0.98, 0.80, 0.28),
+		Color(0.72, 0.52, 0.92), Color(0.95, 0.58, 0.70), Color(0.55, 0.68, 0.98)]
+	var sx: Array = []
+	var hx: Array = []
+	var hc: Array = []
+	# Drift centres so flowers grow in patches, not confetti.
+	var drifts: Array = []
+	for i in maxi(2, count / 40):
+		drifts.append(_disc_point(rng, centre, radius * 0.9, []))
+	for i in count:
+		var base: Vector3 = drifts[rng.randi_range(0, drifts.size() - 1)]
+		var pos := base + Vector3(rng.randfn(0.0, 2.4), 0, rng.randfn(0.0, 2.4))
+		pos.y = centre.y
+		if _avoided(pos, avoid_rects):
+			continue
+		var s := rng.randf_range(0.75, 1.45)
+		sx.append(_xf(pos + Vector3(0, 0.21 * s, 0), 0.0, Vector3(s, s, s)))
+		hx.append(_xf(pos + Vector3(0, 0.45 * s, 0), 0.0, Vector3(s, s * 0.8, s)))
+		hc.append(palette[rng.randi_range(0, palette.size() - 1)])
+	_add_multimesh(parent, stem_mesh, sx, [], false)
+	_add_multimesh(parent, head_mesh, hx, hc, false)
+
+
+## One hero tree (town square / village green): layered model + leaf crown
+## spheres so it reads full from every angle. Returns the Node3D.
+static func hero_tree(parent: Node, pos: Vector3, scale_v: float = 1.0,
+		seed_v: int = 1) -> Node3D:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var root := Node3D.new()
+	root.position = pos
+	parent.add_child(root)
+	var scene: PackedScene = load("res://assets/props/trees_A_large.gltf")
+	if scene:
+		var inst := scene.instantiate() as Node3D
+		inst.scale = Vector3.ONE * 5.2 * scale_v
+		inst.rotation.y = rng.randf() * TAU
+		root.add_child(inst)
+	var crown_mat := leaf_material(Color(0.92, 1.0, 0.9))
+	for i in 5:
+		var mi := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		var r := rng.randf_range(1.5, 2.3) * scale_v
+		sm.radius = r
+		sm.height = r * 2.0
+		sm.radial_segments = 12
+		sm.rings = 8
+		sm.material = crown_mat
+		mi.mesh = sm
+		var a := rng.randf() * TAU
+		mi.position = Vector3(cos(a) * 1.3 * scale_v,
+			rng.randf_range(4.4, 6.0) * scale_v, sin(a) * 1.3 * scale_v)
+		mi.scale.y = 0.78
+		root.add_child(mi)
+	# Trunk flare + root mound so it sits in the ground, not on it.
+	var mound := MeshInstance3D.new()
+	var mm := CylinderMesh.new()
+	mm.top_radius = 0.55 * scale_v
+	mm.bottom_radius = 1.5 * scale_v
+	mm.height = 0.5 * scale_v
+	mm.radial_segments = 12
+	mm.material = ground_material(Color(0.8, 0.78, 0.7), 3.0)
+	mound.mesh = mm
+	mound.position.y = 0.18 * scale_v
+	root.add_child(mound)
+	return root
+
+
+# ------------------------------------------------------------------ grass --
+const GRASS_SHADER := """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert, specular_disabled;
+uniform vec4 root_color : source_color = vec4(0.035, 0.10, 0.028, 1.0);
+uniform vec4 tip_color : source_color = vec4(0.155, 0.30, 0.085, 1.0);
+uniform float wind_strength = 0.14;
+uniform float wind_speed = 1.7;
+varying vec2 blade_uv;
+varying vec3 tint;
+void vertex() {
+	blade_uv = UV;
+	tint = COLOR.rgb;
+	vec3 world_pos = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float phase = world_pos.x * 0.35 + world_pos.z * 0.27;
+	float sway = sin(TIME * wind_speed + phase) + 0.5 * sin(TIME * wind_speed * 2.3 + phase * 1.7);
+	float bend = UV.y * UV.y;
+	VERTEX.x += sway * wind_strength * bend;
+	VERTEX.z += sway * wind_strength * 0.6 * bend;
+}
+void fragment() {
+	// Tapered blade stripes across the quad; scissor keeps it opaque.
+	float stripe = fract(blade_uv.x * 7.0);
+	float half_w = mix(0.42, 0.03, blade_uv.y);
+	if (abs(stripe - 0.5) > half_w) {
+		discard;
+	}
+	vec3 col = mix(root_color.rgb, tip_color.rgb, blade_uv.y);
+	ALBEDO = col * tint;
+	ROUGHNESS = 0.95;
+}
+"""
+
+
+static func grass_material() -> ShaderMaterial:
+	if _mat_cache.has("grass_shader"):
+		return _mat_cache["grass_shader"]
+	if not _shader_cache.has("grass"):
+		var sh := Shader.new()
+		sh.code = GRASS_SHADER
+		_shader_cache["grass"] = sh
+	var m := ShaderMaterial.new()
+	m.shader = _shader_cache["grass"]
+	_mat_cache["grass_shader"] = m
+	return m
+
+
+## Crossed tapered tuft (3 quads), UV.y 0 at root, 1 at tip.
+static func _tuft_mesh() -> Mesh:
+	if _mesh_cache.has("tuft"):
+		return _mesh_cache["tuft"]
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for k in 3:
+		var ang := float(k) * PI / 3.0
+		var dir := Vector3(cos(ang), 0, sin(ang))
+		var w := 0.44
+		var h := 0.52
+		var corners := [dir * -w, dir * w,
+			dir * w * 0.55 + Vector3(0, h, 0), dir * -w * 0.55 + Vector3(0, h, 0)]
+		var uvs := [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]
+		for idx in [0, 1, 2, 0, 2, 3]:
+			st.set_uv(uvs[idx])
+			st.set_normal(Vector3.UP)
+			st.add_vertex(corners[idx])
+	var mesh := st.commit()
+	mesh.surface_set_material(0, grass_material())
+	_mesh_cache["tuft"] = mesh
+	return mesh
+
+
+## Wind-swaying grass field: ONE draw call for up to 20000 tufts.
+## count 6000 over radius 60 reads lush at 720p on UHD; shadows off.
+static func grass_field(parent: Node, centre: Vector3, radius: float,
+		count: int, seed_v: int, avoid_rects: Array = []) -> MultiMeshInstance3D:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	count = clampi(count, 0, 20000)
+	var xf: Array = []
+	var cols: Array = []
+	# Patchiness: density noise via rejection against cluster centres.
+	var patches: Array = []
+	for i in 26:
+		patches.append(_disc_point(rng, centre, radius, []))
+	var attempts := 0
+	while xf.size() < count and attempts < count * 3:
+		attempts += 1
+		var pos := _disc_point(rng, centre, radius, [])
+		if _avoided(pos, avoid_rects):
+			continue
+		var nearest := 1e9
+		for p in patches:
+			nearest = minf(nearest, pos.distance_squared_to(p))
+		if rng.randf() > clampf(1.15 - sqrt(nearest) / (radius * 0.42), 0.12, 1.0):
+			continue
+		var s := rng.randf_range(0.6, 1.3)
+		xf.append(_xf(pos, rng.randf() * TAU,
+			Vector3(s, s * rng.randf_range(0.8, 1.35), s)))
+		var v := rng.randf_range(0.58, 0.98)
+		var warm := rng.randf_range(-0.04, 0.10)
+		cols.append(Color(v * (0.92 + warm), v, v * (0.88 - warm * 0.4)))
+	return _add_multimesh(parent, _tuft_mesh(), xf, cols, false)
+
+
+# ------------------------------------------------------------------ water --
+const WATER_SHADER := """
+shader_type spatial;
+render_mode blend_mix, depth_prepass_alpha, cull_disabled,
+	diffuse_burley, specular_schlick_ggx;
+uniform vec4 shallow_color : source_color = vec4(0.16, 0.42, 0.48, 0.78);
+uniform vec4 deep_color : source_color = vec4(0.03, 0.16, 0.28, 0.94);
+uniform float flow_speed = 0.045;
+uniform float foam_amount = 0.55;
+varying vec2 wuv;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+		mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+void vertex() {
+	wuv = UV;
+	VERTEX.y += sin(TIME * 1.3 + (MODEL_MATRIX * vec4(0,0,0,1)).x) * 0.0;
+}
+void fragment() {
+	vec2 p = wuv * 14.0;
+	float n1 = vnoise(p + vec2(TIME * flow_speed * 6.0, TIME * flow_speed * 4.0));
+	float n2 = vnoise(p * 2.3 - vec2(TIME * flow_speed * 5.0, TIME * flow_speed * 7.0));
+	float n = n1 * 0.62 + n2 * 0.38;
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.2);
+	vec4 col = mix(deep_color, shallow_color, clamp(n * 0.85 + fres * 0.55, 0.0, 1.0));
+	// Foam ring near the disc edge (UV is radial 0..1 on our discs).
+	float edge = smoothstep(0.86, 0.995, length(wuv - 0.5) * 2.0);
+	float foam = edge * smoothstep(0.45, 0.8, n + 0.18 * sin(TIME * 1.6)) * foam_amount;
+	col.rgb = mix(col.rgb, vec3(0.94, 0.97, 0.97), foam);
+	ALBEDO = col.rgb;
+	ALPHA = clamp(col.a + foam * 0.5, 0.0, 1.0);
+	ROUGHNESS = mix(0.08, 0.32, n);
+	SPECULAR = 0.65;
+	NORMAL_MAP = vec3(n1 - 0.5, n2 - 0.5, 1.0) * 0.35 + vec3(0.0, 0.0, 0.65);
+}
+"""
+
+
+static func water_material() -> ShaderMaterial:
+	if _mat_cache.has("water"):
+		return _mat_cache["water"]
+	if not _shader_cache.has("water"):
+		var sh := Shader.new()
+		sh.code = WATER_SHADER
+		_shader_cache["water"] = sh
+	var m := ShaderMaterial.new()
+	m.shader = _shader_cache["water"]
+	_mat_cache["water"] = m
+	return m
+
+
+## Flat annulus mesh (sand ring / plaza trim), UV radial.
+static func _ring_mesh(inner_r: float, outer_r: float, segments: int = 40) -> Mesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in segments:
+		var a0 := TAU * float(i) / float(segments)
+		var a1 := TAU * float(i + 1) / float(segments)
+		var p := [
+			Vector3(cos(a0) * inner_r, 0, sin(a0) * inner_r),
+			Vector3(cos(a1) * inner_r, 0, sin(a1) * inner_r),
+			Vector3(cos(a1) * outer_r, 0, sin(a1) * outer_r),
+			Vector3(cos(a0) * outer_r, 0, sin(a0) * outer_r)]
+		var uv := [Vector2(0.5 + cos(a0) * 0.36, 0.5 + sin(a0) * 0.36),
+			Vector2(0.5 + cos(a1) * 0.36, 0.5 + sin(a1) * 0.36),
+			Vector2(0.5 + cos(a1) * 0.5, 0.5 + sin(a1) * 0.5),
+			Vector2(0.5 + cos(a0) * 0.5, 0.5 + sin(a0) * 0.5)]
+		for idx in [0, 2, 1, 0, 3, 2]:
+			st.set_uv(uv[idx])
+			st.set_normal(Vector3.UP)
+			st.add_vertex(p[idx])
+	return st.commit()
+
+
+## Disc mesh with radial UV 0..1 (water foam edge + plaza cobbles).
+static func _disc_mesh(radius: float, segments: int = 44) -> Mesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in segments:
+		var a0 := TAU * float(i) / float(segments)
+		var a1 := TAU * float(i + 1) / float(segments)
+		var pts := [Vector3.ZERO,
+			Vector3(cos(a0) * radius, 0, sin(a0) * radius),
+			Vector3(cos(a1) * radius, 0, sin(a1) * radius)]
+		var uvs := [Vector2(0.5, 0.5),
+			Vector2(0.5 + cos(a0) * 0.5, 0.5 + sin(a0) * 0.5),
+			Vector2(0.5 + cos(a1) * 0.5, 0.5 + sin(a1) * 0.5)]
+		for idx in [0, 1, 2]:
+			st.set_uv(uvs[idx])
+			st.set_normal(Vector3.UP)
+			st.add_vertex(pts[idx])
+	return st.commit()
+
+
+## Lake: animated water disc, sand shore ring, reeds, lily pads, shore
+## rocks. ~6 draw calls. Returns colliders for the shore rocks.
+static func lake_shore(parent: Node, centre: Vector3, radius: float,
+		seed_v: int = 5) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var root := Node3D.new()
+	root.position = centre
+	parent.add_child(root)
+	var sand := MeshInstance3D.new()
+	sand.mesh = _ring_mesh(radius * 0.94, radius * 1.22)
+	sand.mesh.surface_set_material(0, sand_material(Color.WHITE, 10.0))
+	sand.position.y = 0.015
+	root.add_child(sand)
+	var wet := MeshInstance3D.new()
+	wet.mesh = _ring_mesh(radius * 0.90, radius * 0.99)
+	wet.mesh.surface_set_material(0, sand_material(Color(0.62, 0.56, 0.48), 10.0))
+	wet.position.y = 0.03
+	root.add_child(wet)
+	var water := MeshInstance3D.new()
+	water.mesh = _disc_mesh(radius)
+	water.mesh.surface_set_material(0, water_material())
+	water.position.y = 0.06
+	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(water)
+	# Reeds around the waterline (crossed leaf cards, tall + thin).
+	var rx: Array = []
+	var rc: Array = []
+	for i in clampi(int(radius * 7.0), 24, 220):
+		var a := rng.randf() * TAU
+		var r := radius * rng.randf_range(0.96, 1.05)
+		var pos := Vector3(cos(a) * r, 0, sin(a) * r)
+		var s := rng.randf_range(1.1, 2.0)
+		rx.append(_xf(pos, rng.randf() * TAU, Vector3(s * 0.4, s * 1.05, s * 0.4)))
+		rc.append(Color(0.75, 0.95, 0.62) * rng.randf_range(0.75, 1.05))
+	_add_multimesh(root, _fern_mesh(), rx, rc, false)
+	# Lily pads + a few blooms.
+	var pad_mesh := CylinderMesh.new()
+	pad_mesh.top_radius = 0.42
+	pad_mesh.bottom_radius = 0.42
+	pad_mesh.height = 0.035
+	pad_mesh.radial_segments = 12
+	var pad_mat := StandardMaterial3D.new()
+	pad_mat.albedo_texture = texture("leaves")
+	pad_mat.albedo_color = Color(0.55, 0.85, 0.5)
+	pad_mat.roughness = 0.55
+	pad_mesh.material = pad_mat
+	var px: Array = []
+	for i in clampi(int(radius * 1.6), 6, 48):
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * radius * 0.82
+		var s := rng.randf_range(0.6, 1.5)
+		px.append(_xf(Vector3(cos(a) * r, 0.085, sin(a) * r),
+			rng.randf() * TAU, Vector3(s, 1.0, s)))
+	_add_multimesh(root, pad_mesh, px, [], false)
+	scatter_meadow_flowers(root, Vector3.ZERO, radius * 0.7, 10, rng.randi())
+	return _rock_instances(parent, centre, radius * 1.15,
+		clampi(int(radius * 0.8), 4, 30), rng, [])
+
+
+# ------------------------------------------------- paths / plaza helpers ---
+## Textured path strip between two points (dirt by default). Slight y lift
+## avoids z-fighting; edges get a darker worn border strip underneath.
+static func path_strip(parent: Node, from: Vector3, to: Vector3, width: float,
+		mat: Material = null) -> MeshInstance3D:
+	var mid := (from + to) * 0.5
+	var length := Vector2(to.x - from.x, to.z - from.z).length()
+	var border := MeshInstance3D.new()
+	var bmesh := PlaneMesh.new()
+	bmesh.size = Vector2(width + 0.9, length + 0.4)
+	bmesh.material = path_material(Color(0.52, 0.50, 0.44), maxf(2.0, length / 7.0))
+	border.mesh = bmesh
+	border.position = Vector3(mid.x, maxf(from.y, to.y) + 0.028, mid.z)
+	border.rotation.y = atan2(to.x - from.x, to.z - from.z)
+	parent.add_child(border)
+	var mi := MeshInstance3D.new()
+	var mesh := PlaneMesh.new()
+	mesh.size = Vector2(width, length)
+	mesh.material = mat if mat else path_material(Color.WHITE, maxf(2.0, length / 7.0))
+	mi.mesh = mesh
+	mi.position = Vector3(mid.x, maxf(from.y, to.y) + 0.035, mid.z)
+	mi.rotation.y = atan2(to.x - from.x, to.z - from.z)
+	parent.add_child(mi)
+	return mi
+
+
+## Cobblestone plaza disc with a stone trim ring.
+static func plaza_disc(parent: Node, centre: Vector3, radius: float) -> Node3D:
+	var root := Node3D.new()
+	root.position = centre
+	parent.add_child(root)
+	var disc := MeshInstance3D.new()
+	disc.mesh = _disc_mesh(radius, 48)
+	disc.mesh.surface_set_material(0, cobble_material(Color.WHITE, radius / 1.6))
+	disc.position.y = 0.04
+	root.add_child(disc)
+	var trim := MeshInstance3D.new()
+	trim.mesh = _ring_mesh(radius * 0.99, radius * 1.07, 48)
+	trim.mesh.surface_set_material(0, stone_material(Color(0.8, 0.8, 0.82), 6.0))
+	trim.position.y = 0.045
+	root.add_child(trim)
+	return root
+
+
+## Textured ground disc (island top) — replaces flat-colour cylinder top.
+static func ground_disc(parent: Node, centre: Vector3, radius: float,
+		tint: Color = Color(0.78, 0.84, 0.76)) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = _disc_mesh(radius, 56)
+	mi.mesh.surface_set_material(0, ground_material(tint, radius / 2.6))
+	mi.position = centre + Vector3(0, 0.02, 0)
+	parent.add_child(mi)
+	return mi
+
+
+# ---------------------------------------------- mountains / clouds / sky ---
+## Distant silhouette mountain ring: two ridges, vertex-coloured
+## blue-grey with snow above the line, one draw call, fog does the rest.
+## Sits far outside gameplay; cast/receive shadow off.
+static func distant_mountains(parent: Node, radius: float = 430.0,
+		seed_v: int = 31, height: float = 78.0) -> MeshInstance3D:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var noise := FastNoiseLite.new()
+	noise.seed = seed_v
+	noise.frequency = 0.9
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segments := 128
+	var heights: Array = []
+	for i in segments + 1:
+		var t := float(i % segments) / float(segments)
+		var h := pow(0.18 + 0.82 * absf(noise.get_noise_2d(cos(t * TAU) * 2.2, sin(t * TAU) * 2.2)), 1.35)
+		heights.append(h * height * rng.randf_range(0.85, 1.15))
+	var rock_col := Color(0.20, 0.26, 0.37)
+	var snow_col := Color(0.92, 0.95, 1.0)
+	for i in segments:
+		var a0 := TAU * float(i) / float(segments)
+		var a1 := TAU * float(i + 1) / float(segments)
+		var d0 := Vector3(cos(a0), 0, sin(a0))
+		var d1 := Vector3(cos(a1), 0, sin(a1))
+		var h0: float = heights[i]
+		var h1: float = heights[i + 1]
+		# Front face (base -> peak) + back slope to a farther base.
+		var quad := [
+			[d0 * radius + Vector3(0, -6, 0), rock_col.darkened(0.25)],
+			[d1 * radius + Vector3(0, -6, 0), rock_col.darkened(0.25)],
+			[d1 * (radius + 26.0) + Vector3(0, h1, 0),
+				snow_col if h1 > height * 0.80 else rock_col],
+			[d0 * (radius + 26.0) + Vector3(0, h0, 0),
+				snow_col if h0 > height * 0.80 else rock_col]]
+		for idx in [0, 1, 2, 0, 2, 3]:
+			st.set_color(quad[idx][1])
+			st.set_normal(Vector3.UP)
+			st.add_vertex(quad[idx][0])
+		var back := [
+			[d0 * (radius + 26.0) + Vector3(0, h0, 0), quad[3][1]],
+			[d1 * (radius + 26.0) + Vector3(0, h1, 0), quad[2][1]],
+			[d1 * (radius + 90.0) + Vector3(0, -6, 0), rock_col.darkened(0.4)],
+			[d0 * (radius + 90.0) + Vector3(0, -6, 0), rock_col.darkened(0.4)]]
+		for idx in [0, 1, 2, 0, 2, 3]:
+			st.set_color(back[idx][1])
+			st.set_normal(Vector3.UP)
+			st.add_vertex(back[idx][0])
+	var mesh := st.commit()
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 1.0
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mesh.surface_set_material(0, mat)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+
+## Instanced KayKit clouds with the soft cloud material (2 draw calls).
+## Returns the MultiMeshInstance3D nodes so day/night/drift code can move
+## the whole bank instead of 14 individual models.
+static func cloud_bank(parent: Node, count: int = 22, radius: float = 240.0,
+		seed_v: int = 17, height: float = 52.0) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var out: Array = []
+	for path in ["res://assets/kaykit/nature/cloud_big.gltf",
+			"res://assets/kaykit/nature/cloud_small.gltf"]:
+		var src := model_mesh(path)
+		if src == null:
+			continue
+		var mesh := src.duplicate() as Mesh
+		for s in mesh.get_surface_count():
+			mesh.surface_set_material(s, cloud_material())
+		var xf: Array = []
+		var cols: Array = []
+		for i in count / 2:
+			var a := rng.randf() * TAU
+			var r := sqrt(rng.randf()) * radius
+			var y := height + rng.randf_range(-9.0, 16.0)
+			if i % 5 == 4:
+				y = -rng.randf_range(20.0, 34.0)  # a few below the island
+			var s := rng.randf_range(2.0, 4.4)
+			xf.append(_xf(Vector3(cos(a) * r, y, sin(a) * r),
+				rng.randf() * TAU, Vector3(s, s * 0.62, s)))
+			cols.append(Color(1, 1, 1, 1))
+		var mmi := _add_multimesh(parent, mesh, xf, cols, false)
+		if mmi:
+			out.append(mmi)
+	return out
+
+
+# -------------------------------------------------------------- particles --
+## Billboard quad for CPU particles with the soft-dot sprite.
+static func _particle_quad(size: float, tint: Color, additive: bool) -> Mesh:
+	var quad := QuadMesh.new()
+	quad.size = Vector2(size, size)
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = texture("soft_dot")
+	m.albedo_color = tint
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.vertex_color_use_as_albedo = true
+	if additive:
+		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	quad.material = m
+	return quad
+
+
+## Chimney smoke: 22 CPU particles, slow rise + drift + fade. ~free.
+static func chimney_smoke(parent: Node, pos: Vector3, scale_v: float = 1.0) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.position = pos
+	p.amount = 22
+	p.lifetime = 4.5
+	p.preprocess = 4.5
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = 0.16 * scale_v
+	p.direction = Vector3(0.22, 1.0, 0.08)
+	p.spread = 7.0
+	p.gravity = Vector3(0.35, 0.55, 0.0)
+	p.initial_velocity_min = 0.85 * scale_v
+	p.initial_velocity_max = 1.25 * scale_v
+	p.scale_amount_min = 0.55 * scale_v
+	p.scale_amount_max = 1.0 * scale_v
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(0.82, 0.83, 0.86, 0.34))
+	ramp.set_color(1, Color(0.88, 0.89, 0.92, 0.0))
+	p.color_ramp = ramp
+	p.mesh = _particle_quad(1.15, Color.WHITE, false)
+	parent.add_child(p)
+	return p
+
+
+## Fireflies for dusk/night: 42 additive motes drifting in a volume.
+## Toggle .emitting from day/night code.
+static func fireflies(parent: Node, centre: Vector3, radius: float = 26.0,
+		count: int = 42) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.position = centre + Vector3(0, 1.6, 0)
+	p.amount = clampi(count, 4, 90)
+	p.lifetime = 6.0
+	p.preprocess = 6.0
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = radius
+	p.direction = Vector3(0, 1, 0)
+	p.spread = 180.0
+	p.gravity = Vector3.ZERO
+	p.initial_velocity_min = 0.12
+	p.initial_velocity_max = 0.42
+	p.damping_min = 0.05
+	p.damping_max = 0.2
+	p.scale_amount_min = 0.7
+	p.scale_amount_max = 1.3
+	var ramp := Gradient.new()
+	ramp.offsets = PackedFloat32Array([0.0, 0.25, 0.5, 0.75, 1.0])
+	ramp.colors = PackedColorArray([
+		Color(0.85, 1.0, 0.45, 0.0), Color(0.85, 1.0, 0.45, 0.95),
+		Color(0.85, 1.0, 0.45, 0.08), Color(0.85, 1.0, 0.45, 0.9),
+		Color(0.85, 1.0, 0.45, 0.0)])
+	p.color_ramp = ramp
+	p.mesh = _particle_quad(0.17, Color(0.9, 1.0, 0.5, 1.0), true)
+	parent.add_child(p)
+	return p
+
+
+## Daytime pollen / dust motes in sunbeams around the player or a meadow.
+static func pollen(parent: Node, centre: Vector3, radius: float = 20.0,
+		count: int = 60) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.position = centre + Vector3(0, 2.0, 0)
+	p.amount = clampi(count, 4, 120)
+	p.lifetime = 8.0
+	p.preprocess = 8.0
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = radius
+	p.direction = Vector3(0.4, 0.25, 0.1)
+	p.spread = 160.0
+	p.gravity = Vector3(0.05, -0.015, 0.0)
+	p.initial_velocity_min = 0.08
+	p.initial_velocity_max = 0.3
+	p.scale_amount_min = 0.6
+	p.scale_amount_max = 1.2
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(1.0, 0.96, 0.82, 0.0))
+	ramp.add_point(0.3, Color(1.0, 0.96, 0.82, 0.5))
+	ramp.set_color(1, Color(1.0, 0.96, 0.82, 0.0))
+	p.color_ramp = ramp
+	p.mesh = _particle_quad(0.09, Color(1.0, 0.96, 0.82, 1.0), true)
+	parent.add_child(p)
+	return p
+
+
+## Falling leaves under a hero tree / in a forest clearing (autumn accent).
+static func falling_leaves(parent: Node, centre: Vector3, radius: float = 9.0,
+		count: int = 36) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.position = centre + Vector3(0, 6.5, 0)
+	p.amount = clampi(count, 4, 80)
+	p.lifetime = 7.0
+	p.preprocess = 7.0
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = radius
+	p.direction = Vector3(0.3, -1.0, 0.1)
+	p.spread = 24.0
+	p.gravity = Vector3(0.12, -0.32, 0.0)
+	p.initial_velocity_min = 0.15
+	p.initial_velocity_max = 0.4
+	p.angular_velocity_min = -140.0
+	p.angular_velocity_max = 140.0
+	p.scale_amount_min = 0.8
+	p.scale_amount_max = 1.4
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(0.85, 0.55, 0.20, 0.0))
+	ramp.add_point(0.15, Color(0.85, 0.55, 0.20, 0.95))
+	ramp.set_color(1, Color(0.75, 0.42, 0.16, 0.0))
+	p.color_ramp = ramp
+	p.mesh = _particle_quad(0.22, Color(0.9, 0.58, 0.22, 1.0), false)
+	parent.add_child(p)
+	return p
