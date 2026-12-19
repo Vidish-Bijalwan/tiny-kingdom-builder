@@ -333,7 +333,7 @@ func _cycle_appearance(key: String) -> void:
 	appearance[key] = (appearance[key] + 1) % count
 	_build_player()
 	_refresh_creator_info()
-	_play_tone(620.0, 0.06)
+	_play_sfx("metal_click")
 
 
 func _refresh_creator_info() -> void:
@@ -348,7 +348,7 @@ func _start_dive() -> void:
 	for child in creator_layer.get_children():
 		if child != dive_label:
 			child.visible = false
-	_play_tone(440.0, 0.3)
+	_play_sfx("door_open_1")
 
 
 func _update_dive(delta: float) -> void:
@@ -447,6 +447,11 @@ func _update_player(delta: float) -> void:
 		player.position += move * speed * delta
 		player.rotation.y = lerp_angle(player.rotation.y, atan2(move.x, move.z), 1.0 - exp(-12.0 * delta))
 		player.position.y = absf(sin(elapsed * 10.0)) * 0.07
+		_step_timer -= delta
+		if _step_timer <= 0.0:
+			_step_timer = 0.34
+			_step_flip = not _step_flip
+			_play_sfx("footstep_1" if _step_flip else "footstep_0")
 	else:
 		player.position.y = 0.0
 	var flat := Vector2(player.position.x, player.position.z)
@@ -472,7 +477,7 @@ func _attack() -> void:
 		return
 	attack_timer = 0.38
 	combo = (combo + 1) % 3
-	_play_tone(700.0 + combo * 140.0, 0.07)
+	_play_sfx("draw_knife_%d" % (1 + combo % 2))
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	var hit_any := false
 	for enemy in enemies.duplicate():
@@ -488,7 +493,7 @@ func _attack() -> void:
 			if enemy.hp <= 0.0:
 				_kill_enemy(enemy)
 	if hit_any:
-		_play_tone(240.0, 0.09)
+		_play_sfx("knife_slice" if combo < 2 else "chop")
 	_update_hud()
 
 
@@ -498,7 +503,7 @@ func _kill_enemy(enemy: Dictionary) -> void:
 	if enemy.boss:
 		won = true
 		_show_message("FLOOR 1 CLEARED! The gate to Floor 2 is open. Press R to play again.")
-		_play_tone(880.0, 0.35)
+		_play_sfx("handle_coins")
 	else:
 		_drop_gem(enemy.node.position)
 		enemies.erase(enemy)
@@ -517,7 +522,7 @@ func _gain_xp(amount: int) -> void:
 		player_hp = player_max_hp
 		_show_message("LEVEL UP! You are now level %d. Sword damage increased." % level)
 		_burst(player.position + Vector3(0, 1.6, 0), Color(1.0, 0.9, 0.4))
-		_play_tone(990.0, 0.25)
+		_play_sfx("handle_coins")
 	_update_hud()
 
 
@@ -557,7 +562,7 @@ func _update_enemies(delta: float) -> void:
 			hurt_cooldown = 0.45
 			player_hp -= enemy.damage
 			_burst(player.position + Vector3(0, 1.3, 0), Color(0.95, 0.3, 0.25))
-			_play_tone(150.0, 0.15)
+			_play_sfx("metal_pot_1")
 			if player_hp <= 0.0:
 				player_hp = 0.0
 				dead = true
@@ -622,21 +627,20 @@ func _burst(pos: Vector3, color: Color) -> void:
 	get_tree().create_timer(0.9).timeout.connect(particles.queue_free)
 
 
-func _play_tone(frequency: float, seconds: float) -> void:
-	var sample_rate := 22050
-	var frames := int(sample_rate * seconds)
-	var data := PackedByteArray()
-	data.resize(frames)
-	for i in frames:
-		var t := float(i) / sample_rate
-		var fade := 1.0 - float(i) / frames
-		data[i] = int(128.0 + 60.0 * fade * sin(TAU * frequency * t))
-	var stream := AudioStreamWAV.new()
-	stream.format = AudioStreamWAV.FORMAT_8_BITS
-	stream.mix_rate = sample_rate
-	stream.data = data
+var _sfx_cache := {}
+var _step_timer := 0.0
+var _step_flip := false
+
+
+func _play_sfx(sfx_name: String) -> void:
+	if not _sfx_cache.has(sfx_name):
+		_sfx_cache[sfx_name] = load("res://assets/audio/%s.ogg" % sfx_name)
+	var stream: AudioStream = _sfx_cache[sfx_name]
+	if not stream:
+		return
 	var player_node := AudioStreamPlayer.new()
 	player_node.stream = stream
+	player_node.volume_db = -4.0
 	add_child(player_node)
 	player_node.play()
 	player_node.finished.connect(player_node.queue_free)
