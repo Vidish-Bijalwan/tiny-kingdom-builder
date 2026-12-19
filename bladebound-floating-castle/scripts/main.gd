@@ -619,6 +619,22 @@ func _update_player(delta: float) -> void:
 		player.rotation.z = lerpf(player.rotation.z, 0.0, 1.0 - exp(-8.0 * delta))
 		if grounded:
 			player.position.y = sin(elapsed * 1.6) * 0.015
+	# Jump (Space) with gravity.
+	if grounded and Input.is_key_pressed(KEY_SPACE):
+		grounded = false
+		vertical_vel = 8.5
+		_play_sfx("footstep_1")
+	if not grounded:
+		vertical_vel -= 22.0 * delta
+		player.position.y += vertical_vel * delta
+		left_leg.rotation.x = -0.45
+		right_leg.rotation.x = 0.3
+		left_arm.rotation.x = -0.7
+		if player.position.y <= 0.0:
+			player.position.y = 0.0
+			vertical_vel = 0.0
+			grounded = true
+			_play_sfx("footstep_0")
 	var flat := Vector2(player.position.x, player.position.z)
 	if flat.length() > WORLD_RADIUS - 2.0:
 		flat = flat.normalized() * (WORLD_RADIUS - 2.0)
