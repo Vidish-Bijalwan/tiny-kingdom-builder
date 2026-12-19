@@ -10,18 +10,22 @@ var charging := false
 var power := 0.0  # 0..1 catapult charge
 var selected_name := ""
 var expand := 0.0  # pulse, decays in main
+var hit_flash := 0.0  # NEW (optional): set to 1.0 on hit, decays here
+var colorblind_safe := false  # NEW (optional): blue/orange lock palette
+
+const UiKitRef = preload("res://scripts/ui_kit.gd")
 
 var _font: Font
 
 
 func _ready() -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
-	_font = get_theme_default_font()
+	_font = UiKitRef.body_font(true)
 
 
 func _text(txt: String, pos: Vector2, font_size: int, color: Color) -> void:
 	if not _font:
-		_font = get_theme_default_font()
+		_font = UiKitRef.body_font(true)
 	var w := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1,
 		font_size).x
 	draw_string_outline(_font, pos - Vector2(w * 0.5, 0) + Vector2(1, 1), txt,
@@ -30,10 +34,17 @@ func _text(txt: String, pos: Vector2, font_size: int, color: Color) -> void:
 		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
 
 
+func _process(delta: float) -> void:
+	if hit_flash > 0.0:
+		hit_flash = maxf(0.0, hit_flash - delta * 5.0)
+		queue_redraw()
+
+
 func _draw() -> void:
 	var c := size * 0.5
-	var main_col := Color(1.0, 0.82, 0.30, 0.98) if locked \
-		else Color(0.97, 0.98, 1.0, 0.95)
+	var lock_col := Color(0.35, 0.70, 1.0, 0.98) if colorblind_safe \
+		else Color(1.0, 0.82, 0.30, 0.98)
+	var main_col := lock_col if locked else Color(0.97, 0.98, 1.0, 0.95)
 	var outline := Color(0.02, 0.03, 0.05, 0.85)
 	var ring_r := (13.0 if fpp else 16.0) + expand
 	# Ring: four arcs with gaps at the cardinal ticks.
@@ -58,9 +69,18 @@ func _draw() -> void:
 		var p := c + Vector2(0, -ring_r - 22.0)
 		draw_colored_polygon(PackedVector2Array([p + Vector2(0, -d),
 			p + Vector2(d * 0.65, 0), p + Vector2(0, d),
-			p + Vector2(-d * 0.65, 0)]), Color(1.0, 0.82, 0.30))
-		draw_arc(p, d * 1.35, 0, TAU, 20, Color(1.0, 0.82, 0.30, 0.65),
+			p + Vector2(-d * 0.65, 0)]), lock_col)
+		draw_arc(p, d * 1.35, 0, TAU, 20, Color(lock_col, 0.65),
 			1.4, true)
+	if hit_flash > 0.01:
+		# Hitmarker: four diagonal ticks flashing out from the ring.
+		var hc := Color(1.0, 0.45, 0.30, hit_flash) if not colorblind_safe \
+			else Color(1.0, 0.62, 0.15, hit_flash)
+		for dir in [Vector2(1, 1), Vector2(1, -1), Vector2(-1, 1),
+				Vector2(-1, -1)]:
+			var d: Vector2 = dir.normalized()
+			draw_line(c + d * (ring_r + 2.0), c + d * (ring_r + 11.0),
+				hc, 2.6, true)
 	if fpp and selected_name != "":
 		_text(selected_name, c + Vector2(0, -ring_r - 34.0), 16,
 			Color(1.0, 0.92, 0.72))

@@ -13,12 +13,20 @@ var player_pos := Vector2.ZERO
 var waypoint := Vector2.INF
 var facing := 0.0  # minimap arrow rotation
 
-var _font: Font
+const UiKitRef = preload("res://scripts/ui_kit.gd")
+
+var _font: Font          # body sans (legend/scale)
+var _title_font: Font    # Cinzel display serif (cartouche, compass N, YOU)
+var _serif_font: Font    # IM Fell English (settlement + region labels)
+var _serif_italic: Font
 var _forest: Array = []  # Vector3(x, z, hash)
 var _peaks: Array = []  # Vector3(x, z, size)
 var _hills: Array = []
 var _speckles: Array = []
 var _stains: Array = []
+var _grain: Array = []  # paper grain, rect-relative Vector3(x, y, hash)
+var _fibers: Array = []  # paper fibres, rect-relative
+var _hatch: Array = []  # forest-floor hatching, world Vector3(x, z, hash)
 var _washes: Array = []  # {poly:PackedVector2Array, color:Color}
 var _fields: Array = []  # {poly, color}
 
@@ -44,7 +52,10 @@ const ROADS := [
 
 func _ready() -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
-	_font = get_theme_default_font()
+	_font = UiKitRef.body_font()
+	_title_font = UiKitRef.title_font(700)
+	_serif_font = UiKitRef.serif_font()
+	_serif_italic = UiKitRef.serif_font(true)
 	_generate_terrain()
 
 
@@ -58,14 +69,14 @@ func _generate_terrain() -> void:
 	rng.seed = 20261219
 	# Painted biome washes: irregular jittered ellipses (world-anchored).
 	var wash_specs := [
-		[Vector2(-300, -260), Vector2(430, 300), Color(0.42, 0.52, 0.30, 0.50)],
-		[Vector2(-40, 60), Vector2(460, 330), Color(0.62, 0.66, 0.38, 0.42)],
-		[Vector2(430, 300), Vector2(470, 340), Color(0.78, 0.62, 0.34, 0.48)],
-		[Vector2(230, 190), Vector2(280, 210), Color(0.85, 0.70, 0.32, 0.45)],
-		[Vector2(-450, 330), Vector2(330, 270), Color(0.55, 0.62, 0.34, 0.45)],
-		[Vector2(560, -380), Vector2(360, 280), Color(0.55, 0.48, 0.55, 0.34)],
-		[Vector2(120, -470), Vector2(420, 240), Color(0.48, 0.55, 0.36, 0.40)],
-		[Vector2(-620, 40), Vector2(300, 420), Color(0.50, 0.58, 0.33, 0.38)],
+		[Vector2(-300, -260), Vector2(430, 300), Color(0.45, 0.50, 0.34, 0.46)],
+		[Vector2(-40, 60), Vector2(460, 330), Color(0.60, 0.62, 0.42, 0.38)],
+		[Vector2(430, 300), Vector2(470, 340), Color(0.72, 0.60, 0.40, 0.42)],
+		[Vector2(230, 190), Vector2(280, 210), Color(0.78, 0.67, 0.40, 0.40)],
+		[Vector2(-450, 330), Vector2(330, 270), Color(0.55, 0.58, 0.40, 0.40)],
+		[Vector2(560, -380), Vector2(360, 280), Color(0.54, 0.50, 0.52, 0.30)],
+		[Vector2(120, -470), Vector2(420, 240), Color(0.50, 0.54, 0.42, 0.36)],
+		[Vector2(-620, 40), Vector2(300, 420), Color(0.52, 0.56, 0.40, 0.34)],
 	]
 	for spec in wash_specs:
 		for layer in 3:
@@ -129,8 +140,8 @@ func _generate_terrain() -> void:
 			continue
 		_hills.append(Vector3(p.x, p.y, rng.randf()))
 	# Patchwork fields around Wheatmere.
-	var field_colors := [Color(0.82, 0.66, 0.30, 0.48), Color(0.70, 0.62, 0.28, 0.48),
-		Color(0.60, 0.64, 0.32, 0.48), Color(0.88, 0.74, 0.40, 0.48)]
+	var field_colors := [Color(0.76, 0.64, 0.40, 0.42), Color(0.68, 0.60, 0.38, 0.42),
+		Color(0.60, 0.61, 0.40, 0.42), Color(0.80, 0.70, 0.46, 0.42)]
 	for gx in range(-3, 4):
 		for gz in range(-3, 4):
 			if gx == 0 and gz == 0:
@@ -150,6 +161,17 @@ func _generate_terrain() -> void:
 			rng.randf_range(-700, 700), rng.randf()))
 	for i in 14:
 		_stains.append(Vector3(rng.randf(), rng.randf(), rng.randf_range(50, 150)))
+	# Paper grain + fibres (rect-relative: the paper itself, pan-proof).
+	for i in 2400:
+		_grain.append(Vector3(rng.randf(), rng.randf(), rng.randf()))
+	for i in 260:
+		_fibers.append(Vector4(rng.randf(), rng.randf(),
+			rng.randf() * TAU, rng.randf_range(4.0, 11.0)))
+	# Forest-floor hatching: short ink strokes seeded from tree positions.
+	for tree in _forest:
+		if tree.z < 0.42:
+			_hatch.append(Vector3(tree.x + rng.randf_range(-14, 14),
+				tree.y + rng.randf_range(2, 16), rng.randf()))
 
 
 func _near_settlement(p: Vector2, dist: float) -> bool:
@@ -188,20 +210,56 @@ func _on_screen(p: Vector2, margin := 30.0) -> bool:
 		and p.y < size.y + margin
 
 
+func _ensure_fonts() -> void:
+	if not _font:
+		_font = UiKitRef.body_font()
+		_title_font = UiKitRef.title_font(700)
+		_serif_font = UiKitRef.serif_font()
+		_serif_italic = UiKitRef.serif_font(true)
+
+
 func _text(txt: String, pos: Vector2, font_size: int, color: Color,
-		align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0) -> void:
-	if not _font:
-		_font = get_theme_default_font()
-	draw_string_outline(_font, pos + Vector2(1, 1), txt, align, width,
-		font_size, 4, Color(0.96, 0.90, 0.74, 0.75))
-	draw_string(_font, pos, txt, align, width, font_size, color)
+		align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0,
+		font: Font = null) -> void:
+	_ensure_fonts()
+	var f: Font = font if font else _font
+	draw_string_outline(f, pos + Vector2(1, 1), txt, align, width,
+		font_size, 4, Color(0.94, 0.88, 0.72, 0.70))
+	draw_string(f, pos, txt, align, width, font_size, color)
 
 
-func _text_w(txt: String, font_size: int) -> float:
-	if not _font:
-		_font = get_theme_default_font()
-	return _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1,
+func _text_w(txt: String, font_size: int, font: Font = null) -> float:
+	_ensure_fonts()
+	var f: Font = font if font else _font
+	return f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1,
 		font_size).x
+
+
+## Letter-spaced text along a shallow arc (region names, batch13 style).
+## bend > 0 curves up at the ends, < 0 sags; spacing adds px per glyph.
+func _draw_curved_text(txt: String, centre: Vector2, font_size: int,
+		color: Color, font: Font, bend := 26.0, spacing := 5.0,
+		base_angle := 0.0) -> void:
+	_ensure_fonts()
+	var widths: Array = []
+	var total := 0.0
+	for i in txt.length():
+		var w := _text_w(txt[i], font_size, font) + spacing
+		widths.append(w)
+		total += w
+	total -= spacing
+	var x := -total * 0.5
+	for i in txt.length():
+		var w: float = widths[i]
+		var t := (x + w * 0.5) / maxf(1.0, total)  # -0.5..0.5
+		var y := -bend * (0.25 - t * t) * 4.0 * 0.25
+		var slope := bend * t * 2.0 / maxf(1.0, total) * 2.0
+		var pos := centre + Vector2(x, y).rotated(base_angle)
+		draw_set_transform(pos, base_angle + atan(slope), Vector2.ONE)
+		_text(txt[i], Vector2.ZERO, font_size, color,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, font)
+		x += w
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw() -> void:
@@ -225,6 +283,21 @@ func _draw_parchment(rect: Rect2) -> void:
 		draw_circle(c, stain.z, Color(0.66, 0.52, 0.33, 0.10))
 		draw_circle(c + Vector2(18, 10), stain.z * 0.6,
 			Color(0.60, 0.46, 0.28, 0.08))
+		# Darker tide-line ring at the stain edge (aged-paper look).
+		draw_arc(c, stain.z * 0.92, 0, TAU, 36,
+			Color(0.55, 0.42, 0.24, 0.10), 2.0, true)
+	# Paper grain: thousands of faint specks + short fibres.
+	for g in _grain:
+		var gp := rect.position + Vector2(g.x * rect.size.x,
+			g.y * rect.size.y)
+		var gc := Color(0.52, 0.42, 0.26, 0.05 + g.z * 0.07) if g.z < 0.7 \
+			else Color(0.97, 0.92, 0.78, 0.06)
+		draw_rect(Rect2(gp, Vector2(1.4, 1.4)), gc)
+	for fb in _fibers:
+		var fp := rect.position + Vector2(fb.x * rect.size.x,
+			fb.y * rect.size.y)
+		draw_line(fp, fp + Vector2(cos(fb.z), sin(fb.z)) * fb.w,
+			Color(0.60, 0.49, 0.31, 0.10), 0.8, true)
 	for i in 10:
 		var a := 0.05 + float(i) * 0.012
 		var inset := float(i) * 3.0
@@ -267,6 +340,21 @@ func _draw_terrain() -> void:
 			Color(0.48, 0.36, 0.20, 0.65), 1.4, true)
 		draw_arc(p + Vector2(r * 0.5, 2), r * 0.55, PI * 1.1, PI * 1.9, 8,
 			Color(0.48, 0.36, 0.20, 0.45), 1.1, true)
+		# Slope hatching on the shaded side of each hill.
+		for hi in 3:
+			var hx := p + Vector2(r * (0.25 + hi * 0.28), -r * 0.28)
+			draw_line(hx, hx + Vector2(r * 0.16, r * 0.30),
+				Color(0.46, 0.35, 0.20, 0.40), 0.9, true)
+	# Forest-floor hatching under the tree glyphs.
+	for h in _hatch:
+		var hp := _w2s(Vector2(h.x, h.y))
+		if not _on_screen(hp, 6.0):
+			continue
+		var hl: float = 5.0 + h.z * 6.0
+		var hc := Color(0.34, 0.36, 0.22, 0.30)
+		draw_line(hp, hp + Vector2(hl, -hl * 0.45), hc, 0.9, true)
+		draw_line(hp + Vector2(2, 2.5), hp + Vector2(2 + hl * 0.8,
+			2.5 - hl * 0.36), hc, 0.9, true)
 	# River + lake.
 	_draw_river()
 	# Forest glyphs.
@@ -292,7 +380,7 @@ func _draw_tree(p: Vector2, s: float, h: float) -> void:
 	draw_line(p, p + Vector2(0, -s * 0.35), trunk, maxf(1.0, s * 0.12), true)
 	if h < 0.55:
 		# Pine: stacked inked triangles.
-		var green := Color(0.20, 0.36, 0.20).lerp(Color(0.32, 0.46, 0.24), h)
+		var green := Color(0.28, 0.38, 0.27).lerp(Color(0.38, 0.46, 0.31), h)
 		for layer in 3:
 			var w := s * (0.62 - layer * 0.16)
 			var base_y := p.y - s * (0.25 + layer * 0.30)
@@ -301,15 +389,15 @@ func _draw_tree(p: Vector2, s: float, h: float) -> void:
 				p + Vector2(0, base_y - p.y - s * 0.55)])
 			draw_colored_polygon(tri, green)
 			draw_polyline(PackedVector2Array([tri[0], tri[2], tri[1]]),
-				Color(0.13, 0.24, 0.13, 0.8), 1.0, true)
+				Color(0.20, 0.28, 0.20, 0.8), 1.0, true)
 	else:
 		# Round canopy with inked edge + highlight.
 		var c := p + Vector2(0, -s * 0.72)
-		var green := Color(0.30, 0.46, 0.24).lerp(Color(0.44, 0.55, 0.28), h)
+		var green := Color(0.37, 0.47, 0.32).lerp(Color(0.48, 0.54, 0.36), h)
 		draw_circle(c, s * 0.52, green)
 		draw_circle(c + Vector2(-s * 0.16, -s * 0.16), s * 0.34,
 			green.lightened(0.18))
-		draw_arc(c, s * 0.52, 0, TAU, 18, Color(0.16, 0.28, 0.15, 0.75),
+		draw_arc(c, s * 0.52, 0, TAU, 18, Color(0.24, 0.33, 0.23, 0.75),
 			1.1, true)
 
 
@@ -318,9 +406,9 @@ func _draw_peak(p: Vector2, s: float) -> void:
 	var right := p + Vector2(s * 0.62, 0)
 	var top := p + Vector2(0, -s * 1.05)
 	draw_colored_polygon(PackedVector2Array([left, top, p]),
-		Color(0.55, 0.47, 0.38))
+		Color(0.56, 0.50, 0.42))
 	draw_colored_polygon(PackedVector2Array([top, right, p]),
-		Color(0.42, 0.35, 0.28))
+		Color(0.45, 0.39, 0.33))
 	draw_polyline(PackedVector2Array([left, top, right]),
 		Color(0.25, 0.19, 0.13, 0.9), 1.4, true)
 	# Snow cap.
@@ -329,12 +417,22 @@ func _draw_peak(p: Vector2, s: float) -> void:
 	var cap_m := top + Vector2(0, s * 0.20)
 	draw_colored_polygon(PackedVector2Array([cap_l, top, cap_r, cap_m]),
 		Color(0.96, 0.95, 0.90))
-	# Hatch shading.
-	for i in 3:
-		var t := 0.35 + i * 0.18
+	# Hatch shading on both faces (denser on the shadow side).
+	for i in 5:
+		var t := 0.28 + i * 0.15
 		var a := top.lerp(right, t)
-		draw_line(a, a + Vector2(-s * 0.16, s * 0.10),
+		draw_line(a, a + Vector2(-s * (0.10 + i * 0.035), s * 0.10),
 			Color(0.28, 0.22, 0.16, 0.55), 1.0, true)
+	for i in 3:
+		var t := 0.4 + i * 0.2
+		var a := top.lerp(left, t)
+		draw_line(a, a + Vector2(s * 0.10, s * 0.09),
+			Color(0.34, 0.27, 0.19, 0.40), 0.9, true)
+	# Scree strokes at the base.
+	for i in 3:
+		var bx := p + Vector2(-s * 0.4 + i * s * 0.4, s * 0.06)
+		draw_line(bx, bx + Vector2(s * 0.16, -s * 0.05),
+			Color(0.36, 0.29, 0.20, 0.45), 0.9, true)
 
 
 func _draw_river() -> void:
@@ -343,8 +441,8 @@ func _draw_river() -> void:
 		pts.append(_w2s(w))
 	var bank_w := clampf(24.0 * map_scale, 7.0, 18.0)
 	draw_polyline(pts, Color(0.62, 0.55, 0.38), bank_w + 4.0, true)
-	draw_polyline(pts, Color(0.42, 0.58, 0.62), bank_w, true)
-	draw_polyline(pts, Color(0.62, 0.78, 0.82, 0.8), bank_w * 0.45, true)
+	draw_polyline(pts, Color(0.47, 0.58, 0.60), bank_w, true)
+	draw_polyline(pts, Color(0.64, 0.74, 0.75, 0.75), bank_w * 0.45, true)
 	# Lake where the river widens (south-east of Millbrook).
 	var lake_c := _w2s(Vector2(585, 25))
 	if _on_screen(lake_c, 160.0):
@@ -354,7 +452,7 @@ func _draw_river() -> void:
 			var jitter := 0.82 + _hash01(i * 3.7) * 0.36
 			lake.append(lake_c + Vector2(cos(a) * 95.0, sin(a) * 58.0)
 				* map_scale * jitter * 1.6)
-		draw_colored_polygon(lake, Color(0.46, 0.62, 0.66))
+		draw_colored_polygon(lake, Color(0.50, 0.61, 0.63))
 		var outline := lake.duplicate()
 		outline.append(lake[0])
 		draw_polyline(outline, Color(0.30, 0.45, 0.50, 0.8), 1.6, true)
@@ -409,11 +507,11 @@ func _draw_icon(kind: String, p: Vector2) -> void:
 	match kind:
 		"town", "farm", "forest", "mill":
 			_draw_house_icon(p + Vector2(-s * 0.55, s * 0.25), s * 0.8,
-				Color(0.62, 0.30, 0.20))
+				Color(0.58, 0.34, 0.26))
 			_draw_house_icon(p + Vector2(s * 0.55, s * 0.3), s * 0.72,
-				Color(0.55, 0.26, 0.18))
+				Color(0.52, 0.31, 0.24))
 			_draw_house_icon(p + Vector2(0, -s * 0.15), s,
-				Color(0.68, 0.34, 0.22))
+				Color(0.61, 0.38, 0.28))
 			if kind == "mill":
 				for i in 4:
 					var a := PI / 4.0 + i * PI / 2.0
@@ -493,50 +591,100 @@ func _draw_icon(kind: String, p: Vector2) -> void:
 			var d := s * 0.55
 			draw_colored_polygon(PackedVector2Array([p + Vector2(0, -d),
 				p + Vector2(d * 0.6, 0), p + Vector2(0, d),
-				p + Vector2(-d * 0.6, 0)]), Color(0.10, 0.65, 0.65))
-			draw_arc(p, d * 1.25, 0, TAU, 24, Color(0.10, 0.65, 0.65, 0.7),
+				p + Vector2(-d * 0.6, 0)]), Color(0.22, 0.58, 0.58))
+			draw_arc(p, d * 1.25, 0, TAU, 24, Color(0.22, 0.58, 0.58, 0.7),
 				1.6, true)
 		_:
 			draw_circle(p, 5.0, INK)
 
 
 func _draw_region_names() -> void:
+	_ensure_fonts()
+	# [name, world pos, bend px, rotation] — curved display lettering.
 	var regions := [
-		["T H E   V E R D A N T   F I E L D S", Vector2(-300, -95), -0.06],
-		["E M B E R F A L L   H E A R T L A N D", Vector2(-30, 300), 0.03],
-		["T H E   A M B E R   W I L D S", Vector2(470, 470), -0.04],
-		["T H E   G I L D E D   S O U T H", Vector2(-430, 520), 0.05],
-		["S K Y - R I V E R   R E A C H", Vector2(455, -455), 0.22],
+		["THE VERDANT FIELDS", Vector2(-300, -95), 30.0, -0.05],
+		["EMBERFALL HEARTLAND", Vector2(-30, 300), -22.0, 0.02],
+		["THE AMBER WILDS", Vector2(470, 470), 26.0, -0.04],
+		["THE GILDED SOUTH", Vector2(-430, 520), -20.0, 0.04],
+		["SKY-RIVER REACH", Vector2(455, -455), 34.0, 0.20],
 	]
 	for region in regions:
 		var p := _w2s(region[1])
-		var fs := 17
-		var w := _text_w(region[0], fs)
+		var fs := 18
+		var w := _text_w(region[0], fs, _title_font) \
+			+ float(region[0].length()) * 5.0
 		if p.x - w * 0.5 < 24.0 or p.x + w * 0.5 > size.x - 24.0 \
-				or p.y < 86.0 or p.y > size.y - 46.0:
+				or p.y < 96.0 or p.y > size.y - 56.0:
 			continue
-		draw_set_transform(p, region[2], Vector2.ONE)
-		_text(region[0], Vector2(-w * 0.5, 0), fs,
-			Color(0.38, 0.28, 0.15, 0.62))
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		_draw_curved_text(region[0], p, fs,
+			Color(0.36, 0.27, 0.15, 0.66), _title_font, region[2], 5.0,
+			region[3])
+
+
+## Small ink skull: cranium, eye sockets, jaw teeth, crossed bones.
+func _draw_enemy_mark(p: Vector2, s: float) -> void:
+	var ink := Color(0.30, 0.14, 0.10, 0.92)
+	var bone := Color(0.93, 0.87, 0.72, 0.95)
+	# Crossed bones behind.
+	draw_line(p + Vector2(-s, s * 0.95), p + Vector2(s, s * 0.35), ink,
+		1.6, true)
+	draw_line(p + Vector2(s, s * 0.95), p + Vector2(-s, s * 0.35), ink,
+		1.6, true)
+	# Cranium + jaw.
+	draw_circle(p + Vector2(0, -s * 0.25), s * 0.72, bone)
+	draw_arc(p + Vector2(0, -s * 0.25), s * 0.72, 0, TAU, 18, ink, 1.2, true)
+	draw_rect(Rect2(p + Vector2(-s * 0.42, s * 0.28),
+		Vector2(s * 0.84, s * 0.5)), bone)
+	draw_rect(Rect2(p + Vector2(-s * 0.42, s * 0.28),
+		Vector2(s * 0.84, s * 0.5)), ink, false, 1.0)
+	# Eye sockets + nose + teeth.
+	draw_circle(p + Vector2(-s * 0.30, -s * 0.28), s * 0.20, ink)
+	draw_circle(p + Vector2(s * 0.30, -s * 0.28), s * 0.20, ink)
+	draw_colored_polygon(PackedVector2Array([p + Vector2(0, -s * 0.05),
+		p + Vector2(-s * 0.13, s * 0.22), p + Vector2(s * 0.13, s * 0.22)]),
+		ink)
+	for tx in [-0.22, 0.0, 0.22]:
+		draw_line(p + Vector2(tx * s, s * 0.34),
+			p + Vector2(tx * s, s * 0.72), ink, 0.9, true)
+
+
+## Loot: small inked diamond with a sparkle tick (muted gold).
+func _draw_loot_mark(p: Vector2, s: float) -> void:
+	var gold := Color(0.72, 0.54, 0.20, 0.95)
+	draw_colored_polygon(PackedVector2Array([p + Vector2(0, -s),
+		p + Vector2(s * 0.65, 0), p + Vector2(0, s),
+		p + Vector2(-s * 0.65, 0)]), gold)
+	draw_polyline(PackedVector2Array([p + Vector2(0, -s),
+		p + Vector2(s * 0.65, 0), p + Vector2(0, s),
+		p + Vector2(-s * 0.65, 0), p + Vector2(0, -s)]),
+		Color(0.42, 0.30, 0.12, 0.9), 1.0, true)
+	draw_line(p + Vector2(s * 0.9, -s * 1.1), p + Vector2(s * 0.9, -s * 0.5),
+		gold, 1.2, true)
+	draw_line(p + Vector2(s * 0.6, -s * 0.8), p + Vector2(s * 1.2, -s * 0.8),
+		gold, 1.2, true)
 
 
 func _draw_labels() -> void:
-	# Enemy / loot dots under labels.
+	# Enemy / loot marks under labels: ink skulls + ink diamonds, drawn
+	# like a cartographer's warning rather than UI dots.
 	for pt in points:
 		if pt.kind == "enemy":
 			var p := _w2s(pt.w)
-			if _on_screen(p, 8.0):
-				draw_circle(p, 3.4, Color(0.75, 0.18, 0.14, 0.9))
-				draw_arc(p, 3.4, 0, TAU, 12, Color(0.4, 0.08, 0.06, 0.8),
-					1.0, true)
+			if _on_screen(p, 10.0):
+				_draw_enemy_mark(p, 7.5 if pt.get("big", false) else 5.0)
 		elif pt.kind == "loot":
 			var p := _w2s(pt.w)
 			if _on_screen(p, 8.0):
-				draw_circle(p, 2.6, Color(0.85, 0.62, 0.15, 0.9))
+				_draw_loot_mark(p, 4.2)
 	# Collision-avoiding labels: try offsets in order, keep inside the map,
 	# never stack two labels; YOU is placed last with priority halo.
 	var placed: Array = []
+	# Seed with icon footprints so labels never sit on settlement art.
+	for pt in points:
+		if pt.kind in ["enemy", "loot", "waypoint"]:
+			continue
+		var ip := _w2s(pt.w)
+		placed.append(Rect2(ip - Vector2(30, 52), Vector2(60, 68)))
 	var items: Array = []
 	for pt in points:
 		if pt.kind in ["enemy", "loot"]:
@@ -546,9 +694,10 @@ func _draw_labels() -> void:
 		var p := _w2s(pt.w)
 		if not _on_screen(p, 60.0):
 			continue
-		var fs := 19 if pt.kind in ["town", "palace"] else 17
+		_ensure_fonts()
+		var fs := 21 if pt.kind in ["town", "palace"] else 19
 		var label: String = pt.label
-		var w := _text_w(label, fs)
+		var w := _text_w(label, fs, _serif_font)
 		var lift := 68.0 if pt.kind in ["palace", "tree", "tower", "ruin"] else 42.0
 		var offsets := [Vector2(-w * 0.5, -lift), Vector2(-w * 0.5, 44),
 			Vector2(22, 6), Vector2(-w - 22, 6),
@@ -574,7 +723,8 @@ func _draw_labels() -> void:
 			continue
 		placed.append(chosen)
 		_text(label, chosen.position + Vector2(4, fs), fs,
-			Color(0.30, 0.20, 0.10))
+			Color(0.30, 0.20, 0.10), HORIZONTAL_ALIGNMENT_LEFT, -1,
+			_serif_font)
 	# YOU marker + label (never buried under a settlement label).
 	var you := _w2s(player_pos)
 	draw_circle(you, 13.0, Color(1, 1, 1, 0.35))
@@ -582,7 +732,8 @@ func _draw_labels() -> void:
 	draw_colored_polygon(PackedVector2Array([you + Vector2(0, -11),
 		you + Vector2(8, 8), you + Vector2(0, 3), you + Vector2(-8, 8)]),
 		Color(0.78, 0.14, 0.12))
-	var yw := _text_w("YOU", 16)
+	_ensure_fonts()
+	var yw := _text_w("YOU", 15, _title_font)
 	var y_offsets := [Vector2(-yw * 0.5, 34), Vector2(18, 6),
 		Vector2(-yw - 18, 6), Vector2(-yw * 0.5, -22)]
 	for off in y_offsets:
@@ -598,15 +749,17 @@ func _draw_labels() -> void:
 		if clash:
 			continue
 		draw_rect(rect.grow(2), Color(0.96, 0.90, 0.74, 0.85))
-		_text("YOU", rect.position + Vector2(4, 16), 16,
-			Color(0.62, 0.10, 0.08))
+		_text("YOU", rect.position + Vector2(4, 16), 15,
+			Color(0.58, 0.16, 0.12), HORIZONTAL_ALIGNMENT_LEFT, -1,
+			_title_font)
 		break
 
 
 func _draw_cartouche() -> void:
-	var title := "Floor 1 — The Floating Kingdom"
-	var fs := 27
-	var tw := _text_w(title, fs)
+	_ensure_fonts()
+	var title := "FLOOR 1 — THE FLOATING KINGDOM"
+	var fs := 24
+	var tw := _text_w(title, fs, _title_font)
 	var bw := tw + 90.0
 	var c := Vector2(size.x * 0.5, 34)
 	# Ribbon banner with folded ends.
@@ -622,7 +775,8 @@ func _draw_cartouche() -> void:
 	draw_rect(banner, Color(0.90, 0.80, 0.58))
 	draw_rect(banner, INK_SOFT, false, 1.8)
 	draw_rect(banner.grow(-4), Color(0.55, 0.40, 0.22, 0.7), false, 1.0)
-	_text(title, c + Vector2(-tw * 0.5, 10), fs, Color(0.32, 0.21, 0.10))
+	_text(title, c + Vector2(-tw * 0.5, 9), fs, Color(0.32, 0.21, 0.10),
+		HORIZONTAL_ALIGNMENT_LEFT, -1, _title_font)
 
 
 func _draw_compass(p: Vector2, r: float) -> void:
@@ -639,27 +793,43 @@ func _draw_compass(p: Vector2, r: float) -> void:
 		draw_colored_polygon(PackedVector2Array([p - side, tip, p]),
 			Color(0.88, 0.79, 0.58))
 	draw_circle(p, 3.5, INK)
-	_text("N", p + Vector2(-7, -r - 8), 22, INK)
+	# Fleur-de-lis-ish north tip.
+	var tip := p + Vector2(0, -r * 1.02)
+	draw_colored_polygon(PackedVector2Array([tip + Vector2(0, -9),
+		tip + Vector2(4, 2), tip + Vector2(-4, 2)]), INK)
+	_ensure_fonts()
+	_text("N", p + Vector2(-8, -r - 14), 24, INK,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, _title_font)
 
 
 func _draw_legend() -> void:
-	var box := Rect2(Vector2(20, size.y - 162), Vector2(196, 142))
+	var box := Rect2(Vector2(20, size.y - 200), Vector2(196, 180))
 	draw_rect(box, Color(0.88, 0.78, 0.56, 0.92))
 	draw_rect(box, INK_SOFT, false, 1.6)
 	draw_rect(box.grow(-4), Color(0.55, 0.40, 0.22, 0.65), false, 1.0)
-	_text("LEGEND", box.position + Vector2(14, 24), 15, INK)
+	_ensure_fonts()
+	_text("LEGEND", box.position + Vector2(14, 24), 15, INK,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, _title_font)
 	var rows := [["town", "Settlement"], ["palace", "Aurelion Palace"],
-		["gate", "Boss Gate"], ["tree", "World-Tree"], ["waypoint", "Waypoint"]]
+		["gate", "Boss Gate"], ["tree", "World-Tree"],
+		["waypoint", "Waypoint"], ["enemy", "Danger"],
+		["loot", "Treasure"]]
 	for i in rows.size():
 		var y := box.position.y + 46 + i * 19
 		var saved := map_scale
 		map_scale = 0.55
 		var icon_pos := Vector2(box.position.x + 26, y - 2)
 		draw_set_transform(icon_pos, 0.0, Vector2(0.52, 0.52))
-		_draw_icon(rows[i][0], Vector2.ZERO)
+		if rows[i][0] == "enemy":
+			_draw_enemy_mark(Vector2.ZERO, 11.0)
+		elif rows[i][0] == "loot":
+			_draw_loot_mark(Vector2.ZERO, 9.0)
+		else:
+			_draw_icon(rows[i][0], Vector2.ZERO)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		map_scale = saved
-		_text(rows[i][1], Vector2(box.position.x + 52, y + 2), 14, INK_SOFT)
+		_text(rows[i][1], Vector2(box.position.x + 52, y + 3), 16,
+			INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, -1, _serif_font)
 
 
 func _draw_scale_bar() -> void:
@@ -716,10 +886,28 @@ func _draw_full() -> void:
 	_draw_compass(Vector2(size.x - 74, 104), 40.0)
 	_draw_legend()
 	_draw_scale_bar()
-	# Decorative double border with corner diamonds.
+	# Decorative double border with corner diamonds; the inner rule is
+	# hand-jittered (deckled ink line) instead of a perfect rectangle.
 	draw_rect(Rect2(Vector2(8, 8), size - Vector2(16, 16)), INK, false, 2.6)
-	draw_rect(Rect2(Vector2(15, 15), size - Vector2(30, 30)),
-		Color(0.45, 0.33, 0.19), false, 1.2)
+	var border_pts := PackedVector2Array()
+	var per := 72
+	for i in per + 1:
+		var t := float(i) / per
+		var bp: Vector2
+		if t < 0.25:
+			bp = Vector2(lerpf(15.0, size.x - 15.0, t * 4.0), 15.0)
+		elif t < 0.5:
+			bp = Vector2(size.x - 15.0,
+				lerpf(15.0, size.y - 15.0, (t - 0.25) * 4.0))
+		elif t < 0.75:
+			bp = Vector2(lerpf(size.x - 15.0, 15.0, (t - 0.5) * 4.0),
+				size.y - 15.0)
+		else:
+			bp = Vector2(15.0,
+				lerpf(size.y - 15.0, 15.0, (t - 0.75) * 4.0))
+		bp += Vector2(sin(i * 12.9898) * 1.1, cos(i * 7.233) * 1.1)
+		border_pts.append(bp)
+	draw_polyline(border_pts, Color(0.45, 0.33, 0.19, 0.85), 1.2, true)
 	for corner in [Vector2(8, 8), Vector2(size.x - 8, 8),
 			Vector2(8, size.y - 8), Vector2(size.x - 8, size.y - 8)]:
 		var d := 7.0
@@ -734,9 +922,17 @@ func _draw_minimap() -> void:
 	# Parchment disc with painted tint.
 	draw_circle(c, r, Color(0.76, 0.67, 0.48))
 	draw_circle(c + Vector2(-r * 0.3, -r * 0.25), r * 0.72,
-		Color(0.55, 0.62, 0.38, 0.55))
+		Color(0.56, 0.60, 0.42, 0.50))
 	draw_circle(c + Vector2(r * 0.35, r * 0.4), r * 0.62,
-		Color(0.78, 0.64, 0.38, 0.45))
+		Color(0.74, 0.63, 0.43, 0.42))
+	# Paper grain on the minimap disc too.
+	for g in _grain:
+		if int(g.z * 1000.0) % 7 != 0:
+			continue
+		var gp := c + Vector2(g.x - 0.5, g.y - 0.5) * r * 1.9
+		if gp.distance_to(c) < r - 4.0:
+			draw_rect(Rect2(gp, Vector2(1.3, 1.3)),
+				Color(0.52, 0.42, 0.26, 0.10))
 	# Forest + river + roads in range (clipped to the disc by distance).
 	for tree in _forest:
 		var p := _w2s(Vector2(tree.x, tree.y))
@@ -748,7 +944,7 @@ func _draw_minimap() -> void:
 		if p.distance_to(c) < r + 30.0:
 			river_pts.append(c + (p - c).limit_length(r - 4.0))
 	if river_pts.size() > 1:
-		draw_polyline(river_pts, Color(0.45, 0.62, 0.68, 0.9), 6.0, true)
+		draw_polyline(river_pts, Color(0.48, 0.59, 0.61, 0.9), 6.0, true)
 	for road in ROADS:
 		var pts := PackedVector2Array()
 		for i in 17:
@@ -767,11 +963,9 @@ func _draw_minimap() -> void:
 		var clamped := c + off.limit_length(r - 13.0)
 		match pt.kind:
 			"enemy":
-				draw_circle(clamped, 3.6, Color(0.78, 0.18, 0.14))
-				draw_arc(clamped, 3.6, 0, TAU, 12,
-					Color(0.4, 0.08, 0.06, 0.85), 1.0, true)
+				_draw_enemy_mark(clamped, 5.0)
 			"loot":
-				draw_circle(clamped, 2.6, Color(0.85, 0.62, 0.15))
+				_draw_loot_mark(clamped, 3.8)
 			"waypoint":
 				var d := 7.0
 				draw_colored_polygon(PackedVector2Array([
@@ -803,4 +997,6 @@ func _draw_minimap() -> void:
 	draw_arc(c, r - 6.0, 0, TAU, 52, Color(0.62, 0.46, 0.24), 1.6, true)
 	draw_circle(c + Vector2(0, -r + 16), 11.0, Color(0.90, 0.81, 0.60, 0.9))
 	draw_arc(c + Vector2(0, -r + 16), 11.0, 0, TAU, 20, INK_SOFT, 1.2, true)
-	_text("N", c + Vector2(-6, -r + 22), 16, Color(0.30, 0.21, 0.12))
+	_ensure_fonts()
+	_text("N", c + Vector2(-7, -r + 23), 17, Color(0.30, 0.21, 0.12),
+		HORIZONTAL_ALIGNMENT_LEFT, -1, _title_font)
