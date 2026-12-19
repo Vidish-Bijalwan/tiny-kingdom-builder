@@ -25,7 +25,10 @@ Open `project.godot` in Godot 4 and press F5. Create your climber
 - Quick-tap **1** Fireball · **2** Frost Nova · **3** Lightning ·
   **F** Dash Slash still casts instantly outside FPP for fast combat
   (crosshair + soft lock-on).
-- **4** HP potion · **5** MP potion · **Ctrl/C** block
+- **4** HP potion · **5** MP potion · **Ctrl/C** block (tap just before
+  impact to **parry**) · **Alt** dodge roll (i-frames)
+- **J** quest log · **Esc** pause/settings · **F1** help · **F3** FPS +
+  auto-quality · **F5** save · **F9** load
 - **E** interact (doors, gates, lore plaques, alchemy, pet animals, portals)
 - **M** or click minimap: parchment world map (drag pan, wheel zoom,
   click = waypoint, right-click clears) · **I** inventory · **K** skills
@@ -70,3 +73,14 @@ See `ASSETS.md`, `assets/CREDITS-new-assets.md`,
 `assets/audio/sfx/CREDITS-ability-sfx.md` and
 `assets/village-pack/LICENSE-NOTE.md`. Everything is CC0 except two
 CC-BY 3.0 sounds (lightning zap/thunder), credited in the SFX credits file.
+
+
+## Swarm round (19 Dec 2026)
+Textured ground/paths/cobblestone, dense CC0 forest with undergrowth,
+instanced grass, water/sky/fog tuning, serif fonts (Cinzel/IM Fell,
+OFL), parchment map grain/hatching, pause/settings/help/quest-log/
+death screens, main+side quests, bounty board data, economy/weather/
+save/achievements systems, combat FX (trails, parry, dodge, combo
+rank, status), layered music/ambience/footsteps/UI audio, FPS
+auto-quality. Full 160-item list with status: `docs/IMPROVEMENTS.md`.
+Credits: `assets/CREDITS-*.md`.

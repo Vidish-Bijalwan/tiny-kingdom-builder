@@ -9,6 +9,15 @@ extends Node3D
 ## World: town hub on Floor 1, chunk-streamed open world beyond it (effectively
 ##        infinite), enterable houses, boss -> portal -> next floor (repeatable).
 
+const WV = preload("res://scripts/world_visuals.gd")
+const CombatFX = preload("res://scripts/combat_fx.gd")
+const AudioDirector = preload("res://scripts/audio_director.gd")
+const BBQuests = preload("res://scripts/quests.gd")
+const BBWeather = preload("res://scripts/weather.gd")
+const BBAchievements = preload("res://scripts/achievements.gd")
+const BBEconomy = preload("res://scripts/economy.gd")
+const BBSaveSystem = preload("res://scripts/save_system.gd")
+const UiKit = preload("res://scripts/ui_kit.gd")
 const WORLD_RADIUS := 85.0  # town island radius; open world streams beyond it
 const CHUNK_SIZE := 40.0
 const CHUNK_RADIUS := 3  # 7x7 chunks loaded around the player
@@ -188,6 +197,32 @@ var respawn_button: Button
 var dive_overlay: ColorRect
 var dive_timer := 0.0
 
+# --- Swarm systems (lanes 1-5 integration) ---
+var audio
+var quests
+var weather
+var achievements
+var combo_tracker = CombatFX.ComboTracker.new()
+var auto_quality = UiKit.AutoQuality.new(2, 60.0)
+var ui_layer: CanvasLayer
+var fps_widget: Control
+var pause_screen: Control
+var quest_log_screen: Control
+var help_screen: Control
+var settings_screen: Control
+var death_screen: Control
+var rain_particles: GPUParticles3D
+var stats := {"kills": 0, "villain_kills": 0, "boss_kills": 0, "gold_earned": 0,
+	"level": 1, "floor": 1, "deaths": 0, "pets": 0, "quests_done": 0,
+	"playtime_sec": 0.0, "distance_m": 0.0, "max_combo": 0}
+var inventory := {"hp_potion": 2, "mp_potion": 2}
+var _mat_cache := {}
+var _minimap_timer := 0.0
+var _weather_timer := 0.0
+var _music_context := ""
+var block_press_time := -10.0
+var dodge_timer := 0.0
+var dodge_dir := Vector3.ZERO
 var hud_label: Label
 var hp_fill: ColorRect
 var xp_fill: ColorRect
@@ -237,8 +272,30 @@ func _ready() -> void:
 		_spawn_enemy(false)
 	_spawn_enemy(true)  # Floor Boss near the gate
 	_build_creator()
-	_start_music()
+	_init_swarm_systems()
 	_show_message("Create your swordsman, then dive in.")
+
+
+func _init_swarm_systems() -> void:
+	audio = AudioDirector.new()
+	add_child(audio)
+	audio.set_music_context("town")
+	quests = BBQuests.new()
+	weather = BBWeather.new()
+	achievements = BBAchievements.new()
+	rain_particles = weather.build_rain_particles()
+	add_child(rain_particles)
+	ui_layer = CanvasLayer.new()
+	ui_layer.layer = 9
+	add_child(ui_layer)
+	fps_widget = UiKit.make_fps_widget(auto_quality)
+	fps_widget.position = Vector2(14, 640)
+	fps_widget.visible = false
+	ui_layer.add_child(fps_widget)
+	# Accept the opening main quest so the tracker/log have live content.
+	if quests.has_method("accept"):
+		quests.accept("mq01_first_embers")
+	_chat_system("Quest log [J] · Pause [Esc] · Help [F1] · FPS [F3] · Dodge [Alt]")
 
 
 func _grass_ramp() -> Gradient:
@@ -249,9 +306,13 @@ func _grass_ramp() -> Gradient:
 
 
 func _mat(color: Color) -> StandardMaterial3D:
+	var key := color.to_html()
+	if _mat_cache.has(key):
+		return _mat_cache[key]
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = 0.85
+	_mat_cache[key] = m
 	return m
 
 
@@ -262,6 +323,9 @@ func _box(parent: Node, pos: Vector3, size: Vector3, color: Color) -> MeshInstan
 	mesh.material = _mat(color)
 	mi.mesh = mesh
 	mi.position = pos
+	if size.x * size.y * size.z < 0.08:
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 190.0
 	parent.add_child(mi)
 	return mi
 
@@ -317,6 +381,7 @@ func _build_world() -> void:
 	env_node.environment = env
 	environment_ref = env
 	add_child(env_node)
+	WV.apply_environment(env, null)
 
 	sun_light = DirectionalLight3D.new()
 	sun_light.light_energy = 0.62
@@ -333,6 +398,7 @@ func _build_world() -> void:
 
 	camera = Camera3D.new()
 	camera.fov = 55.0
+	camera.far = 340.0
 	add_child(camera)
 
 	# Floating island: grass disc, rock underside tapering into the sky.
@@ -359,56 +425,13 @@ func _build_world() -> void:
 
 	# No boundary rim: the town island blends into the streamed open world.
 
-	# Grass texture on the ground disc (procedural noise, tiled).
-	var noise := FastNoiseLite.new()
-	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX
-	noise.frequency = 0.08
-	var noise_tex := NoiseTexture2D.new()
-	noise_tex.width = 256
-	noise_tex.height = 256
-	noise_tex.noise = noise
-	noise_tex.color_ramp = _grass_ramp()
-	var ground_mat := StandardMaterial3D.new()
-	ground_mat.albedo_texture = noise_tex
-	ground_mat.uv1_scale = Vector3(40, 40, 40)
-	ground_mat.set("texture_repeat", 1)
-	ground.mesh.material = ground_mat
+	ground.mesh.material = WV.ground_material(Color.WHITE, 36.0)
 
-	# Grass tufts everywhere (one MultiMesh draw call).
-	var tuft_mesh := CylinderMesh.new()
-	tuft_mesh.top_radius = 0.02
-	tuft_mesh.bottom_radius = 0.32
-	tuft_mesh.height = 0.85
-	tuft_mesh.radial_segments = 5
-	tuft_mesh.material = _mat(Color(0.18, 0.42, 0.16))
-	var multimesh := MultiMesh.new()
-	multimesh.transform_format = MultiMesh.TRANSFORM_3D
-	multimesh.mesh = tuft_mesh
-	multimesh.instance_count = 1400
-	for i in 1400:
-		var a := randf() * TAU
-		var r := sqrt(randf()) * (WORLD_RADIUS - 3.0)
-		var tuft_pos := Vector3(cos(a) * r, 0.4, sin(a) * r)
-		if absf(tuft_pos.x) < 3.2 and tuft_pos.z < 24.0:
-			tuft_pos.x += 6.0
-		var tuft_basis := Basis(Vector3.UP, randf() * TAU).scaled(Vector3.ONE * randf_range(0.7, 1.6))
-		multimesh.set_instance_transform(i, Transform3D(tuft_basis, tuft_pos))
-	var tufts := MultiMeshInstance3D.new()
-	tufts.multimesh = multimesh
-	add_child(tufts)
+	WV.grass_field(self, Vector3.ZERO, WORLD_RADIUS - 3.0, 7000, 7, [Rect2(-3.4, -80, 6.8, 130), {"pos": Vector3(0, 0, 16), "radius": 9.0}])
 
 	# Dirt path from spawn plaza to the boss gate.
-	_box(self, Vector3(0, 0.03, -24), Vector3(5, 0.06, 104), Color(0.45, 0.36, 0.24))
-	var plaza := MeshInstance3D.new()
-	var plaza_mesh := CylinderMesh.new()
-	plaza_mesh.top_radius = 8.0
-	plaza_mesh.bottom_radius = 8.0
-	plaza_mesh.height = 0.08
-	plaza_mesh.radial_segments = 32
-	plaza_mesh.material = _mat(Color(0.42, 0.39, 0.34))
-	plaza.mesh = plaza_mesh
-	plaza.position = Vector3(0, 0.04, 16)
-	add_child(plaza)
+	WV.path_strip(self, Vector3(0, 0, 30), Vector3(0, 0, -76), 5.0)
+	WV.plaza_disc(self, Vector3(0, 0, 16), 8.0)
 
 	# Starter town: big enterable houses (door 1.2 x 2.3 m vs ~1.95 m character).
 	# [name, pos, rot_y facing plaza, wall colour, roof colour, sign]
@@ -453,30 +476,22 @@ func _build_world() -> void:
 	gate_sign.position = Vector3(0, 8.6, -66)
 	add_child(gate_sign)
 
-	# Trees, rocks, clouds below and around the island.
-	for i in 110:
-		var angle := randf() * TAU
-		var radius := randf_range(16.0, WORLD_RADIUS - 4.0)
-		var pos := Vector3(cos(angle) * radius, 0, sin(angle) * radius)
-		if absf(pos.x) < 7.0:
-			continue
-		_model("res://assets/kaykit/nature/tree_single_%s.gltf" % ("A" if i % 2 == 0 else "B"),
-			pos, randf() * TAU, randf_range(5.0, 7.5))
-		colliders.append({"pos": pos, "radius": 0.6})
-	for i in 26:
-		var angle := randf() * TAU
-		var radius := randf_range(14.0, WORLD_RADIUS - 6.0)
-		var rock_pos := Vector3(cos(angle) * radius, 0, sin(angle) * radius)
-		_model("res://assets/kaykit/nature/rock_single_A.gltf",
-			rock_pos, randf() * TAU, randf_range(2.5, 4.0))
-		colliders.append({"pos": rock_pos, "radius": 0.8})
-	for i in 14:
-		var cloud_y := randf_range(38.0, 55.0) if i % 3 != 0 else randf_range(-34.0, -24.0)
-		var cloud := _model("res://assets/kaykit/nature/cloud_%s.gltf" % ("big" if i % 2 == 0 else "small"),
-			Vector3(randf_range(-130, 130), cloud_y, randf_range(-130, 130)),
-			0.0, randf_range(2.5, 4.5))
-		if cloud:
-			clouds.append(cloud)
+	# Proper forest: dense clumped CC0 species + undergrowth (lane 1),
+	# avoiding plaza, path and house plots.
+	var avoid: Array = [Rect2(-7, -80, 14, 130), {"pos": Vector3(0, 0, 16), "radius": 13.0}]
+	for entry in town:
+		avoid.append({"pos": entry[1], "radius": 9.0})
+	colliders.append_array(WV.scatter_forest(self, Vector3.ZERO,
+		WORLD_RADIUS - 4.0, 42, 0.85, avoid))
+	WV.scatter_meadow_flowers(self, Vector3.ZERO, WORLD_RADIUS - 6.0, 500, 11, avoid)
+	colliders.append_array(WV.scatter_rocks(self, Vector3.ZERO,
+		WORLD_RADIUS - 6.0, 26, 13))
+	clouds = WV.cloud_bank(self)
+	WV.distant_mountains(self)
+	WV.hero_tree(self, Vector3(-38, 0, 34), 1.3, 5)
+	WV.hero_tree(self, Vector3(40, 0, -30), 1.1, 9)
+	WV.fireflies(self, Vector3(0, 1.2, 0), 60.0, 60)
+	WV.pollen(self, Vector3(0, 1.0, 10), 50.0, 50)
 
 
 # ---- Enterable houses -------------------------------------------------------
@@ -495,9 +510,10 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 	add_child(root)
 	var house := {"name": house_name, "pos": pos, "rot_y": rot_y, "root": root,
 		"door_open": 0.0, "door_target": 0.0, "roof_mats": []}
-	var wall_mat := _mat(wall_color)
-	var stone_mat := _mat(Color(0.42, 0.4, 0.38))
-	var timber_mat := _mat(Color(0.32, 0.2, 0.12))
+	var bm: Dictionary = WV.building_materials()
+	var wall_mat: Material = bm.plaster_warm if wall_color.r > 0.7 else bm.plaster
+	var stone_mat: Material = bm.stone
+	var timber_mat: Material = bm.timber
 	# Stone foundation + wooden interior floor.
 	var found := _box(root, Vector3(0, 0.18, 0), Vector3(9.6, 0.36, 8.6), Color.WHITE)
 	found.mesh.material = stone_mat
@@ -527,7 +543,7 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 		var beam := _box(root, Vector3(0, beam_y, 4.22), Vector3(9.2, 0.3, 0.18), Color.WHITE)
 		beam.mesh.material = timber_mat
 	# Windows: warm emissive panes with timber frames (front + sides).
-	var win_mat := _emissive(Color(1.0, 0.78, 0.45), 1.1)
+	var win_mat: Material = WV.window_material(true)
 	for win in [[Vector3(-2.7, 2.3, 4.2), 0.0], [Vector3(2.7, 2.3, 4.2), 0.0],
 			[Vector3(-4.72, 2.3, 0), PI / 2.0], [Vector3(4.72, 2.3, 0), PI / 2.0],
 			[Vector3(0, 4.6, 4.14), 0.0]]:
@@ -539,9 +555,7 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 		pane.mesh.material = win_mat
 		pane.rotation.y = win[1]
 	# Roof: two big sloped slabs + ridge beam + chimney.
-	var roof_mat := StandardMaterial3D.new()
-	roof_mat.albedo_color = roof_color
-	roof_mat.roughness = 0.9
+	var roof_mat: StandardMaterial3D = WV.shingle_material(roof_color).duplicate()
 	roof_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	house.roof_mats.append(roof_mat)
 	for side in [1.0, -1.0]:
@@ -567,6 +581,7 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 		strap.mesh.material = _mat(Color(0.2, 0.2, 0.22))
 	var knob := _sphere(pivot, Vector3(1.08, 1.15, 0.16), 0.09, Color(0.85, 0.65, 0.25))
 	knob.mesh.material = _mat(Color(0.85, 0.65, 0.25))
+	WV.chimney_smoke(root, Vector3(3.1, 7.3, -1.4), 1.0)
 	house.door_pivot = pivot
 	house.door_pos = _house_world(house, Vector3(0, 0, 4.6))
 	# Sign above the door.
@@ -760,7 +775,7 @@ func _generate_chunk(coord: Vector2i) -> void:
 	var biome := _biome_at(centre)
 	var ground := _box(root, Vector3(0, -1.03, 0), Vector3(CHUNK_SIZE, 2.0, CHUNK_SIZE),
 		Color.WHITE)
-	ground.mesh.material = _mat(biome.ground)
+	ground.mesh.material = WV.ground_material(biome.ground.lightened(0.55), 13.0)
 	# Floating-island underside tapering into the sky.
 	var cone := MeshInstance3D.new()
 	var cone_mesh := CylinderMesh.new()
@@ -768,12 +783,12 @@ func _generate_chunk(coord: Vector2i) -> void:
 	cone_mesh.bottom_radius = 1.5
 	cone_mesh.height = 17.0
 	cone_mesh.radial_segments = 7
-	cone_mesh.material = _mat(Color(0.36, 0.3, 0.27))
+	cone_mesh.material = WV.rock_material()
 	cone.mesh = cone_mesh
 	cone.position.y = -10.5
 	root.add_child(cone)
 	var dist_town := centre.length()
-	var tree_count := rng.randi_range(7, 14)
+	var tree_count := rng.randi_range(12, 20)
 	var trunk_tf: Array = []
 	var canopy_tf: Array = []
 	var rock_tf: Array = []
@@ -808,28 +823,33 @@ func _generate_chunk(coord: Vector2i) -> void:
 	trunk_mesh.bottom_radius = 0.26
 	trunk_mesh.height = 2.2
 	trunk_mesh.radial_segments = 6
-	trunk_mesh.material = _mat(Color(0.32, 0.21, 0.13))
+	trunk_mesh.material = WV.bark_material()
 	_multimesh(root, trunk_mesh, trunk_tf)
 	var canopy_mesh := SphereMesh.new()
 	canopy_mesh.radius = 1.55
 	canopy_mesh.height = 3.1
 	canopy_mesh.radial_segments = 8
 	canopy_mesh.rings = 5
-	canopy_mesh.material = _mat(biome.tree)
+	canopy_mesh.material = WV.leaf_material(biome.tree)
 	_multimesh(root, canopy_mesh, canopy_tf)
+	var canopy2_tf: Array = []
+	for tf in canopy_tf:
+		canopy2_tf.append(Transform3D(tf.basis.scaled(Vector3(0.62, 0.62, 0.62)),
+			tf.origin + Vector3(0.5, 1.15, 0.3)))
+	_multimesh(root, canopy_mesh, canopy2_tf)
 	var rock_mesh := SphereMesh.new()
 	rock_mesh.radius = 0.9
 	rock_mesh.height = 1.8
 	rock_mesh.radial_segments = 7
 	rock_mesh.rings = 4
-	rock_mesh.material = _mat(Color(0.45, 0.44, 0.46))
+	rock_mesh.material = WV.rock_material()
 	_multimesh(root, rock_mesh, rock_tf)
 	var tuft_mesh := CylinderMesh.new()
 	tuft_mesh.top_radius = 0.02
 	tuft_mesh.bottom_radius = 0.3
 	tuft_mesh.height = 0.8
 	tuft_mesh.radial_segments = 5
-	tuft_mesh.material = _mat(biome.tree.lightened(0.08))
+	tuft_mesh.material = WV.leaf_material(biome.tree.lightened(0.08))
 	_multimesh(root, tuft_mesh, tuft_tf)
 	var flower_mesh := SphereMesh.new()
 	flower_mesh.radius = 1.0
@@ -1063,6 +1083,10 @@ func _set_portal_visual(node: MeshInstance3D, open: bool) -> void:
 
 
 func _update_objective() -> void:
+	if quests and quests.has_method("tracker_text"):
+		var t: String = quests.tracker_text(player.position if player else Vector3.ZERO)
+		if t != "" and t != "No active quest.":
+			_objective_text = t
 	if portal_open:
 		_objective_text = "Enter the gate to Floor %d [E]" % (floor_num + 1)
 		_objective_pos = portal_pos
@@ -1186,6 +1210,7 @@ func _collect_loot(item: Dictionary) -> void:
 	match item.kind:
 		"gold":
 			gold += item.amount
+			stats.gold_earned = int(stats.gold_earned) + int(item.amount)
 			_damage_number(player.position + Vector3(0, 2.6, 0), item.amount,
 				Color(1.0, 0.85, 0.3))
 			_play_sfx("loot_coin")
@@ -1204,6 +1229,7 @@ func _collect_loot(item: Dictionary) -> void:
 			_play_sfx("loot_potion")
 		"meat":
 			gold += item.amount
+			stats.gold_earned = int(stats.gold_earned) + int(item.amount)
 			player_hp = minf(player_max_hp, player_hp + 6.0)
 			_show_message("Meat & hide sold for %d gold. (+6 HP snack)" % item.amount)
 			_play_sfx("loot_coin", 0.9)
@@ -1274,6 +1300,7 @@ func _level_up_moment() -> void:
 		Vector3(0, 2.5, 0), 0.8)
 	_flash_light(player.position + Vector3(0, 2.2, 0), Color(1.0, 0.88, 0.45),
 		3.6, 13.0, 0.7)
+	CombatFX.level_up_burst(self, player.position)
 	_play_sfx("levelup")
 
 
@@ -3106,12 +3133,25 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 func _hurt_player(amount: float, from_dir: Vector3) -> void:
 	if dead or hurt_cooldown > 0.0 or dash_timer > 0.0:
 		return
+	if dodge_timer > 0.0 and CombatFX.dodge_invulnerable(0.42 - dodge_timer):
+		_show_message("Dodged!")
+		return
 	hurt_cooldown = 0.5
 	var dealt := amount
 	if blocking:
 		var shield: Dictionary = SHIELD_REGISTRY[clampi(appearance.shield, 0, SHIELD_REGISTRY.size() - 1)]
 		var reduction := 0.78 if shield.kind != "none" else 0.45
-		dealt = amount * (1.0 - reduction)
+		var resolved: Dictionary = CombatFX.resolve_block(true, block_press_time, elapsed, reduction)
+		dealt = amount * float(resolved.get("damage_mult", 1.0 - reduction))
+		if str(resolved.get("result", "")) == "parry":
+			CombatFX.parry_flash(self, player.position + Vector3(0, 1.4, 0), -from_dir)
+			_show_message("PARRY!")
+			if audio:
+				audio.play_parry()
+		else:
+			CombatFX.block_spark(self, player.position + Vector3(0, 1.4, 0), -from_dir)
+			if audio:
+				audio.play_block()
 		stamina = maxf(0.0, stamina - 12.0)
 		_play_anim(player_anim, "Block_Hit", 1.5)
 		_play_sfx("hit_metal", 1.15)
@@ -3130,7 +3170,15 @@ func _hurt_player(amount: float, from_dir: Vector3) -> void:
 	if player_hp <= 0.0:
 		player_hp = 0.0
 		dead = true
+		stats.deaths = int(stats.deaths) + 1
 		_play_anim(player_anim, "Death_A")
+		if not death_screen:
+			death_screen = UiKit.make_death_screen(
+				{"floor": floor_num, "cause": "Slain in battle",
+				"xp_penalty": 0, "gold_penalty": 0},
+				{"respawn": func() -> void: get_tree().reload_current_scene()})
+			ui_layer.add_child(death_screen)
+		death_screen.visible = true
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		creator_layer.visible = true
 		dive_label.visible = false
@@ -4874,6 +4922,7 @@ func _process(delta: float) -> void:
 			if _banner_timer <= 0.0:
 				level_banner.visible = false
 	_update_day_night(delta)
+	_update_swarm(delta)
 	if Input.is_key_pressed(KEY_R) and dead:
 		get_tree().reload_current_scene()
 		return
@@ -4890,7 +4939,10 @@ func _process(delta: float) -> void:
 		_update_villages(delta)
 		_update_animals(delta)
 		_update_adventurers(delta)
-		_update_minimap()
+		_minimap_timer -= delta
+		if _minimap_timer <= 0.0:
+			_minimap_timer = 0.1
+			_update_minimap()
 		_update_gates(delta)
 		_update_enemy_projectiles(delta)
 		_update_player_projectiles(delta)
@@ -4935,6 +4987,60 @@ func _process(delta: float) -> void:
 	_update_trajectory()
 	_update_crosshair()
 	_update_camera(delta)
+
+
+func _update_swarm(delta: float) -> void:
+	if auto_quality and auto_quality.sample(delta):
+		var q: Dictionary = auto_quality.settings()
+		auto_quality.apply_to_viewport(get_viewport())
+		if sun_light:
+			sun_light.shadow_enabled = bool(q.get("shadow_enabled", true))
+			sun_light.directional_shadow_max_distance = float(q.get("view_distance", 140.0))
+		CombatFX.quality_scale = float(q.get("particle_scale", 1.0))
+	if dodge_timer > 0.0:
+		dodge_timer = maxf(0.0, dodge_timer - delta)
+		if player and game_state == "playing":
+			player.position += dodge_dir * 9.0 * delta
+	_weather_timer -= delta
+	if weather and _weather_timer <= 0.0 and game_state == "playing":
+		_weather_timer = 0.5
+		var biome: Dictionary = _biome_at(player.position)
+		var wp: Dictionary = weather.update(0.5, biome.name, floor_num, time_of_day)
+		if environment_ref:
+			environment_ref.fog_density = lerpf(environment_ref.fog_density,
+				0.0035 + float(wp.get("fog_density_add", 0.0)), 0.4)
+		if rain_particles:
+			weather.configure_rain(rain_particles, wp, player.position)
+		if audio:
+			var day_f := clampf(sin((time_of_day - 0.25) * TAU) * 2.2 + 0.25, 0.0, 1.0)
+			audio.set_ambience(day_f, 0.6, 60.0, float(wp.get("rain01", 0.0)),
+				not inside_house.is_empty())
+			audio.check_bell(time_of_day, Vector3(0, 8, 16))
+			var ctx := "town"
+			if player.position.distance_to(Vector3(-430, 0, 352)) < 90.0:
+				ctx = "palace"
+			elif player.position.length() > 110.0:
+				ctx = "field"
+			if day_f < 0.25:
+				ctx = "night"
+			if ctx != _music_context:
+				_music_context = ctx
+				audio.set_music_context(ctx)
+	if quests and game_state == "playing":
+		quests.check_visit(player.position)
+	if achievements and game_state == "playing":
+		stats.level = level
+		stats.floor = floor_num
+		stats.playtime_sec = elapsed
+		for toast in achievements.check(stats):
+			var toast_text := str(toast.get("toast", "Achievement unlocked!")) if toast is Dictionary else str(toast)
+			_show_message(toast_text)
+			_chat_system(toast_text)
+			gold += int(toast.get("reward_gold", 0)) if toast is Dictionary else 0
+		for found in achievements.check_proximity(player.position):
+			var found_text := "Discovered: %s" % str(found.get("name", "a hidden place")) if found is Dictionary else str(found)
+			_show_message(found_text)
+			_chat_system(found_text)
 
 
 func _nearby_colliders(pos: Vector3) -> Array:
@@ -4998,8 +5104,11 @@ func _update_player(delta: float) -> void:
 	if Input.is_key_pressed(KEY_S): input_dir.y += 1
 	if Input.is_key_pressed(KEY_A): input_dir.x -= 1
 	if Input.is_key_pressed(KEY_D): input_dir.x += 1
+	var _was_blocking := blocking
 	blocking = (Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_C)) \
 		and grounded and attack_timer <= 0.0 and stamina > 1.0
+	if blocking and not _was_blocking:
+		block_press_time = elapsed
 	if blocking and input_dir.length() < 0.1:
 		_play_anim(player_anim, "Blocking", 1.0)
 	# Sprint state machine: HOLD Shift to sprint; TAP Shift (<0.25 s) toggles
@@ -5199,12 +5308,31 @@ func _hitstop(duration: float) -> void:
 
 func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 		burst_color: Color) -> void:
+	var crit := randf() < 0.12
+	if crit:
+		damage *= 1.6
 	enemy.hp -= damage
 	enemy.bar_ghost_delay = 0.45
+	var combo_res: Dictionary = combo_tracker.register_hit(elapsed, damage, crit, enemy.hp <= 0.0)
+	stats.max_combo = maxi(int(stats.max_combo), int(combo_res.get("hits", 0)))
+	if int(combo_res.get("hits", 0)) >= 5:
+		_show_message("%d-hit combo — Rank %s" % [int(combo_res.hits), str(combo_res.rank)])
+	CombatFX.hit_spark(self, enemy.node.position + Vector3(0, 1.2, 0),
+		(enemy.node.position - player.position).normalized(),
+		Color(1.0, 0.85, 0.3) if crit else Color(1.0, 0.95, 0.8), crit)
+	if crit:
+		CombatFX.crit_burst(self, enemy.node.position + Vector3(0, 1.4, 0),
+			(enemy.node.position - player.position).normalized())
+		if audio:
+			audio.play_crit()
+	if crosshair_node and crosshair_node.has_method("set"):
+		crosshair_node.set("hit_flash", 1.0)
 	_damage_number(enemy.node.position + Vector3(0, 2.6, 0), damage,
 		Color(1.0, 0.9, 0.45))
-	if damage >= 40.0:
-		_hitstop(0.055)
+	var feel: Dictionary = CombatFX.impact_feel(damage, crit, enemy.hp <= 0.0, enemy.boss)
+	if float(feel.get("hitstop", 0.0)) > 0.0:
+		_hitstop(float(feel.hitstop))
+	shake = maxf(shake, float(feel.get("shake", 0.0)))
 	if enemy.hp > 0.0:
 		_play_anim(enemy.anim, "Hit_A", 1.4)
 	enemy.node.position += knockback * (0.3 if enemy.boss else 1.0)
@@ -5235,7 +5363,10 @@ func _attack() -> void:
 	_vfx_particles(player.position + Vector3(0, 1.4, 0) + swing_facing * 1.2,
 		Color(0.75, 0.9, 1.0, 0.85), "res://assets/vfx/circle_05.png",
 		14, 3.0, 0.32, 55.0, swing_facing, Vector3.ZERO, 0.75)
-	_play_sfx("sword_swing" if swing < 2 else "melee_swing")
+	if audio:
+		audio.play_swing(0.3 + float(anim_speed) * 0.3)
+	else:
+		_play_sfx("sword_swing" if swing < 2 else "melee_swing")
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	if weapon.kind == "bow":
 		var arrow := Node3D.new()
@@ -5273,6 +5404,20 @@ func _attack() -> void:
 
 func _kill_enemy(enemy: Dictionary) -> void:
 	var death_pos: Vector3 = enemy.node.position
+	stats.kills = int(stats.kills) + 1
+	var kill_id := "skeleton"
+	if enemy.has("villain"):
+		kill_id = str(enemy.villain.id)
+		stats.villain_kills = int(stats.villain_kills) + 1
+	elif enemy.boss:
+		kill_id = "floor_boss"
+		stats.boss_kills = int(stats.boss_kills) + 1
+	if quests:
+		for done_id in quests.on_kill(kill_id):
+			stats.quests_done = int(stats.quests_done) + 1
+			_show_message("Quest complete! Open [J] to turn in.")
+			if audio:
+				audio.play_ui("quest_complete")
 	_burst(death_pos + Vector3(0, 1.2, 0), Color(0.6, 0.9, 1.0))
 	enemies.erase(enemy)
 	if locked_target == enemy:
@@ -5325,6 +5470,8 @@ func _update_enemies(delta: float) -> void:
 			if enemy.has("bar_root"):
 				enemy.bar_root.queue_free()
 			node.queue_free()
+			continue
+		if dist > 75.0 and not enemy.boss:
 			continue
 		var eff_speed: float = enemy.speed * (0.35 if enemy.slow_timer > 0.0 else 1.0)
 		if enemy.has("villain"):
@@ -5484,10 +5631,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		match event.keycode:
 			KEY_ESCAPE:
-				if aiming or charging:
+				if pause_screen and pause_screen.visible:
+					_close_ui_screens()
+				elif aiming or charging:
 					_cancel_charge()
 					fpp_cancelled = true
 					aiming = false
+				else:
+					_open_pause()
 			KEY_1:
 				selected_power = "fire"
 				if not aiming: _cast_fireball()
@@ -5507,6 +5658,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_I: _toggle_inventory()
 			KEY_K: _toggle_skills()
 			KEY_H: _toggle_horse()
+			KEY_J: _toggle_quest_log()
+			KEY_F1: _toggle_help()
+			KEY_F3:
+				if fps_widget:
+					fps_widget.visible = not fps_widget.visible
+			KEY_F5: _save_game()
+			KEY_F9: _load_game()
+			KEY_ALT: _dodge_roll()
 			KEY_ENTER, KEY_KP_ENTER:
 				if chat_input and not chat_input.visible:
 					chat_input.visible = true
@@ -5539,6 +5698,133 @@ func _unhandled_input(event: InputEvent) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE \
 			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
 			else Input.MOUSE_MODE_CAPTURED
+
+
+func _close_ui_screens() -> void:
+	for scr in [pause_screen, quest_log_screen, help_screen, settings_screen]:
+		if scr:
+			scr.visible = false
+	get_tree().paused = false
+	if game_state == "playing":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _open_pause() -> void:
+	if not pause_screen:
+		pause_screen = UiKit.make_pause_screen({
+			"resume": func() -> void: _close_ui_screens(),
+			"settings": func() -> void: _open_settings(),
+			"help": func() -> void: _toggle_help(),
+			"save": func() -> void: _save_game(),
+			"quit_game": func() -> void: get_tree().quit(),
+		}, {"title": "Paused", "subtitle": "Floor %d · Level %d" % [floor_num, level]})
+		ui_layer.add_child(pause_screen)
+	pause_screen.visible = true
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if audio:
+		audio.play_ui("open")
+		audio.set_menu_duck(true)
+
+
+func _open_settings() -> void:
+	if not settings_screen:
+		settings_screen = UiKit.make_settings_screen({}, {})
+		settings_screen.value_changed.connect(_on_setting_changed)
+		ui_layer.add_child(settings_screen)
+	settings_screen.visible = true
+	if pause_screen:
+		pause_screen.visible = false
+
+
+func _on_setting_changed(id: String, value: Variant) -> void:
+	if not audio:
+		return
+	match id:
+		"master": audio.set_bus_volume_linear("Master", float(value))
+		"music": audio.set_bus_volume_linear("Music", float(value))
+		"sfx": audio.set_bus_volume_linear("SFX", float(value))
+		"ambient": audio.set_bus_volume_linear("Ambient", float(value))
+		"quality": auto_quality.set_preset(str(value).to_lower())
+
+
+func _toggle_quest_log() -> void:
+	if quest_log_screen and quest_log_screen.visible:
+		_close_ui_screens()
+		return
+	var entries: Array = quests.log_entries() if quests and quests.has_method("log_entries") else []
+	if quest_log_screen:
+		quest_log_screen.queue_free()
+	quest_log_screen = UiKit.make_quest_log_screen(entries,
+		{"back": func() -> void: _close_ui_screens()})
+	ui_layer.add_child(quest_log_screen)
+	quest_log_screen.visible = true
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if audio:
+		audio.play_ui("open")
+
+
+func _toggle_help() -> void:
+	if help_screen and help_screen.visible:
+		_close_ui_screens()
+		return
+	if not help_screen:
+		help_screen = UiKit.make_help_screen([],
+			{"back": func() -> void: _close_ui_screens()})
+		ui_layer.add_child(help_screen)
+	help_screen.visible = true
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _save_game() -> void:
+	var state := {"character": appearance.character, "level": level, "xp": xp,
+		"gold": gold, "floor": floor_num, "hp": player_hp,
+		"position": [player.position.x, player.position.y, player.position.z],
+		"inventory": inventory, "stats": stats,
+		"quests": quests.to_dict() if quests else {},
+		"achievements": achievements.to_dict() if achievements and achievements.has_method("to_dict") else {}}
+	var save_res: Dictionary = BBSaveSystem.save_game(1, state)
+	var ok: bool = bool(save_res.get("ok", false))
+	_show_message("Game saved (slot 1)." if ok else "Save failed.")
+	if audio:
+		audio.play_ui("quest_complete" if ok else "error")
+
+
+func _load_game() -> void:
+	var load_res: Dictionary = BBSaveSystem.load_game(1)
+	if not bool(load_res.get("ok", false)):
+		_show_message("No save found in slot 1.")
+		return
+	var state: Dictionary = load_res.get("state", {})
+	if state.is_empty():
+		_show_message("No save found in slot 1.")
+		return
+	level = int(state.get("level", level))
+	xp = int(state.get("xp", xp))
+	gold = int(state.get("gold", gold))
+	player_hp = float(state.get("hp", player_hp))
+	var pos: Array = state.get("position", [])
+	if pos.size() == 3:
+		player.position = Vector3(float(pos[0]), float(pos[1]), float(pos[2]))
+	if quests and state.has("quests"):
+		quests.from_dict(state.quests)
+	_show_message("Save loaded — Level %d, %d gold." % [level, gold])
+	_update_hud()
+
+
+func _dodge_roll() -> void:
+	if game_state != "playing" or dodge_timer > 0.0 or stamina < 15.0:
+		return
+	stamina -= 15.0
+	stamina_regen_delay = 0.8
+	dodge_timer = 0.42
+	dodge_dir = Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	CombatFX.dodge_dust(self, player.position, dodge_dir)
+	CombatFX.spawn_afterimage(self, player_model, Color(0.6, 0.85, 1.0), 0.35)
+	if audio:
+		audio.play_sfx("dash_slash", 1.3, -14.0)
 
 
 func _burst(pos: Vector3, color: Color) -> void:
