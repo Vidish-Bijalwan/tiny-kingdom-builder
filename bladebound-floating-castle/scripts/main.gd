@@ -38,6 +38,26 @@ var _smoothed_speed := 0.0
 var _ninja := false
 var _cape_angle := 0.3
 var aiming := false
+# FPP catapult aim (hold RMB): first-person, pull LMB to charge, release.
+var fpp_blend := 0.0
+var fpp_cancelled := false
+var fpp_forced := false  # test-driver hook (simulates held RMB)
+var charging := false
+var charge_power := 0.0
+var charge_pull := 0.0
+var selected_power := "fire"  # fire | frost | lightning | dash
+var crosshair_node: Control
+var crosshair_pulse := 0.0
+var map_canvas: Control
+var minimap_canvas: Control
+var minimap_hint: Label
+var _map_last_key := ""
+var traj_dots: Array = []
+var traj_ring: MeshInstance3D
+var traj_aoe_ring: MeshInstance3D
+var traj_beam: MeshInstance3D
+var last_landing := Vector3.INF
+var last_predicted := Vector3.INF
 var locked_target: Dictionary = {}
 var aim_point := Vector3.ZERO
 var gold := 0
@@ -1291,9 +1311,7 @@ func _update_aim() -> void:
 			lock_marker.position = locked_target.node.position + Vector3(0, 3.15, 0)
 			lock_marker.rotation.y += 0.06
 			lock_marker.rotation.x = PI / 4.0
-	for part in crosshair_parts:
-		part.color = Color(1.0, 0.82, 0.3, 0.95) if not locked_target.is_empty() \
-			else Color(1.0, 1.0, 1.0, 0.85)
+	_update_crosshair()
 
 
 func _face_aim() -> void:
@@ -2549,19 +2567,13 @@ func _build_alchemy(pos: Vector3) -> void:
 # ---- Minimap + full map + waypoint ------------------------------------------
 
 func _build_minimap(layer: CanvasLayer) -> void:
-	var frame := Panel.new()
-	frame.position = Vector2(1064, 14)
-	frame.size = Vector2(200, 200)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.1, 0.16, 0.12, 0.96)
-	style.border_color = Color(0.85, 0.68, 0.35)
-	style.set_border_width_all(4)
-	style.set_corner_radius_all(100)
-	frame.add_theme_stylebox_override("panel", style)
-	frame.clip_contents = true
-	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(frame)
-	minimap_frame = frame
+	# Parchment minimap (custom-drawn, echoes the treasure map style).
+	minimap_canvas = load("res://scripts/map_canvas.gd").new()
+	minimap_canvas.mode = "minimap"
+	minimap_canvas.position = Vector2(1064, 14)
+	minimap_canvas.size = Vector2(200, 200)
+	minimap_canvas.clip_contents = true
+	layer.add_child(minimap_canvas)
 	var click_area := Button.new()
 	click_area.position = Vector2(1064, 14)
 	click_area.size = Vector2(200, 200)
@@ -2571,107 +2583,40 @@ func _build_minimap(layer: CanvasLayer) -> void:
 		if game_state == "playing" and not map_open:
 			_toggle_map(true))
 	layer.add_child(click_area)
-	var north := _label(layer, Vector2(1156, 20), 17)
-	north.text = "N"
-	north.add_theme_color_override("font_color", Color(1.0, 0.9, 0.65))
-	minimap_arrow = _label(layer, Vector2(1152, 98), 26)
-	minimap_arrow.text = "▲"
-	minimap_arrow.add_theme_color_override("font_color", Color(1.0, 0.95, 0.8))
-	var hint := _label(layer, Vector2(1112, 214), 12)
-	hint.text = "Click / [M] map"
-	hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
-	for i in 48:
-		var dot := ColorRect.new()
-		dot.size = Vector2(7, 7)
-		dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		layer.add_child(dot)
-		minimap_markers.append(dot)
-	# Full-screen map (hidden until M).
+	# Hint in its own zone between minimap and quest panel (never under it).
+	_panel(layer, Vector2(1094, 214), Vector2(140, 24),
+		Color(0.05, 0.07, 0.1, 0.62))
+	minimap_hint = _label(layer, Vector2(1064, 216), 13)
+	minimap_hint.size = Vector2(200, 20)
+	minimap_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	minimap_hint.text = "Click / [M] map"
+	minimap_hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.8))
+	# Full-screen treasure map (hidden until M). Opaque backdrop: no HUD bleed.
 	map_layer = CanvasLayer.new()
 	map_layer.layer = 5
 	add_child(map_layer)
 	var bg := ColorRect.new()
-	bg.color = Color(0.16, 0.11, 0.07, 0.97)
+	bg.color = Color(0.13, 0.09, 0.05, 1.0)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	map_layer.add_child(bg)
-	var title := _label(map_layer, Vector2(440, 22), 34)
-	title.text = "✦  FLOOR 1 — THE FLOATING KINGDOM  ✦"
-	title.add_theme_color_override("font_color", Color(0.98, 0.88, 0.62))
-	title.size = Vector2(560, 44)
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var help := _label(map_layer, Vector2(240, 664), 18)
+	map_canvas = load("res://scripts/map_canvas.gd").new()
+	map_canvas.mode = "full"
+	map_canvas.position = Vector2(70, 42)
+	map_canvas.size = Vector2(1140, 600)
+	map_canvas.clip_contents = true
+	map_layer.add_child(map_canvas)
+	var help := _label(map_layer, Vector2(240, 652), 17)
 	help.text = "Drag to pan · Wheel to zoom · Click to set waypoint · Right-click clears · M / Esc closes"
-	help.size = Vector2(800, 30)
+	help.size = Vector2(800, 28)
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	map_panel = Panel.new()
-	map_panel.position = Vector2(140, 78)
-	map_panel.size = Vector2(1000, 570)
-	var map_style := StyleBoxFlat.new()
-	map_style.bg_color = Color(0.87, 0.76, 0.56, 1.0)  # parchment
-	map_style.border_color = Color(0.45, 0.3, 0.16)
-	map_style.set_border_width_all(6)
-	map_style.set_corner_radius_all(18)
-	map_panel.add_theme_stylebox_override("panel", map_style)
-	map_panel.clip_contents = true
-	map_layer.add_child(map_panel)
-	# Hand-drawn feel: parchment stains, compass rose, close button.
-	for stain in [[Vector2(220, 150), 90.0], [Vector2(900, 480), 120.0],
-			[Vector2(560, 560), 70.0]]:
-		var blot := Panel.new()
-		blot.position = stain[0]
-		blot.size = Vector2(stain[1], stain[1] * 0.7)
-		var bs := StyleBoxFlat.new()
-		bs.bg_color = Color(0.78, 0.64, 0.42, 0.5)
-		bs.set_corner_radius_all(int(stain[1] / 2.0))
-		blot.add_theme_stylebox_override("panel", bs)
-		blot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		map_layer.add_child(blot)
-	var rose := _label(map_layer, Vector2(1046, 96), 30)
-	rose.text = "✦\nN"
-	rose.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	rose.add_theme_color_override("font_color", Color(0.4, 0.26, 0.13))
+	help.add_theme_color_override("font_color", Color(0.95, 0.88, 0.70))
 	var close_button := Button.new()
-	close_button.position = Vector2(1152, 84)
-	close_button.custom_minimum_size = Vector2(44, 40)
+	close_button.position = Vector2(1218, 42)
+	close_button.custom_minimum_size = Vector2(44, 44)
 	close_button.text = "✕"
 	close_button.add_theme_font_size_override("font_size", 22)
 	close_button.pressed.connect(func() -> void: _toggle_map(false))
 	map_layer.add_child(close_button)
-	for i in 140:
-		var decor := _label(map_layer, Vector2.ZERO, 15)
-		decor.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		map_decor.append(decor)
-	for i in 64:
-		var marker := _label(map_layer, Vector2.ZERO, 17)
-		marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		map_markers.append(marker)
-	for biome in [[Vector2(180, 110), Vector2(430, 240), Color(0.62, 0.72, 0.45, 0.4)],
-			[Vector2(640, 300), Vector2(460, 300), Color(0.8, 0.7, 0.45, 0.4)],
-			[Vector2(240, 400), Vector2(380, 220), Color(0.55, 0.68, 0.42, 0.38)]]:
-		var blob := Panel.new()
-		blob.position = biome[0]
-		blob.size = biome[1]
-		var bs2 := StyleBoxFlat.new()
-		bs2.bg_color = biome[2]
-		bs2.set_corner_radius_all(90)
-		blob.add_theme_stylebox_override("panel", bs2)
-		blob.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		map_layer.add_child(blob)
-	for region in [["THE VERDANT FIELDS", Vector2(300, 180)],
-			["EMBERFALL HEARTLAND", Vector2(520, 420)],
-			["THE AMBER WILDS", Vector2(820, 520)]]:
-		var rl := _label(map_layer, region[1], 17)
-		rl.text = region[0]
-		rl.add_theme_color_override("font_color", Color(0.45, 0.34, 0.18, 0.75))
-	var scale_bar := _label(map_layer, Vector2(920, 606), 14)
-	scale_bar.text = "0 |———| 100m |———| 200m"
-	scale_bar.add_theme_color_override("font_color", Color(0.35, 0.22, 0.1))
-	var doodle := _label(map_layer, Vector2(158, 96), 30)
-	doodle.text = "⚔ ~"
-	var legend := _label(map_layer, Vector2(158, 548), 14)
-	legend.size = Vector2(300, 92)
-	legend.text = "◆ Settlement   ◈ Boss Gate\n♣ World-Tree   ⌂ Temple\n▲ Forest   ⛰ Mountains   〜 River"
-	legend.add_theme_color_override("font_color", Color(0.35, 0.22, 0.1))
 	map_layer.visible = false
 	# Lore panel + arrival banner.
 	var lore_layer := CanvasLayer.new()
@@ -2681,15 +2626,16 @@ func _build_minimap(layer: CanvasLayer) -> void:
 	lore_panel.position = Vector2(340, 190)
 	lore_panel.size = Vector2(600, 330)
 	var lore_style := StyleBoxFlat.new()
-	lore_style.bg_color = Color(0.1, 0.08, 0.06, 0.96)
+	lore_style.bg_color = Color(0.1, 0.08, 0.06, 0.97)
 	lore_style.border_color = Color(0.85, 0.68, 0.35)
 	lore_style.set_border_width_all(3)
 	lore_style.set_corner_radius_all(12)
 	lore_panel.add_theme_stylebox_override("panel", lore_style)
 	lore_layer.add_child(lore_panel)
-	lore_label = _label(lore_layer, Vector2(375, 215), 20)
+	lore_label = _label(lore_layer, Vector2(375, 215), 19)
 	lore_label.size = Vector2(530, 280)
 	lore_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lore_label.clip_text = true
 	lore_panel.visible = false
 	lore_label.visible = false
 	arrival_banner = _label(lore_layer, Vector2(240, 120), 40)
@@ -2700,57 +2646,50 @@ func _build_minimap(layer: CanvasLayer) -> void:
 
 
 func _map_points() -> Array:
-	# {pos, color, label, big}
+	# {pos, w, color, label, kind, big}
 	var points: Array = []
 	for v in villages:
-		var icon := "♜" if v.kind == "palace" else "⌂"
-		points.append({"pos": v.pos, "color": Color(1.0, 0.85, 0.4),
-			"label": (icon + " " + v.name) if v.discovered else "◆ ???", "big": true})
-	points.append({"pos": portal_pos, "color": Color(0.5, 0.85, 1.0),
-		"label": "◈ Boss Gate", "big": true})
-	points.append({"pos": Vector3(120, 0, -420), "color": Color(0.95, 0.75, 0.25),
-		"label": "♣ Golden World-Tree", "big": true})
-	points.append({"pos": Vector3(-150, 0, -360), "color": Color(0.4, 0.8, 0.45),
-		"label": "⌂ Verdant Temple", "big": true})
-	points.append({"pos": Vector3(520, 0, 120), "color": Color(0.6, 0.6, 0.65),
-		"label": "♜ Ruined Tower", "big": true})
-	points.append({"pos": Vector3(620, 0, -300), "color": Color(0.7, 0.55, 0.4),
-		"label": "⚔ Ruined City", "big": true})
+		points.append({"pos": v.pos, "w": Vector2(v.pos.x, v.pos.z),
+			"color": Color(1.0, 0.85, 0.4), "kind": v.kind,
+			"label": v.name if v.discovered else "???", "big": true})
+	points.append({"pos": portal_pos, "w": Vector2(portal_pos.x, portal_pos.z),
+		"color": Color(0.5, 0.85, 1.0), "kind": "gate",
+		"label": "Boss Gate", "big": true})
+	for spec in [[Vector3(120, 0, -420), "tree", "Golden World-Tree"],
+			[Vector3(-150, 0, -360), "temple", "Verdant Temple"],
+			[Vector3(520, 0, 120), "tower", "Ruined Tower"],
+			[Vector3(620, 0, -300), "ruin", "Ruined City"]]:
+		points.append({"pos": spec[0], "w": Vector2(spec[0].x, spec[0].z),
+			"color": Color(0.9, 0.8, 0.5), "kind": spec[1],
+			"label": spec[2], "big": true})
 	if waypoint_pos != Vector3.INF:
-		points.append({"pos": waypoint_pos, "color": Color(0.4, 1.0, 0.95),
-			"label": "✦ Waypoint", "big": true})
+		points.append({"pos": waypoint_pos,
+			"w": Vector2(waypoint_pos.x, waypoint_pos.z),
+			"color": Color(0.4, 1.0, 0.95), "kind": "waypoint",
+			"label": "Waypoint", "big": true})
 	for enemy in enemies:
-		points.append({"pos": enemy.node.position,
-			"color": Color(1.0, 0.25, 0.2), "label": "•", "big": enemy.boss})
+		var ep: Vector3 = enemy.node.position
+		points.append({"pos": ep, "w": Vector2(ep.x, ep.z),
+			"color": Color(1.0, 0.25, 0.2), "kind": "enemy",
+			"label": "", "big": enemy.boss})
 	for item in loot:
-		points.append({"pos": item.node.position, "color": Color(1.0, 0.85, 0.3),
-			"label": "•", "big": false})
+		var lp: Vector3 = item.node.position
+		points.append({"pos": lp, "w": Vector2(lp.x, lp.z),
+			"color": Color(1.0, 0.85, 0.3), "kind": "loot",
+			"label": "", "big": false})
 	return points
 
 
 func _update_minimap() -> void:
-	if not minimap_frame or game_state != "playing":
+	if not minimap_canvas or game_state != "playing":
 		return
-	var centre := Vector2(1164, 114)
-	var range_m := 280.0
-	var points := _map_points()
-	for i in minimap_markers.size():
-		var dot: ColorRect = minimap_markers[i]
-		if i >= points.size():
-			dot.visible = false
-			continue
-		var rel: Vector3 = points[i].pos - player.position
-		var offset := Vector2(rel.x, rel.z) / range_m * 92.0
-		if offset.length() > 90.0:
-			offset = offset.normalized() * 90.0
-		dot.position = centre + offset - Vector2(3.5, 3.5)
-		dot.size = Vector2(10, 10) if points[i].big else Vector2(6, 6)
-		dot.color = points[i].color
-		dot.visible = true
-	if minimap_arrow:
-		var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
-		minimap_arrow.rotation = atan2(facing.x, -facing.z)
-		minimap_arrow.pivot_offset = Vector2(11, 15)
+	minimap_canvas.center = Vector2(player.position.x, player.position.z)
+	minimap_canvas.map_scale = 92.0 / 280.0
+	minimap_canvas.points = _map_points()
+	minimap_canvas.player_pos = minimap_canvas.center
+	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	minimap_canvas.facing = atan2(facing.x, -facing.z)
+	minimap_canvas.queue_redraw()
 
 
 func _toggle_map(open: bool) -> void:
@@ -2758,79 +2697,36 @@ func _toggle_map(open: bool) -> void:
 	if map_layer:
 		map_layer.visible = open
 	if open:
+		if arrival_banner:
+			arrival_banner.visible = false
+			_banner2_timer = 0.0
 		map_center = Vector2(player.position.x, player.position.z)
+		_map_last_key = ""
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		_update_full_map()
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _update_full_map() -> void:
-	if not map_open:
+	if not map_open or not map_canvas:
 		return
-	var rect_centre := Vector2(640, 363)
-	# Hand-drawn terrain: forests, mountains, river, roads between towns.
-	var decor_items: Array = []
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 12345
-	for i in 46:
-		var wp := Vector2(rng.randf_range(-700, 800), rng.randf_range(-620, 620))
-		decor_items.append([wp, "▲", Color(0.25, 0.45, 0.25), 17])
-	for i in 16:
-		var wp2 := Vector2(-620 + i * 78.0 + rng.randf_range(-18, 18),
-			-540 + rng.randf_range(-30, 30))
-		decor_items.append([wp2, "⛰", Color(0.45, 0.38, 0.32), 22])
-	for i in 22:
-		var t := float(i) / 21.0
-		decor_items.append([Vector2(lerpf(430.0, 240.0, t), lerpf(-420.0, -180.0, t)),
-			"〜", Color(0.25, 0.5, 0.8), 20])
-	var road_pairs := [[Vector2(0, 16), Vector2(195, 155)],
-		[Vector2(0, 16), Vector2(-265, -195)], [Vector2(0, 16), Vector2(335, -275)],
-		[Vector2(0, 16), Vector2(-430, 330)], [Vector2(195, 155), Vector2(335, -275)]]
-	for pair in road_pairs:
-		for i in range(1, 14):
-			var t := float(i) / 14.0
-			decor_items.append([pair[0].lerp(pair[1], t), "·",
-				Color(0.55, 0.4, 0.22), 26])
-	decor_items.append([Vector2(120, -420), "♣", Color(0.6, 0.45, 0.1), 30])
-	for i in map_decor.size():
-		var decor: Label = map_decor[i]
-		if i >= decor_items.size():
-			decor.visible = false
-			continue
-		var item: Array = decor_items[i]
-		var screen: Vector2 = rect_centre + (item[0] - map_center) * map_scale
-		decor.position = screen - Vector2(10, 12)
-		decor.size = Vector2(36, 30)
-		decor.text = item[1]
-		decor.add_theme_font_size_override("font_size", item[3])
-		decor.add_theme_color_override("font_color", item[2])
-		decor.visible = screen.x > 155.0 and screen.x < 1125.0 \
-			and screen.y > 92.0 and screen.y < 634.0
-	var points := _map_points()
-	points.append({"pos": player.position, "color": Color(1, 1, 1),
-		"label": "▲ YOU", "big": true})
-	for i in map_markers.size():
-		var marker: Label = map_markers[i]
-		if i >= points.size():
-			marker.visible = false
-			continue
-		var wp: Vector3 = points[i].pos
-		var screen := rect_centre + (Vector2(wp.x, wp.z) - map_center) * map_scale
-		marker.position = screen - Vector2(30, 12) + Vector2(0, (i % 3) * 7.0 - 7.0)
-		marker.size = Vector2(220, 26)
-		marker.text = points[i].label
-		var mc: Color = points[i].color
-		if mc == Color(1, 1, 1):
-			mc = Color(0.55, 0.1, 0.1)
-		elif mc.r > 0.9 and mc.g > 0.75:
-			mc = Color(0.5, 0.32, 0.08)
-		marker.add_theme_color_override("font_color", mc)
-		marker.visible = screen.x > 150.0 and screen.x < 1130.0 \
-			and screen.y > 88.0 and screen.y < 638.0
+	var key := "%s|%.3f|%s|%s|%d" % [str(map_center), map_scale,
+		str(player.position), str(waypoint_pos), enemies.size()]
+	if key == _map_last_key:
+		return
+	_map_last_key = key
+	map_canvas.center = map_center
+	map_canvas.map_scale = map_scale
+	map_canvas.points = _map_points()
+	map_canvas.player_pos = Vector2(player.position.x, player.position.z)
+	map_canvas.waypoint = Vector2(waypoint_pos.x, waypoint_pos.z) \
+		if waypoint_pos != Vector3.INF else Vector2.INF
+	map_canvas.queue_redraw()
 
 
 func _map_click(screen_pos: Vector2) -> void:
-	var rect_centre := Vector2(640, 363)
+	var rect_centre := Vector2(640, 342)
 	var world := map_center + (screen_pos - rect_centre) / map_scale
 	waypoint_pos = Vector3(world.x, 0, world.y)
 	_show_message("Waypoint set — follow the cyan marker.")
@@ -3050,7 +2946,7 @@ func _spawn_villain(data: Dictionary, pos: Vector3) -> Dictionary:
 	nameplate.no_depth_test = true
 	nameplate.position = Vector3(0, 3.9, 0)
 	node.add_child(nameplate)
-	var enemy := {"node": node, "boss": true, "villain": data, "anim": anim,
+	var enemy := {"node": node, "boss": true, "villain": data, "anim": anim, "nameplate": nameplate,
 		"wild": false, "hp": data.hp, "max_hp": data.hp, "speed": 3.1,
 		"damage": data.damage, "xp": data.xp, "attack_cd": 0.0,
 		"phase": randf() * TAU, "slow_timer": 0.0, "ability_cd": 3.5,
@@ -3418,6 +3314,7 @@ var remote_players := {}  # peer_id -> {node, anim, label, target_pos, target_ro
 var player_name := "Climber"
 var _mp_sync_timer := 0.0
 var chat_label: Label
+var chat_panel: Panel
 var chat_input: LineEdit
 var chat_lines: Array = []
 var party_label: Label
@@ -3426,9 +3323,11 @@ var adventurers: Array = []
 
 
 func _build_chat(layer: CanvasLayer) -> void:
-	_panel(layer, Vector2(16, 540), Vector2(424, 126), Color(0.05, 0.07, 0.1, 0.66))
-	chat_label = _label(layer, Vector2(28, 546), 15)
-	chat_label.size = Vector2(400, 80)
+	chat_panel = _panel(layer, Vector2(16, 540), Vector2(424, 126), Color(0.05, 0.07, 0.1, 0.66))
+	chat_label = _label(layer, Vector2(28, 548), 14)
+	chat_label.size = Vector2(400, 76)
+	chat_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	chat_label.clip_text = true
 	chat_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	chat_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.88))
 	chat_input = LineEdit.new()
@@ -3442,13 +3341,31 @@ func _build_chat(layer: CanvasLayer) -> void:
 	party_label = _label(layer, Vector2(28, 166), 15)
 	party_label.size = Vector2(232, 94)
 	party_label.add_theme_color_override("font_color", Color(0.85, 0.95, 1.0, 0.92))
-	_chat_system("Welcome to Bladebound. [Enter] chat · [M] map · [E] interact")
+	_chat_system("Welcome. [Enter] chat · [M] map · [E] interact")
 	_update_party()
 
 
+func _push_chat(line: String) -> void:
+	# Word-wrap long lines into the 4-line chat budget (no ellipsis loss).
+	var rest := line
+	while rest.length() > 54:
+		var cut := rest.rfind(" ", 54)
+		if cut < 20:
+			cut = 54
+		chat_lines.append(rest.substr(0, cut))
+		rest = "    " + rest.substr(cut).strip_edges()
+	chat_lines.append(rest)
+	while chat_lines.size() > 4:
+		chat_lines.pop_front()
+	if chat_label:
+		chat_label.text = "\n".join(chat_lines)
+
+
 func _chat_system(text: String) -> void:
+	_push_chat("[System] " + text)
+	return
 	chat_lines.append("[System] " + text)
-	if chat_lines.size() > 7:
+	if chat_lines.size() > 4:
 		chat_lines.pop_front()
 	if chat_label:
 		chat_label.text = "\n".join(chat_lines)
@@ -3462,21 +3379,14 @@ func _on_chat_submitted(text: String) -> void:
 	if text.strip_edges() == "":
 		return
 	var line := "%s: %s" % [player_name, text.strip_edges()]
-	chat_lines.append(line)
-	if chat_lines.size() > 7:
-		chat_lines.pop_front()
-	chat_label.text = "\n".join(chat_lines)
+	_push_chat(line)
 	if mp_active:
 		_rpc_chat.rpc(line)
 
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_chat(line: String) -> void:
-	chat_lines.append(line)
-	if chat_lines.size() > 7:
-		chat_lines.pop_front()
-	if chat_label:
-		chat_label.text = "\n".join(chat_lines)
+	_push_chat(line)
 
 
 func _update_party() -> void:
@@ -3623,7 +3533,7 @@ func _spawn_adventurers() -> void:
 				if anim.has_animation(loop_name):
 					anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 			anim.play("Idle")
-		adventurers.append({"node": node, "anim": anim, "home": spec[3],
+		adventurers.append({"node": node, "anim": anim, "label": label, "home": spec[3],
 			"target": spec[3], "wait": randf_range(0.5, 3.0),
 			"attack_cd": 0.0})
 
@@ -3767,20 +3677,42 @@ func _build_panels() -> void:
 	inventory_layer = CanvasLayer.new()
 	inventory_layer.layer = 7
 	add_child(inventory_layer)
-	_panel(inventory_layer, Vector2(390, 130), Vector2(500, 460),
-		Color(0.1, 0.08, 0.06, 0.97))
-	inventory_label = _label(inventory_layer, Vector2(425, 155), 19)
-	inventory_label.size = Vector2(430, 410)
+	var inv_bg := ColorRect.new()
+	inv_bg.color = Color(0.03, 0.04, 0.07, 0.72)
+	inv_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	inventory_layer.add_child(inv_bg)
+	_panel(inventory_layer, Vector2(390, 104), Vector2(500, 512),
+		Color(0.1, 0.08, 0.06, 0.98))
+	inventory_label = _label(inventory_layer, Vector2(425, 128), 18)
+	inventory_label.size = Vector2(430, 466)
+	inventory_label.clip_text = true
 	inventory_layer.visible = false
 	skills_layer = CanvasLayer.new()
 	skills_layer.layer = 7
 	add_child(skills_layer)
-	_panel(skills_layer, Vector2(390, 130), Vector2(500, 460),
-		Color(0.87, 0.76, 0.56, 0.98))
-	skills_label = _label(skills_layer, Vector2(425, 155), 19)
-	skills_label.size = Vector2(430, 410)
+	var ski_bg := ColorRect.new()
+	ski_bg.color = Color(0.03, 0.04, 0.07, 0.72)
+	ski_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	skills_layer.add_child(ski_bg)
+	_panel(skills_layer, Vector2(390, 104), Vector2(500, 512),
+		Color(0.87, 0.76, 0.56, 0.99))
+	skills_label = _label(skills_layer, Vector2(425, 128), 18)
+	skills_label.size = Vector2(430, 466)
+	skills_label.clip_text = true
 	skills_label.add_theme_color_override("font_color", Color(0.25, 0.16, 0.08))
 	skills_layer.visible = false
+
+
+func _refresh_panel_hud() -> void:
+	var panels_open: bool = (inventory_layer and inventory_layer.visible) \
+		or (skills_layer and skills_layer.visible)
+	for node in [chat_label, chat_panel, power_label]:
+		if node:
+			node.visible = not panels_open and game_state == "playing"
+	if panels_open:
+		if message_panel: message_panel.visible = false
+		if message_label: message_label.visible = false
+		if interact_panel: interact_panel.visible = false
 
 
 func _toggle_inventory() -> void:
@@ -3798,6 +3730,7 @@ func _toggle_inventory() -> void:
 			"On" if appearance.pauldrons == 1 else "Off",
 			int(player_hp), int(player_max_hp), int(mana), int(mana_max), xp, xp_next]
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
+	_refresh_panel_hud()
 
 
 func _toggle_skills() -> void:
@@ -3806,8 +3739,9 @@ func _toggle_skills() -> void:
 	inventory_layer.visible = false
 	if open:
 		var c := _current_character()
-		skills_label.text = "✦ SKILLS — %s\n\n[1] Fireball (Active)\nHoming flame toward your crosshair.\n\n[2] Frost Nova (Active)\nIce burst that slows nearby enemies.\n\n[3] Lightning (Active)\nThunder strikes the enemy you aim at.\n\n[F] Dash Slash (Active)\nLunge through enemies, blade first.\n\n[Ctrl] Block (Active)\nShield blocks 78%% of damage.\n\nSprint / Aim / Mount [H] (Passive)\nTap Shift toggles ninja sprint.\n\n[K] Close" % c.name
+		skills_label.text = "✦ SKILLS — %s\n\n[1] Fireball — arcing flame, AoE blast.\n[2] Frost Nova — ice burst, slows foes.\n[3] Lightning — strike at aimed point.\n[F] Dash Slash — lunge, blade first.\n[Ctrl] Block — shield stops 78%%.\n\n◆ FPP CATAPULT AIM\nHold RMB: first-person aim.\n1/2/3/F select power, hold LMB\nand pull mouse down to charge,\nrelease to launch on the arc.\nQuick-tap 1/2/3/F still casts fast.\nShift sprint (tap toggles) · [H] horse\n[K] Close" % c.name
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
+	_refresh_panel_hud()
 
 
 # Horse mount: procedural code-built horse, gallop leg animation, hoof
@@ -4338,17 +4272,18 @@ func _build_creator() -> void:
 	sub.size = Vector2(500, 28)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.text = "Floating Castle — Choose Your Climber"
-	_panel(creator_layer, Vector2(20, 108), Vector2(262, 428), Color(0.05, 0.06, 0.1, 0.88))
-	var roster_title := _label(creator_layer, Vector2(36, 118), 17)
+	_panel(creator_layer, Vector2(16, 108), Vector2(316, 428), Color(0.05, 0.06, 0.1, 0.88))
+	var roster_title := _label(creator_layer, Vector2(32, 118), 17)
 	roster_title.text = "◆ CLIMBERS ◆"
 	roster_title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.45))
 	for i in roster.size():
 		var rb := Button.new()
-		rb.position = Vector2(32 + (i % 2) * 122, 148 + (i / 2) * 42)
-		rb.custom_minimum_size = Vector2(116, 36)
+		rb.position = Vector2(28 + (i % 2) * 152, 148 + (i / 2) * 42)
+		rb.custom_minimum_size = Vector2(146, 36)
+		rb.size = Vector2(146, 36)
 		rb.add_theme_font_size_override("font_size", 12)
-		rb.text = "◆ " + roster[i].name
-		rb.clip_text = true
+		rb.text = roster[i].name
+		rb.clip_text = false
 		var idx := i
 		rb.pressed.connect(func() -> void:
 			appearance.character = idx
@@ -4357,9 +4292,10 @@ func _build_creator() -> void:
 			hud_layer.visible = false
 			_play_sfx("ui_click"))
 		creator_layer.add_child(rb)
-	_panel(creator_layer, Vector2(998, 108), Vector2(262, 428), Color(0.05, 0.06, 0.1, 0.88))
-	creator_info = _label(creator_layer, Vector2(1016, 122), 16)
-	creator_info.size = Vector2(228, 400)
+	_panel(creator_layer, Vector2(952, 108), Vector2(312, 362), Color(0.05, 0.06, 0.1, 0.88))
+	creator_info = _label(creator_layer, Vector2(970, 118), 14)
+	creator_info.size = Vector2(276, 340)
+	creator_info.clip_text = true
 	creator_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var rows := [["Character", "character"], ["Weapon", "weapon"], ["Shield", "shield"],
 		["Helmet", "helmet"], ["Cape", "cape"], ["Pauldrons", "pauldrons"]]
@@ -4368,33 +4304,35 @@ func _build_creator() -> void:
 		button.custom_minimum_size = Vector2(192, 40)
 		button.add_theme_font_size_override("font_size", 17)
 		button.text = "Change %s" % rows[i][0]
-		button.position = Vector2(300 + (i % 3) * 202, 548 + (i / 3) * 48)
+		button.position = Vector2(348 + (i % 3) * 202, 548 + (i / 3) * 48)
 		var key: String = rows[i][1]
 		button.pressed.connect(func() -> void: _cycle_appearance(key))
 		creator_layer.add_child(button)
 		creator_buttons.append(button)
 	# MMORPG menu: name + host/join (isolated; single-player untouched).
 	var name_field := LineEdit.new()
-	name_field.position = Vector2(998, 548)
-	name_field.size = Vector2(262, 38)
+	name_field.position = Vector2(952, 478)
+	name_field.size = Vector2(312, 38)
 	name_field.placeholder_text = "Your name"
 	name_field.text_changed.connect(func(t: String) -> void:
 		player_name = t.strip_edges() if t.strip_edges() != "" else "Climber")
 	creator_layer.add_child(name_field)
 	var host_button := Button.new()
-	host_button.position = Vector2(998, 592)
-	host_button.custom_minimum_size = Vector2(126, 38)
-	host_button.text = "Host Game (port 7777)"
+	host_button.position = Vector2(952, 524)
+	host_button.custom_minimum_size = Vector2(152, 38)
+	host_button.size = Vector2(152, 38)
+	host_button.text = "Host Game"
 	host_button.pressed.connect(_mp_host)
 	creator_layer.add_child(host_button)
 	var ip_field := LineEdit.new()
-	ip_field.position = Vector2(1134, 592)
-	ip_field.size = Vector2(126, 38)
-	ip_field.placeholder_text = "Host IP to join"
+	ip_field.position = Vector2(1112, 524)
+	ip_field.size = Vector2(152, 38)
+	ip_field.placeholder_text = "Host IP"
 	creator_layer.add_child(ip_field)
 	var join_button := Button.new()
-	join_button.position = Vector2(998, 636)
-	join_button.custom_minimum_size = Vector2(262, 38)
+	join_button.position = Vector2(952, 570)
+	join_button.custom_minimum_size = Vector2(312, 38)
+	join_button.size = Vector2(312, 38)
 	join_button.text = "Join Game"
 	join_button.pressed.connect(func() -> void: _mp_join(ip_field.text))
 	creator_layer.add_child(join_button)
@@ -4443,7 +4381,7 @@ func _refresh_creator_info() -> void:
 	var c := _current_character()
 	var atk := int(14.0 + c.hp * 0.06 + c.speed * 8.0)
 	var def := int(c.hp * 0.11)
-	creator_info.text = "%s\n%s\nLv1 Climber\n\n◆ STATS\n❤ HP %d\n◆ MP %d\n⚔ Attack %d\n◈ Defense %d\n» Speed %d%%\n\n◆ SKILLS\n✹ Fireball (Active)\n❄ Frost Nova (Active)\n⚡ Lightning (Active)\n➤ Dash Slash (Active)\n\n⚔ %s\n◈ %s\n▲ %s\nCape %s · Pauldrons %s" % [
+	creator_info.text = "%s\n%s · Lv1\n◆ STATS\n❤ HP %d   ◆ MP %d\n⚔ Attack %d   ◈ Defense %d\n» Speed %d%%\n◆ SKILLS\n✹ Fireball · ❄ Frost Nova\n⚡ Lightning · ➤ Dash Slash\nHold RMB: FPP catapult aim\n◆ GEAR\n⚔ %s\n◈ %s · ▲ %s\nCape %s · Pauldrons %s" % [
 		c.name, c.class, int(c.hp), int(c.mana), atk, def, int(c.speed * 100.0),
 		WEAPON_REGISTRY[appearance.weapon].name,
 		SHIELD_REGISTRY[appearance.shield].name,
@@ -4562,11 +4500,11 @@ func _build_hud() -> void:
 	boss_bar_fill = _make_bar(layer, Vector2(415, 80), Color(0.85, 0.2, 0.2), 450.0, 16.0)
 	boss_bar_bg = boss_bar_fill.get_meta("bg")
 	# --- Objective tracker panel (under minimap, top-right) ---
-	objective_panel = _panel(layer, Vector2(1008, 226), Vector2(256, 76))
-	var quest_title := _label(layer, Vector2(1022, 232), 15)
+	objective_panel = _panel(layer, Vector2(1008, 246), Vector2(256, 76))
+	var quest_title := _label(layer, Vector2(1022, 252), 15)
 	quest_title.text = "QUEST"
 	quest_title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.45))
-	objective_label = _label(layer, Vector2(1022, 252), 16)
+	objective_label = _label(layer, Vector2(1022, 272), 16)
 	objective_label.size = Vector2(232, 46)
 	objective_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	objective_label.add_theme_color_override("font_color", Color(1.0, 0.95, 0.85))
@@ -4596,16 +4534,16 @@ func _build_hud() -> void:
 		layer.add_child(cd)
 		hotbar_slots.append({"panel": slot, "icon": icon, "cd": cd,
 			"count": count, "kind": slot_specs[i][2]})
-	power_label = _label(layer, Vector2(448, 622), 15)
-	power_label.size = Vector2(384, 22)
+	power_label = _label(layer, Vector2(428, 620), 14)
+	power_label.size = Vector2(424, 22)
 	power_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	power_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.75))
-	power_label.text = "Hold RMB aim · Ctrl block · Shift sprint · M map"
+	power_label.text = "Hold RMB: FPP aim · pull LMB: charge · release: launch"
 	# --- Message + interact pills (own zones, never over chat/hotbar) ---
-	message_panel = _panel(layer, Vector2(365, 584), Vector2(550, 36),
+	message_panel = _panel(layer, Vector2(455, 584), Vector2(500, 36),
 		Color(0.06, 0.08, 0.12, 0.72))
-	message_label = _label(layer, Vector2(375, 590), 18)
-	message_label.size = Vector2(530, 28)
+	message_label = _label(layer, Vector2(465, 590), 17)
+	message_label.size = Vector2(480, 28)
 	message_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	interact_panel = _panel(layer, Vector2(490, 538), Vector2(300, 36),
 		Color(0.1, 0.09, 0.05, 0.8))
@@ -4613,19 +4551,11 @@ func _build_hud() -> void:
 	interact_label.size = Vector2(290, 28)
 	interact_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	interact_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.7))
-	# Centre crosshair: dot + 4 ticks, gold when soft-locked.
-	var centre := Vector2(640, 360)
-	for spec in [[Vector2(-2, -2), Vector2(4, 4)], [Vector2(-16, -1.5), Vector2(10, 3)],
-			[Vector2(6, -1.5), Vector2(10, 3)], [Vector2(-1.5, -16), Vector2(3, 10)],
-			[Vector2(-1.5, 6), Vector2(3, 10)]]:
-		var part := ColorRect.new()
-		part.position = centre + spec[0]
-		part.size = spec[1]
-		part.color = Color(1, 1, 1, 0.85)
-		part.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		layer.add_child(part)
-		crosshair_parts.append(part)
-	level_banner = _label(layer, Vector2(340, 196), 46)
+	# SAO-style crosshair (custom-drawn ring/ticks/dot, gold on lock-on).
+	crosshair_node = load("res://scripts/crosshair.gd").new()
+	crosshair_node.set_anchors_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(crosshair_node)
+	level_banner = _label(layer, Vector2(340, 104), 42)
 	level_banner.size = Vector2(600, 120)
 	level_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	level_banner.add_theme_color_override("font_color", Color(1.0, 0.88, 0.45))
@@ -4718,17 +4648,17 @@ func _set_bars_visible(v: bool) -> void:
 			objective_panel, message_panel, message_label, interact_panel]:
 		if node:
 			node.visible = v
-	for part in crosshair_parts:
-		part.visible = v
+	if crosshair_node:
+		crosshair_node.visible = v
 	for slot in hotbar_slots:
 		slot.panel.visible = v
 		slot.icon.visible = v
 		slot.cd.visible = v
 		slot.count.visible = v
-	if minimap_frame:
-		minimap_frame.visible = v
-	for dot in minimap_markers:
-		dot.visible = v and dot.visible
+	if minimap_canvas:
+		minimap_canvas.visible = v
+	if minimap_hint:
+		minimap_hint.visible = v
 	if chat_label:
 		chat_label.visible = v
 	if party_label:
@@ -4808,8 +4738,10 @@ func _update_compass() -> void:
 	var strip := ""
 	for offset in [-45, -30, -15, 0, 15, 30, 45]:
 		var bearing := fmod(heading + offset + 360.0, 360.0)
-		if int(round(bearing)) % 45 == 0:
-			strip += " [%s] " % dirs[int(round(bearing / 45.0)) % 8]
+		var nearest := int(round(bearing / 45.0)) % 8
+		var diff := absf(fmod(bearing - nearest * 45.0 + 540.0, 360.0) - 180.0)
+		if diff < 8.0:
+			strip += " [%s] " % dirs[nearest]
 		else:
 			strip += " · "
 	compass_label.text = strip
@@ -4839,7 +4771,66 @@ func _label(parent: Node, pos: Vector2, size: int) -> Label:
 	return label
 
 
+func _update_nameplates() -> void:
+	# Distance-capped nameplates: shrink when close (no giant cropped text),
+	# fade far away, hidden entirely in creator/menus.
+	var show := game_state == "playing"
+	for adv in adventurers:
+		var label: Label3D = adv.get("label")
+		if not label or not is_instance_valid(label):
+			continue
+		var dist: float = adv.node.position.distance_to(camera.global_position) \
+			if camera else 99.0
+		label.visible = show and dist > 7.0 and dist < 55.0
+		if label.visible:
+			label.pixel_size = 0.0072 * clampf(dist / 16.0, 0.22, 1.0)
+			label.modulate.a = clampf(1.6 - dist / 40.0, 0.25, 1.0)
+	for enemy in enemies:
+		var plate: Label3D = enemy.get("nameplate")
+		if not plate or not is_instance_valid(plate):
+			continue
+		var dist2: float = enemy.node.position.distance_to(camera.global_position) \
+			if camera else 99.0
+		plate.visible = show and dist2 < 60.0
+		if plate.visible:
+			plate.pixel_size = 0.008 * clampf(dist2 / 18.0, 0.22, 1.0)
+			plate.modulate.a = clampf(1.6 - dist2 / 45.0, 0.25, 1.0)
+	for peer_id in remote_players:
+		var rlabel: Label3D = remote_players[peer_id].label
+		if rlabel and is_instance_valid(rlabel):
+			var dist3: float = remote_players[peer_id].node.position \
+				.distance_to(camera.global_position) if camera else 99.0
+			rlabel.visible = show and dist3 < 55.0
+			if rlabel.visible:
+				rlabel.pixel_size = 0.0075 * clampf(dist3 / 16.0, 0.22, 1.0)
+
+
+func _power_display_name() -> String:
+	match selected_power:
+		"frost": return "❄ FROST NOVA"
+		"lightning": return "⚡ LIGHTNING"
+		"dash": return "➤ DASH SLASH"
+		_: return "✹ FIREBALL"
+
+
+func _update_crosshair() -> void:
+	if not crosshair_node:
+		return
+	var panels_open: bool = (inventory_layer and inventory_layer.visible) \
+		or (skills_layer and skills_layer.visible)
+	crosshair_node.visible = game_state == "playing" and not map_open \
+		and not lore_open and not panels_open and not dead
+	crosshair_node.locked = not locked_target.is_empty()
+	crosshair_node.fpp = aiming
+	crosshair_node.charging = charging
+	crosshair_node.power = charge_power
+	crosshair_node.selected_name = _power_display_name()
+	crosshair_node.expand = crosshair_pulse
+	crosshair_node.queue_redraw()
+
+
 func _update_hud() -> void:
+	_update_party()
 	if hud_label:
 		hud_label.text = "%s  Lv%d · Floor %d · ◉ %d" % [
 			player_name, level, floor_num, gold]
@@ -4939,6 +4930,10 @@ func _process(delta: float) -> void:
 		if cloud.position.x > player.position.x + 150.0:
 			cloud.position.x = player.position.x - 150.0
 			cloud.position.z = player.position.z + randf_range(-130, 130)
+	crosshair_pulse = maxf(0.0, crosshair_pulse - delta * 26.0)
+	_update_nameplates()
+	_update_trajectory()
+	_update_crosshair()
 	_update_camera(delta)
 
 
@@ -5023,7 +5018,14 @@ func _update_player(delta: float) -> void:
 	if Input.is_key_pressed(KEY_UP): cam_pitch = clampf(cam_pitch - 1.4 * delta, -1.05, 1.2)
 	if Input.is_key_pressed(KEY_DOWN): cam_pitch = clampf(cam_pitch + 1.4 * delta, -1.05, 1.2)
 	if Input.is_key_pressed(KEY_Q): cam_yaw += 1.6 * delta
-	aiming = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	var rmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	if not rmb and not fpp_forced:
+		fpp_cancelled = false
+		if charging:
+			_cancel_charge()
+	aiming = (rmb or fpp_forced) and not fpp_cancelled and game_state == "playing" \
+		and not map_open and not lore_open
+	fpp_blend = move_toward(fpp_blend, 1.0 if aiming else 0.0, delta * 4.5)
 	var forward := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
 	var right := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
 	var move := (right * input_dir.x - forward * input_dir.y)
@@ -5053,7 +5055,9 @@ func _update_player(delta: float) -> void:
 	if attack_timer > 0.05 or cast_timer > 0.05:
 		action_slow = 0.42
 	if aiming:
-		action_slow = minf(action_slow, 0.55)
+		# FPP: slow strafe while aiming, movement locked while charging
+		# (stable catapult stance; documented in README/skills).
+		action_slow = minf(action_slow, 0.0 if charging else 0.35)
 	if move.length() > 0.01:
 		move = move.normalized()
 		var speed := (12.5 if sprinting else 6.8) * action_slow * speed_mult \
@@ -5061,8 +5065,9 @@ func _update_player(delta: float) -> void:
 			* (1.85 if mounted else 1.0)
 		target_velocity = move * speed
 		var turn_rate := 11.0 if sprinting else 9.0
-		player.rotation.y = lerp_angle(player.rotation.y, atan2(move.x, move.z),
-			1.0 - exp(-turn_rate * delta))
+		var face_dir := forward if aiming else move
+		player.rotation.y = lerp_angle(player.rotation.y,
+			atan2(face_dir.x, face_dir.z), 1.0 - exp(-turn_rate * delta))
 	elif aiming:
 		# Face the crosshair direction while aiming, even standing still.
 		player.rotation.y = lerp_angle(player.rotation.y,
@@ -5122,7 +5127,7 @@ func _update_player(delta: float) -> void:
 		var lean_target := 0.4 if (_ninja and grounded) else 0.0
 		player_model.rotation.x = lerpf(player_model.rotation.x, lean_target,
 			1.0 - exp(-6.0 * delta))
-	var fov_target := 47.0 if aiming else (65.0 if _ninja else 55.0)
+	var fov_target := 58.0 if aiming else (65.0 if _ninja else 55.0)
 	camera.fov = lerpf(camera.fov, fov_target, 1.0 - exp(-5.0 * delta))
 	# Animation state (attack/hit/cast animations take priority while playing).
 	if attack_timer > 0.05 or hurt_cooldown > 0.32 or cast_timer > 0.05:
@@ -5376,13 +5381,16 @@ func _update_enemies(delta: float) -> void:
 			_hurt_player(enemy.damage, -to_player)
 
 
+func _view_forward() -> Vector3:
+	return Vector3(-sin(cam_yaw) * cos(cam_pitch), -sin(cam_pitch),
+		-cos(cam_yaw) * cos(cam_pitch)).normalized()
+
+
 func _update_camera(delta: float = 0.016) -> void:
 	var target := player.position + Vector3(0, 1.8, 0)
 	if not inside_house.is_empty():
 		target = player.position + Vector3(0, 1.55, 0)
 	var dist := cam_distance
-	if aiming and game_state == "playing":
-		dist = minf(dist, 5.6)
 	if not inside_house.is_empty():
 		dist = minf(dist, 5.2)
 	# Sky-look fix: pitching up used to push the camera underground, where a
@@ -5394,37 +5402,56 @@ func _update_camera(delta: float = 0.016) -> void:
 		dist = minf(dist, max_drop / maxf(0.05, -sin(cam_pitch)))
 		dist = maxf(dist, 1.6)
 	if player_model:
-		player_model.visible = dist > 2.4 or game_state != "playing"
+		player_model.visible = (dist > 2.4 or game_state != "playing") \
+			and fpp_blend < 0.55
+	if cape_node and is_instance_valid(cape_node):
+		cape_node.visible = fpp_blend < 0.55
 	if nameplate_label and is_instance_valid(nameplate_label):
-		nameplate_label.visible = dist > 2.4
+		nameplate_label.visible = dist > 2.4 and fpp_blend < 0.4
 	var offset := Vector3(
 		sin(cam_yaw) * cos(cam_pitch),
 		sin(cam_pitch),
 		cos(cam_yaw) * cos(cam_pitch)) * dist
-	if aiming and game_state == "playing":
-		# Slight shoulder offset while aiming.
-		offset += Vector3(cos(cam_yaw), 0, -sin(cam_yaw)) * 0.85
 	var desired := target + offset
 	desired.y = maxf(desired.y, 0.45)
 	if cam_pos == Vector3.ZERO or game_state != "playing":
 		cam_pos = desired
 	else:
 		cam_pos = cam_pos.lerp(desired, 1.0 - exp(-16.0 * delta))
-	camera.position = cam_pos + Vector3(
+	# FPP: blend orbit camera into the eye position (smooth in/out).
+	# Eye sits slightly forward of the head and above ground, so aiming
+	# up at the sky or down at loot never clips through floor/walls.
+	var forward := _view_forward()
+	var eye := player.position + Vector3(0, 1.62, 0) \
+		+ Vector3(forward.x, 0, forward.z).normalized() * 0.28
+	eye.y = maxf(eye.y, 0.55)
+	var look_target := target
+	var final_pos := cam_pos
+	if fpp_blend > 0.001 and game_state == "playing":
+		var blend := fpp_blend * fpp_blend * (3.0 - 2.0 * fpp_blend)
+		final_pos = cam_pos.lerp(eye, blend)
+		look_target = target.lerp(eye + forward * 12.0, blend)
+	camera.position = final_pos + Vector3(
 		randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * shake * 0.22 \
 		+ Vector3(0, -cam_dip * 0.5, 0)
-	camera.look_at(target, Vector3.UP)
+	if camera.position.distance_squared_to(look_target) > 0.001:
+		camera.look_at(look_target, Vector3.UP)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		match event.button_index:
 			MOUSE_BUTTON_LEFT:
-				if event.pressed and game_state == "playing":
-					if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
-						Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-					else:
-						_attack()
+				if game_state == "playing" and not map_open:
+					if event.pressed:
+						if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+							Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+						elif aiming:
+							_begin_charge()
+						else:
+							_attack()
+					elif charging:
+						_release_charge()
 			MOUSE_BUTTON_RIGHT:
 				dragging = event.pressed
 			MOUSE_BUTTON_WHEEL_UP:
@@ -5433,7 +5460,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			MOUSE_BUTTON_WHEEL_DOWN:
 				if event.pressed:
 					cam_distance = clampf(cam_distance * 1.11, 5.0, 24.0)
-	if event is InputEventMouseMotion and (dragging or
+	if event is InputEventMouseMotion and charging:
+		# Angry Birds pull: drag mouse DOWN/back to charge power; the aim
+		# direction stays frozen while pulling (stable catapult stance).
+		charge_pull = clampf(charge_pull + event.relative.y, 0.0, 280.0)
+		charge_power = clampf(0.12 + charge_pull / 280.0 * 0.88, 0.0, 1.0)
+		_update_crosshair()
+	elif event is InputEventMouseMotion and (dragging or
 			(game_state == "playing" and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)):
 		# Mouse up (relative.y < 0) pitches the camera down-orbit so the view
 		# tilts UP to the sky; mouse down looks at the ground/loot.
@@ -5450,12 +5483,25 @@ func _unhandled_input(event: InputEvent) -> void:
 			_toggle_map(false)
 			return
 		match event.keycode:
-			KEY_1: _cast_fireball()
-			KEY_2: _cast_frost_nova()
-			KEY_3: _cast_lightning()
+			KEY_ESCAPE:
+				if aiming or charging:
+					_cancel_charge()
+					fpp_cancelled = true
+					aiming = false
+			KEY_1:
+				selected_power = "fire"
+				if not aiming: _cast_fireball()
+			KEY_2:
+				selected_power = "frost"
+				if not aiming: _cast_frost_nova()
+			KEY_3:
+				selected_power = "lightning"
+				if not aiming: _cast_lightning()
 			KEY_4: _drink_potion("hp")
 			KEY_5: _drink_potion("mp")
-			KEY_F: _dash_slash()
+			KEY_F:
+				selected_power = "dash"
+				if not aiming: _dash_slash()
 			KEY_E: _interact()
 			KEY_M: _toggle_map(true)
 			KEY_I: _toggle_inventory()
@@ -5488,7 +5534,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		map_center -= event.relative / map_scale
 		return
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE \
-			and game_state == "playing" and not map_open and not lore_open:
+			and game_state == "playing" and not map_open and not lore_open \
+			and not fpp_cancelled:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE \
 			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
 			else Input.MOUSE_MODE_CAPTURED
@@ -5745,6 +5792,219 @@ func _try_cast(key: String, mana_cost: float, cooldown: float) -> bool:
 	return true
 
 
+# ---- FPP catapult aiming ----------------------------------------------------
+# Hold RMB: first-person. 1/2/3/F select power. Hold LMB + pull mouse down
+# to charge; release launches on the previewed arc (honest simulation:
+# same origin, speed and gravity as the real projectile).
+
+const ARC_GRAVITY := 22.0
+
+
+func _begin_charge() -> void:
+	charging = true
+	charge_pull = 0.0
+	charge_power = 0.12
+	_update_crosshair()
+
+
+func _cancel_charge() -> void:
+	charging = false
+	charge_power = 0.0
+	charge_pull = 0.0
+	_update_crosshair()
+
+
+func _launch_origin() -> Vector3:
+	var forward := _view_forward()
+	var flat := Vector3(forward.x, 0, forward.z).normalized()
+	return player.position + Vector3(0, 1.5, 0) + flat * 0.85
+
+
+func _launch_velocity(power: float) -> Vector3:
+	var speed := lerpf(13.0, 38.0, power)
+	return _view_forward() * speed
+
+
+func _arc_position(origin: Vector3, vel: Vector3, time: float) -> Vector3:
+	return origin + vel * time + Vector3(0, -0.5 * ARC_GRAVITY, 0) * time * time
+
+
+func _arc_flight_time(origin: Vector3, vel: Vector3) -> float:
+	# Solve origin.y + vel.y*t - 0.5*g*t^2 = 0.3 for the positive root.
+	var disc := vel.y * vel.y + 2.0 * ARC_GRAVITY * (origin.y - 0.3)
+	return (vel.y + sqrt(maxf(0.0, disc))) / ARC_GRAVITY
+
+
+func _simulate_arc(power: float) -> Dictionary:
+	var origin := _launch_origin()
+	var vel := _launch_velocity(power)
+	var total := _arc_flight_time(origin, vel)
+	var points: Array = []
+	for i in 41:
+		points.append(_arc_position(origin, vel, total * float(i) / 40.0))
+	return {"points": points, "landing": points[points.size() - 1]}
+
+
+func _aoe_radius() -> float:
+	match selected_power:
+		"frost": return 7.5
+		"lightning": return 5.0
+		"dash": return 2.4
+		_: return 4.6
+
+
+func _ensure_traj_nodes() -> void:
+	if not traj_dots.is_empty():
+		return
+	for i in 30:
+		var dot := MeshInstance3D.new()
+		var mesh := SphereMesh.new()
+		mesh.radius = 0.17
+		mesh.height = 0.34
+		mesh.radial_segments = 10
+		mesh.rings = 6
+		mesh.material = _emissive(Color(1.0, 0.82, 0.30), 3.2)
+		dot.mesh = mesh
+		dot.visible = false
+		add_child(dot)
+		traj_dots.append(dot)
+	for spec in ["ring", "aoe"]:
+		var ring := MeshInstance3D.new()
+		var torus := TorusMesh.new()
+		torus.inner_radius = 0.94
+		torus.outer_radius = 1.0
+		torus.rings = 48
+		torus.ring_segments = 8
+		torus.material = _emissive(Color(1.0, 0.85, 0.35) if spec == "ring"
+			else Color(1.0, 0.45, 0.20, 0.9), 2.0)
+		ring.mesh = torus
+		ring.visible = false
+		add_child(ring)
+		if spec == "ring":
+			traj_ring = ring
+		else:
+			traj_aoe_ring = ring
+	traj_beam = MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.16
+	cyl.bottom_radius = 0.30
+	cyl.height = 18.0
+	cyl.radial_segments = 10
+	cyl.material = _emissive(Color(0.75, 0.88, 1.0, 0.85), 2.6)
+	traj_beam.mesh = cyl
+	traj_beam.visible = false
+	add_child(traj_beam)
+
+
+func _update_trajectory() -> void:
+	var show: bool = aiming and game_state == "playing" and not map_open
+	if not show:
+		for dot in traj_dots:
+			dot.visible = false
+		if traj_ring: traj_ring.visible = false
+		if traj_aoe_ring: traj_aoe_ring.visible = false
+		if traj_beam: traj_beam.visible = false
+		return
+	_ensure_traj_nodes()
+	var power := charge_power if charging else 0.45
+	var landing := Vector3.ZERO
+	if selected_power == "dash":
+		var flat := Vector3(_view_forward().x, 0, _view_forward().z).normalized()
+		var dist := lerpf(6.0, 18.0, power)
+		landing = player.position + flat * dist
+		landing.y = 0.3
+		for i in traj_dots.size():
+			var frac := float(i) / float(traj_dots.size() - 1)
+			var dot: MeshInstance3D = traj_dots[i]
+			dot.visible = true
+			dot.position = player.position + Vector3(0, 0.55, 0) \
+				+ flat * dist * frac
+			dot.scale = Vector3.ONE * (1.4 if i == traj_dots.size() - 1 else 1.0)
+	else:
+		var sim := _simulate_arc(power)
+		landing = sim.landing
+		var pts: Array = sim.points
+		for i in traj_dots.size():
+			var dot: MeshInstance3D = traj_dots[i]
+			var idx := int(float(i) / float(traj_dots.size() - 1)
+				* float(pts.size() - 1))
+			dot.visible = i > 2
+			dot.position = pts[idx]
+			var dot_dist: float = dot.position.distance_to(player.position)
+			dot.scale = Vector3.ONE * clampf(dot_dist / 16.0, 0.4, 1.15) \
+				* (1.35 if i == traj_dots.size() - 1 else 1.0)
+	last_predicted = landing
+	traj_ring.visible = true
+	traj_ring.position = Vector3(landing.x, 0.32, landing.z)
+	traj_ring.scale = Vector3(1.1, 1.0, 1.1)
+	traj_aoe_ring.visible = true
+	traj_aoe_ring.position = Vector3(landing.x, 0.30, landing.z)
+	var aoe := _aoe_radius()
+	traj_aoe_ring.scale = Vector3(aoe, 1.0, aoe)
+	traj_beam.visible = selected_power == "lightning"
+	if traj_beam.visible:
+		traj_beam.position = Vector3(landing.x, 9.0, landing.z)
+
+
+func _release_charge() -> void:
+	var power := charge_power
+	charging = false
+	charge_power = 0.0
+	charge_pull = 0.0
+	crosshair_pulse = 7.0
+	_launch_power(power)
+	_update_crosshair()
+
+
+func _launch_power(power: float) -> void:
+	_face_aim()
+	var sim := _simulate_arc(power)
+	last_predicted = sim.landing
+	match selected_power:
+		"frost":
+			if not _try_cast("frost", 30.0, 5.0):
+				return
+			_play_anim(player_anim, "Spellcast_Raise", 1.25)
+			_play_sfx("frost_nova")
+			_spawn_arc_projectile("frost", power)
+		"lightning":
+			if not _try_cast("lightning", 35.0, 6.0):
+				return
+			_play_anim(player_anim, "Spellcast_Shoot", 1.4)
+			_strike_lightning_at(Vector3(sim.landing.x, 0, sim.landing.z))
+		"dash":
+			_dash_slash(lerpf(6.0, 18.0, power))
+		_:
+			if not _try_cast("fire", 20.0, 1.2):
+				return
+			_play_anim(player_anim, "Spellcast_Shoot", 1.3)
+			_play_sfx("fireball_cast")
+			_spawn_arc_projectile("fire", power)
+
+
+func _spawn_arc_projectile(kind: String, power: float) -> void:
+	var node := Node3D.new()
+	node.position = _launch_origin()
+	add_child(node)
+	var core_col := Color(1.0, 0.5, 0.12) if kind == "fire" \
+		else Color(0.55, 0.85, 1.0)
+	var core := _sphere(node, Vector3.ZERO, 0.34, core_col)
+	core.mesh.material = _emissive(core_col, 3.5)
+	_glow_sprite(node, Vector3.ZERO,
+		Color(1.0, 0.6, 0.2, 0.95) if kind == "fire"
+		else Color(0.6, 0.85, 1.0, 0.95),
+		"res://assets/vfx/flame_01.png" if kind == "fire"
+		else "res://assets/vfx/magic_01.png", 2.4)
+	var light := OmniLight3D.new()
+	light.light_color = core_col
+	light.light_energy = 2.2
+	light.omni_range = 9.0
+	node.add_child(light)
+	projectiles.append({"node": node, "vel": _launch_velocity(power),
+		"origin": node.position, "vel0": _launch_velocity(power), "age": 0.0,
+		"ttl": 4.5, "target": {}, "gravity": true, "kind": kind})
+
+
 func _cast_fireball() -> void:
 	if not _try_cast("fire", 20.0, 1.2):
 		return
@@ -5794,6 +6054,7 @@ func _cast_fireball() -> void:
 	var proj_vel: Vector3 = (aim_point - node.position).normalized() * 27.0
 	projectiles.append({"node": node, "vel": proj_vel, "ttl": 2.4,
 		"target": locked_target})
+	crosshair_pulse = 7.0
 	_show_message("Fireball!")
 
 
@@ -5815,22 +6076,39 @@ func _explode_fireball(pos: Vector3) -> void:
 func _update_projectiles(delta: float) -> void:
 	for proj in projectiles.duplicate():
 		proj.ttl -= delta
-		# Gentle homing toward the locked target so crosshair casts connect.
-		if proj.has("target") and not proj.target.is_empty() \
+		if proj.get("gravity", false):
+			# Catapult arc: analytic ballistic flight, exactly as previewed
+			# (frame-rate independent, landing matches the preview ring).
+			proj.age += delta
+			var total := _arc_flight_time(proj.origin, proj.vel0)
+			if proj.age >= total:
+				proj.node.position = _arc_position(proj.origin, proj.vel0, total)
+			else:
+				proj.node.position = _arc_position(proj.origin, proj.vel0,
+					proj.age)
+			proj.vel = proj.vel0 + Vector3(0, -ARC_GRAVITY, 0) * proj.age
+		elif proj.has("target") and not proj.target.is_empty() \
 				and is_instance_valid(proj.target.node):
+			# Gentle homing toward the locked target so quick casts connect.
 			var want: Vector3 = (proj.target.node.position + Vector3(0, 1.2, 0)
 				- proj.node.position).normalized() * 27.0
 			proj.vel = proj.vel.lerp(want, 1.0 - exp(-3.2 * delta))
-		proj.node.position += proj.vel * delta
-		var hit: bool = proj.ttl <= 0.0 or proj.node.position.y < 0.25
-		if not hit:
+		if not proj.get("gravity", false):
+			proj.node.position += proj.vel * delta
+		var hit: bool = proj.ttl <= 0.0 or proj.node.position.y <= 0.31
+		if not hit and not proj.get("gravity", false):
 			for enemy in enemies:
 				if proj.node.position.distance_to(
 						enemy.node.position + Vector3(0, 1.1, 0)) < 1.25:
 					hit = true
 					break
 		if hit:
-			_explode_fireball(proj.node.position)
+			last_landing = proj.node.position
+			if proj.get("kind", "fire") == "frost":
+				_frost_nova_at(Vector3(proj.node.position.x, 0,
+					proj.node.position.z))
+			else:
+				_explode_fireball(proj.node.position)
 			projectiles.erase(proj)
 			proj.node.queue_free()
 
@@ -5839,10 +6117,14 @@ func _cast_frost_nova() -> void:
 	if not _try_cast("frost", 30.0, 5.0):
 		return
 	_play_anim(player_anim, "Spellcast_Raise", 1.25)
+	_face_aim()
+	_frost_nova_at(player.position)
+
+
+func _frost_nova_at(centre: Vector3) -> void:
 	_play_sfx("frost_nova")
 	_play_sfx("frost_shatter", 0.92)
-	_face_aim()
-	var pos := player.position + Vector3(0, 0.9, 0)
+	var pos := centre + Vector3(0, 0.9, 0)
 	_vfx_particles(pos, Color(0.55, 0.85, 1.0), "res://assets/vfx/magic_01.png",
 		64, 11.0, 0.8, 12.0, Vector3.RIGHT, Vector3(0, -1, 0), 0.85)
 	_vfx_particles(pos, Color(0.85, 0.95, 1.0), "res://assets/vfx/star_01.png",
@@ -5856,12 +6138,12 @@ func _cast_frost_nova() -> void:
 	torus.ring_segments = 8
 	torus.material = _emissive(Color(0.5, 0.85, 1.0), 2.2)
 	ring.mesh = torus
-	ring.position = player.position + Vector3(0, 0.35, 0)
+	ring.position = centre + Vector3(0, 0.35, 0)
 	add_child(ring)
 	effects.append({"node": ring, "ttl": 0.65, "max_ttl": 0.65, "grow": 11.0})
 	_flash_light(pos, Color(0.5, 0.8, 1.0), 3.0, 13.0, 0.45)
 	for enemy in enemies.duplicate():
-		var d: Vector3 = enemy.node.position - player.position
+		var d: Vector3 = enemy.node.position - centre
 		d.y = 0
 		if d.length() < 7.5:
 			enemy.slow_timer = 3.0
@@ -5891,15 +6173,18 @@ func _cast_lightning() -> void:
 		return
 	_play_anim(player_anim, "Spellcast_Shoot", 1.4)
 	_face_aim()
+	_strike_lightning_at(target.node.position)
+
+
+func _strike_lightning_at(base: Vector3) -> void:
 	_play_sfx("lightning_strike")
 	_play_sfx("lightning_zap", 1.05)
-	var base: Vector3 = target.node.position
-	# Jagged bolt: stacked emissive segments from sky to target.
+	# Jagged bolt: stacked emissive segments from sky to the strike point.
 	var prev := base + Vector3(0, 22.0, 0)
 	for i in 7:
-		var t := float(i + 1) / 7.0
-		var point := base + Vector3(randf_range(-0.9, 0.9) * (1.0 - t),
-			22.0 * (1.0 - t), randf_range(-0.9, 0.9) * (1.0 - t))
+		var tt := float(i + 1) / 7.0
+		var point := base + Vector3(randf_range(-0.9, 0.9) * (1.0 - tt),
+			22.0 * (1.0 - tt), randf_range(-0.9, 0.9) * (1.0 - tt))
 		if i == 6:
 			point = base + Vector3(0, 0.6, 0)
 		var seg := MeshInstance3D.new()
@@ -5922,11 +6207,16 @@ func _cast_lightning() -> void:
 		"res://assets/vfx/spark_05.png", 42, 9.0, 0.6, 180.0, Vector3.UP,
 		Vector3(0, -9, 0), 0.65)
 	_flash_light(base + Vector3(0, 2.5, 0), Color(0.7, 0.85, 1.0), 5.0, 18.0, 0.35)
-	_damage_enemy(target, 62.0 + level * 7.0, Vector3.ZERO, Color(0.75, 0.88, 1.0))
+	for enemy in enemies.duplicate():
+		var d: Vector3 = enemy.node.position - base
+		d.y = 0
+		if d.length() < 5.0:
+			_damage_enemy(enemy, 62.0 + level * 7.0, Vector3.ZERO,
+				Color(0.75, 0.88, 1.0))
 	_show_message("Lightning Strike!")
 
 
-func _dash_slash() -> void:
+func _dash_slash(power_dist := 0.0) -> void:
 	if game_state != "playing" or dead or won:
 		return
 	if cooldowns.dash > 0.0:
@@ -5943,8 +6233,9 @@ func _dash_slash() -> void:
 	cooldowns.dash = 3.0
 	stamina_regen_delay = 0.8
 	_face_aim()
-	dash_dir = _aim_direction()
-	dash_timer = 0.24
+	dash_dir = Vector3(_view_forward().x, 0, _view_forward().z).normalized() \
+		if power_dist > 0.0 else _aim_direction()
+	dash_timer = power_dist / 27.0 if power_dist > 0.0 else 0.24
 	dash_hit.clear()
 	attack_timer = 0.3
 	_play_anim(player_anim, "2H_Melee_Attack_Spin", 1.6)

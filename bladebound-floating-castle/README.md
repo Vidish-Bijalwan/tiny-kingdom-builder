@@ -12,8 +12,19 @@ Open `project.godot` in Godot 4 and press F5. Create your climber
 - **Mouse look** (always on): move mouse up = look at the sky, down = ground.
   Arrow keys / Q also turn the camera. Wheel zooms.
 - WASD move · **Shift** hold to sprint, tap to toggle ninja sprint (stamina)
-- Left-click sword combo · **Hold RMB** aim (crosshair + soft lock-on)
-- **1** Fireball · **2** Frost Nova · **3** Lightning · **F** Dash Slash
+- Left-click sword combo
+- **FPP catapult aim (proper aimed mode): hold RMB** to switch to
+  first-person. Mouse aims direction + launch angle. **1/2/3/F** select
+  the power (Fireball / Frost Nova / Lightning / Dash Slash), then
+  **hold LMB and pull the mouse down/back to charge** — the dotted arc,
+  landing ring and AoE ring preview the real trajectory — and
+  **release LMB to launch**. Release RMB (or Esc) to return to
+  third-person. While aiming you strafe slowly; movement locks while
+  charging. Fireball/Frost fly the arc, Lightning strikes the ring,
+  Dash distance scales with power.
+- Quick-tap **1** Fireball · **2** Frost Nova · **3** Lightning ·
+  **F** Dash Slash still casts instantly outside FPP for fast combat
+  (crosshair + soft lock-on).
 - **4** HP potion · **5** MP potion · **Ctrl/C** block
 - **E** interact (doors, gates, lore plaques, alchemy, pet animals, portals)
 - **M** or click minimap: parchment world map (drag pan, wheel zoom,
