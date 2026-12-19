@@ -24,21 +24,21 @@ Open `project.godot` in Godot 4 and press F5. Create your climber
   Dash distance scales with power.
 - Quick-tap **1** Fireball · **2** Frost Nova · **3** Lightning ·
   **F** Dash Slash still casts instantly outside FPP for fast combat
-  (crosshair + soft lock-on).
+  (soft lock-on; the crosshair ring was removed — aim by the arc/ring).
 - **4** HP potion · **5** MP potion · **Ctrl/C** block (tap just before
   impact to **parry**) · **Alt** dodge roll (i-frames)
 - **J** quest log · **Esc** pause/settings · **F1** help · **F3** FPS +
   auto-quality · **F5** save · **F9** load
-- **E** interact (doors, gates, lore plaques, alchemy, pet animals, portals)
+- **E** interact: doors, gates, lore plaques, pet animals, portals, **shop counters** (General Store / Blacksmith / Tavern interiors — buy/sell, night closing), **alchemy set** (crafting recipes + free cauldron gift), **anvil** by the blacksmith (weapon/armour upgrades)
 - **M** or click minimap: parchment world map (drag pan, wheel zoom,
-  click = waypoint, right-click clears) · **I** inventory · **K** skills
-- **H** summon/mount horse · **Enter** chat · **Esc** release/recapture mouse
+  click = waypoint, right-click clears) · **I** inventory · **K** skill tree (25 nodes, 1 point/level, free respec)
+- **H** summon/mount horse · **Enter** chat · **Esc** pause / close panel (mouse is freed in menus, recaptured on close)
 - Space jump · R respawn after death
 
 ## World
 - Emberfall Town hub (plaza fountain, clock tower, portal pillars, enterable
   houses, alchemy set, NPC adventurers), then an effectively endless
-  chunk-streamed open world (40 m chunks, 7x7 loaded around you).
+  chunk-streamed open world (40 m chunks, 7x7 loaded around you) over real terrain: hills/valleys, a river with bridges, Mirror Lake (swimming slows you), dirt roads between settlements, and 3 enterable caves. Steep slopes slow/block you; settlements sit on flat pads.
 - Villages with names, stories and lore plaques: **Wheatmere** (windmill
   farming village), **Pinehollow** (Hollow Pine forest village),
   **Millbrook** (river + waterwheel + arched bridge), and the capital

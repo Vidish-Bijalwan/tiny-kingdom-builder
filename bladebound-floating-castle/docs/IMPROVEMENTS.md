@@ -7,9 +7,26 @@ wired into main.gd — world visuals (A mostly), UI/map/fonts (C mostly),
 quests/economy/weather/save/achievements (D mostly), combat/audio
 (B/E mostly), performance harness + draw-call fixes (F partial).
 Remaining/partial: armour sets, accessories, fishing minigame, Floor 2
-full content, dungeon, shop/crafting/skill-tree screens (data ready),
-controller, multiplayer sync depth, dedicated server. See lane reports
-in commit history; honest count in delivery report, not 1000.
+full content, dungeon, controller, multiplayer sync depth, dedicated
+server. See lane reports in commit history; honest count in delivery
+report, not 1000.
+
+STATUS swarm round 2 (19 Dec 2026, integrated + QA'd): map bake
+(21,227→83 draws open, minimap 2,082→33), world batching + layer/
+z-fight fixes, shop screen (E at counters), crafting/alchemy +
+blacksmith anvil upgrades, 25-node skill tree (K), idle-XP fix
+(NPC kills no longer credit the player; 15 s tag/assist window),
+pause-mouse fix (Esc frees cursor, panels close with Esc), crosshair
+ring removed (soft lock + arc/ring aim remain), ancient parchment/
+wood/bronze UI kit HUD (player frame, hotbar tray, minimap compass
+frame, quest tracker, party frames, boss bar), real-world scale
+(player 2.52 m→1.80 m, doors/trees/props/horse/animals normalised),
+terrain heightfield (river/lake/roads/bridges/3 caves, slope/swim,
+chunk LOD streaming, height-sampled scatter/NPCs/loot/projectiles).
+Honest gaps: chat panel restyled via kit panels but not rebuilt as
+the tabbed kit chat; compass is kit-panel + label, not the ribbon
+widget; cave interiors use material darkness (no lightmap); chunk
+build is GDScript-bound and time-sliced.
 
 ## A. World visuals — ground, forest, sky (P0)
 1. Replace flat green ground with textured grass (albedo + roughness variation, tiled seamlessly)
