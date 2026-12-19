@@ -24,6 +24,8 @@ var walk_phase := 0.0
 var player_vel := Vector3.ZERO
 var vertical_vel := 0.0
 var grounded := true
+var sprint_toggled := false
+var _shift_was_down := false
 var player_hp := 100.0
 var player_max_hp := 100.0
 var level := 1
@@ -392,7 +394,7 @@ func _build_player() -> void:
 	player.add_child(player_model)
 	player_anim = _find_anim(player_model)
 	if player_anim:
-		for loop_name in ["Idle", "Running_A", "Walking_A", "Jump_Idle"]:
+		for loop_name in ["Idle", "Running_A", "Running_B", "Walking_A", "Jump_Idle"]:
 			if player_anim.has_animation(loop_name):
 				player_anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 		player_anim.play("Idle")
@@ -649,6 +651,11 @@ func _update_player(delta: float) -> void:
 	if Input.is_key_pressed(KEY_S): input_dir.y += 1
 	if Input.is_key_pressed(KEY_A): input_dir.x -= 1
 	if Input.is_key_pressed(KEY_D): input_dir.x += 1
+	# Sprint: tap Shift to toggle (no holding), or hold Shift.
+	var shift_down := Input.is_key_pressed(KEY_SHIFT)
+	if shift_down and not _shift_was_down:
+		sprint_toggled = not sprint_toggled
+	_shift_was_down = shift_down
 	if Input.is_key_pressed(KEY_Q): cam_yaw += 1.6 * delta
 	if Input.is_key_pressed(KEY_E): cam_yaw -= 1.6 * delta
 	var forward := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
@@ -657,7 +664,8 @@ func _update_player(delta: float) -> void:
 	var target_velocity := Vector3.ZERO
 	if move.length() > 0.01:
 		move = move.normalized()
-		var speed := 10.5 if Input.is_key_pressed(KEY_SHIFT) else 6.8
+		var sprinting := sprint_toggled or Input.is_key_pressed(KEY_SHIFT)
+		var speed := 12.5 if sprinting else 6.8
 		target_velocity = move * speed
 		player.rotation.y = lerp_angle(player.rotation.y, atan2(move.x, move.z), 1.0 - exp(-9.0 * delta))
 	# Acceleration / deceleration instead of instant start-stop.
@@ -688,13 +696,21 @@ func _update_player(delta: float) -> void:
 	elif not grounded:
 		_play_anim(player_anim, "Jump_Idle")
 	elif speed_now > 0.4:
-		_play_anim(player_anim, "Running_A", clampf(speed_now / 6.8, 0.6, 1.6))
+		# Ninja sprint: faster cycle + forward lean + FOV kick.
+		var ninja := speed_now > 9.0
+		_play_anim(player_anim, "Running_B" if ninja else "Running_A", clampf(speed_now / 6.8, 0.6, 1.9))
+		if player_model:
+			player_model.rotation.x = lerpf(player_model.rotation.x, 0.42 if ninja else 0.0, 1.0 - exp(-8.0 * delta))
+		camera.fov = lerpf(camera.fov, 66.0 if ninja else 55.0, 1.0 - exp(-5.0 * delta))
 		_step_timer -= delta
 		if _step_timer <= 0.0:
 			_step_timer = 2.9 / speed_now
 			_play_sfx("footstep")
 	else:
 		_play_anim(player_anim, "Idle")
+		if player_model:
+			player_model.rotation.x = lerpf(player_model.rotation.x, 0.0, 1.0 - exp(-8.0 * delta))
+		camera.fov = lerpf(camera.fov, 55.0, 1.0 - exp(-5.0 * delta))
 	var flat := Vector2(player.position.x, player.position.z)
 	if flat.length() > WORLD_RADIUS - 2.0:
 		flat = flat.normalized() * (WORLD_RADIUS - 2.0)
