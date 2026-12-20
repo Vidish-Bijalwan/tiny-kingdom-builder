@@ -507,15 +507,19 @@ static func build_guard_rails(parent: Node3D, centre: Vector3,
 			p1.y = ground_y
 		post_tf.append(Transform3D(Basis.IDENTITY,
 			p0 + Vector3(0, height * 0.5, 0)))
-		if i % 2 == 0:
-			colliders.append({"pos": p0, "radius": 0.35})
+		colliders.append({"pos": p0, "radius": 0.35})
 		var chord := p1 - p0
-		var length := Vector2(chord.x, chord.z).length()
-		var yaw := atan2(-chord.z, chord.x)
+		var length := chord.length()
+		# Pitch rails with terrain so ends meet both posts (was yaw-only:
+		# floating/sunk rail ends on slopes, Vidish 20 Dec screenshot).
+		var x_axis := chord.normalized()
+		var z_axis := x_axis.cross(Vector3.UP).normalized()
+		if z_axis.length() < 0.5:
+			z_axis = Vector3.FORWARD
+		var y_axis := z_axis.cross(x_axis).normalized()
 		for rail_frac in [0.55, 0.97]:
 			var mid_pos := (p0 + p1) * 0.5 + Vector3(0, height * rail_frac, 0)
-			var basis := Basis(Vector3.UP, yaw).scaled(
-				Vector3(length + 0.12, 1.0, 1.0))
+			var basis := Basis(x_axis * (length + 0.12), y_axis, z_axis)
 			rail_tf.append(Transform3D(basis, mid_pos))
 	var posts := _multimesh(root, Vector3(0.16, height, 0.16),
 		Color(0.38, 0.33, 0.28), post_tf, "RailPosts")

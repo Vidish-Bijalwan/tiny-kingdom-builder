@@ -1913,7 +1913,7 @@ void fragment() {
 	col.rgb = mix(col.rgb, ice_col, ice_mask * 0.92);
 	col.rgb = mix(col.rgb, vec3(0.98), crack * 0.35);
 	foam *= 1.0 - ice_mask;
-	col.rgb = mix(col.rgb, vec3(0.94, 0.97, 0.97), clamp(foam, 0.0, 1.0));
+	col.rgb = mix(col.rgb, vec3(0.72, 0.84, 0.86), clamp(foam, 0.0, 1.0) * 0.75);
 	ALBEDO = col.rgb;
 	float alpha = clamp(mix(col.a, 0.97, ice_mask) + foam * 0.5
 		- edge * 0.10, 0.0, 1.0);
@@ -1922,8 +1922,8 @@ void fragment() {
 		alpha *= 1.0 - smoothstep(0.76, 1.0, r2) * 0.97;
 	}
 	ALPHA = alpha;
-	ROUGHNESS = mix(mix(0.06, 0.30, n), 0.5, ice_mask);
-	SPECULAR = mix(0.7, 0.35, ice_mask);
+	ROUGHNESS = mix(mix(0.22, 0.42, n), 0.5, ice_mask);
+	SPECULAR = mix(0.32, 0.22, ice_mask);
 	NORMAL_MAP = vec3(n1 - 0.5, n2 - 0.5, 1.0) * (0.35 * (1.0 - ice_mask))
 		+ vec3(0.0, 0.0, 0.65);
 }
@@ -1955,8 +1955,8 @@ const WATER_PRESETS := {
 		"shallow_color": Color(0.45, 0.72, 0.74, 0.88),
 		"deep_color": Color(0.10, 0.34, 0.42, 0.95)},
 	"puddle": {"uv_mode": 2, "flow_speed": 0.03, "wave_scale": 6.0,
-		"foam_amount": 0.0, "reflection_strength": 0.92,
-		"caustic_strength": 0.05, "glint_strength": 0.7,
+		"foam_amount": 0.0, "reflection_strength": 0.45,
+		"caustic_strength": 0.05, "glint_strength": 0.25,
 		"shallow_color": Color(0.30, 0.42, 0.50, 0.72),
 		"deep_color": Color(0.16, 0.26, 0.34, 0.82)},
 	"hotspring": {"uv_mode": 0, "flow_speed": 0.16, "wave_scale": 10.0,

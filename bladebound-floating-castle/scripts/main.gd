@@ -4153,6 +4153,8 @@ func _apply_gear() -> void:
 		var head_node := player_model.find_child(head_name, true, false)
 		if head_node:
 			head_node.visible = helmet.get("kind", "") != "code"
+			if head_node is Node3D:
+				(head_node as Node3D).scale = Vector3.ONE * 0.92
 	# Remove previously attached code gear (all copies, not just first).
 	for gear_name in ["CodeWeapon", "CodeOffhand", "CodeShield", "CodeHelmet", "PauldronL", "PauldronR", "RoninHair"]:
 		var old := player_model.find_child(gear_name, true, false)
@@ -8555,6 +8557,7 @@ func _build_creator() -> void:
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	creator_layer.add_child(root)
+	root.visible = game_state != "dive_intro"
 	var ui := {}
 	ui["root"] = root
 	# Warm dim over the 3D backdrop + bronze corner frame.
@@ -8696,6 +8699,8 @@ func _build_creator() -> void:
 	creator_info = UiKitRef.label("", 13, Color(0.94, 0.89, 0.78),
 		{"wrap": true, "shadow": true})
 	creator_info.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	creator_info.clip_text = true
+	creator_info.add_theme_font_size_override("font_size", 12)
 	info_v.add_child(creator_info)
 	# --- Centre-bottom: gear plaques (3x2) + CHOOSE banner ---
 	var gear_box := GridContainer.new()
@@ -8811,10 +8816,11 @@ func _layout_creator() -> void:
 	(ui.ribbon as Control).size = Vector2(ribbon_w, 54)
 	(ui.sub as Control).position = Vector2((v.x - ribbon_w) * 0.5, m + 48.0)
 	(ui.sub as Control).size = Vector2(ribbon_w, 24)
-	var top := m + 84.0
+	var compact := v.y < 760.0
+	var top := m + (72.0 if compact else 84.0)
 	var bottom := v.y - m
-	var choose_h := 54.0
-	var gear_h := 92.0
+	var choose_h := 46.0 if compact else 54.0
+	var gear_h := 76.0 if compact else 92.0
 	var gear_y := bottom - choose_h - 10.0 - gear_h
 	var col_bottom := gear_y + gear_h
 	var left_w := clampf(v.x * 0.245, 272.0, 348.0)
@@ -8826,8 +8832,8 @@ func _layout_creator() -> void:
 	(ui.roster_panel as Control).size = Vector2(left_w, col_bottom - top)
 	# Right column stack, bottom-aligned with the gear grid.
 	var hint_h := 18.0
-	var join_h := 42.0
-	var row_h := 38.0
+	var join_h := 36.0 if compact else 42.0
+	var row_h := 32.0 if compact else 38.0
 	var hint_y := col_bottom - hint_h
 	var join_y := hint_y - 6.0 - join_h
 	var host_y := join_y - 8.0 - row_h
@@ -8850,7 +8856,7 @@ func _layout_creator() -> void:
 	(ui.gear_box as Control).size = Vector2(center_w, gear_h)
 	var cell_w := (center_w - 16.0) / 3.0
 	for b in creator_buttons:
-		(b as Button).custom_minimum_size = Vector2(cell_w, 42)
+		(b as Button).custom_minimum_size = Vector2(cell_w, 34.0 if compact else 42.0)
 	var choose_w := clampf(center_w, 340.0, 460.0)
 	(ui.start as Control).position = Vector2(
 		center_x + (center_w - choose_w) * 0.5, bottom - choose_h)
