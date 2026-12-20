@@ -13,18 +13,28 @@ extends RefCounted
 ## onward. (Promoted from theme preview in the content round; quest ids
 ## f3_first_frost / f3_sleetmother_preview are kept for save compat.)
 ##
+## Content round 2 adds Floor 4 "Verdant Ruins" as a PREVIEW zone:
+## Fernshade Camp + Vinebridge Post settlements, Keeper Yara + Tinker
+## Bram, 3 side quests, restockable ruin fauna, Orun the Vine Sentinel
+## (mini-boss, authored telegraph profile below) and Vesskar, the
+## Rootbound King, as boss preview at the gate arena. It is playable
+## end to end, but deliberately shorter than floors 2/3 — a preview,
+## not a full 6-quest chain.
+##
 ## Data-first like content_pack.gd: quests merge into BBQuests via
 ## quests.gd; main.gd owns spawning/colliders/portal state and calls
-## build_dressing() from _build_floor_zone() for floors 2 and 3.
+## build_dressing() from _build_floor_zone() for floors 2, 3 and 4.
 ## All names are original to Bladebound. Centres follow main's
 ## FLOOR_OFFSET (700 m per floor on +X): Floor 2 = (700,0,0),
-## Floor 3 = (1400,0,0). Zone radius 62 = guard-rail ring.
+## Floor 3 = (1400,0,0), Floor 4 = (2100,0,0).
+## Zone radius 62 = guard-rail ring.
 
 const ContentPack = preload("res://scripts/content_pack.gd")
 const SC = preload("res://scripts/scale_config.gd")
 
 const FLOOR2_CENTRE := Vector3(700, 0, 0)
 const FLOOR3_CENTRE := Vector3(1400, 0, 0)
+const FLOOR4_CENTRE := Vector3(2100, 0, 0)
 const ZONE_RADIUS := 62.0
 
 ## Quest givers stand in the camps; giver_pos in QUESTS must match these
@@ -46,6 +56,14 @@ const NPCS: Array = [
 		"title": "Cairnkeeper Camp", "floor": 3, "model": "Rogue_Hooded",
 		"tint": Color(0.30, 0.55, 0.58), "accent": Color(0.55, 1.0, 0.85),
 		"pos": Vector3(1424, 0, 14), "yaw": -0.9},
+	{"id": "yara", "name": "Keeper Yara", "title": "Fernshade Camp",
+		"floor": 4, "model": "Mage", "tint": Color(0.20, 0.48, 0.30),
+		"accent": Color(0.55, 1.0, 0.50), "pos": Vector3(2078, 0, 20),
+		"yaw": 0.8},
+	{"id": "bram", "name": "Tinker Bram", "title": "Vinebridge Post",
+		"floor": 4, "model": "Knight", "tint": Color(0.42, 0.36, 0.22),
+		"accent": Color(1.0, 0.80, 0.35), "pos": Vector3(2124, 0, 12),
+		"yaw": -0.9},
 ]
 
 ## Named floor bosses (villain-shaped for main._spawn_villain; main tags
@@ -63,7 +81,35 @@ const BOSSES := {
 		"xp": 780, "tint": Color(0.55, 0.72, 0.92),
 		"accent": Color(0.65, 0.95, 1.0),
 		"lore": "Sleetmother froze the lake with one lullaby and has been singing the climbers to sleep ever since."},
+	4: {"id": "vesskar_rootbound_king", "name": "Vesskar",
+		"title": "the Rootbound King, Floor 4 Boss (Preview)",
+		"model": "Barbarian", "scale": 1.70, "hp": 1900.0,
+		"damage": 40.0, "xp": 950, "tint": Color(0.24, 0.42, 0.24),
+		"accent": Color(0.55, 1.0, 0.45),
+		"ability": {"id": "rootbound_quake", "pattern": "ground_slam",
+			"telegraph_sec": 1.05, "cooldown_sec": 4.6,
+			"radius_m": 9.0, "damage_mult": 1.0, "adds": 0},
+		"lore": "Vesskar ruled the Verdant Ruins before the jungle did. The roots grew through his throne, his armour and eventually his patience."},
 }
+
+## Floor 4 mini-boss (villain-shaped; main spawns via mini_boss_plan()
+## on floor entry and re-crowns it if it fell, like content-pack
+## mini-bosses). The ability profile drives the authored telegraph:
+## 1.0 s wind-up, 8.5 m danger ring (main reads villain.ability).
+const MINI_BOSSES: Array = [
+	{"id": "orun_vine_sentinel", "name": "Orun",
+		"title": "the Vine Sentinel", "kind": "mini_boss",
+		"model": "Rogue_Hooded", "scale": 1.42, "hp": 980.0,
+		"damage": 34.0, "xp": 520, "tint": Color(0.18, 0.40, 0.26),
+		"accent": Color(0.65, 1.0, 0.45), "floor": 4,
+		"spawn_pos": Vector3(2066, 0, -24), "arena_radius": 20.0,
+		"quest_id": "f4_sentinel_of_vines", "enrage_at": 0.3,
+		"ability": {"id": "vine_lash", "pattern": "root_snare",
+			"telegraph_sec": 1.0, "cooldown_sec": 4.6,
+			"radius_m": 8.5, "damage_mult": 0.85, "adds": 0},
+		"loot": {"sunpetal_herb": 2, "antidote": 1},
+		"lore": "Orun was the colonnade's last guard. The vines took his post, his spear and his name — in that order, he insists."},
+]
 
 ## Floor 3 fauna (animal-shaped for main._spawn_animal, stable ids for
 ## quest kills). Floor 2 fauna stays in content_pack.FLOOR2_FAUNA.
@@ -95,7 +141,42 @@ const FLOOR3_FAUNA: Array = [
 		"bird": true, "offsets": [Vector3(-22, 0, -38), Vector3(24, 0, -34)]},
 ]
 
-## Floor 2 chain (6) + Floor 3 chain (6). Kill/visit only — every
+## Floor 4 fauna (animal-shaped, stable ids for quest kills/loot).
+const FLOOR4_FAUNA: Array = [
+	{"id": "fernback_boar", "species": "Fernback Boar", "hp": 150.0,
+		"xp": 66, "hostile": true, "speed": 5.6,
+		"body": Color(0.34, 0.42, 0.26), "scale": 0.78,
+		"temperament": "hostile", "level_band": Vector2i(12, 16),
+		"offsets": [Vector3(-36, 0, 2), Vector3(-18, 0, -18),
+			Vector3(30, 0, -20), Vector3(38, 0, 22), Vector3(-42, 0, -28),
+			Vector3(16, 0, -34)]},
+	{"id": "jade_serpent", "species": "Jade Serpent", "hp": 120.0,
+		"xp": 72, "hostile": true, "speed": 5.0,
+		"body": Color(0.16, 0.62, 0.36), "scale": 0.55,
+		"temperament": "hostile", "level_band": Vector2i(13, 17),
+		"offsets": [Vector3(-28, 0, -32), Vector3(24, 0, -8),
+			Vector3(-14, 0, 34), Vector3(42, 0, -30)]},
+	{"id": "ruin_macaque", "species": "Ruin Macaque", "hp": 55.0,
+		"xp": 40, "hostile": false, "speed": 6.8,
+		"body": Color(0.52, 0.40, 0.30), "scale": 0.42,
+		"temperament": "passive", "level_band": Vector2i(11, 14),
+		"offsets": [Vector3(-12, 0, 28), Vector3(14, 0, 30),
+			Vector3(-38, 0, 30), Vector3(36, 0, 34)]},
+	{"id": "mossback_tortoise", "species": "Mossback Tortoise",
+		"hp": 190.0, "xp": 50, "hostile": false, "speed": 1.2,
+		"body": Color(0.36, 0.52, 0.32), "scale": 0.74,
+		"temperament": "neutral", "level_band": Vector2i(12, 15),
+		"offsets": [Vector3(-18, 0, -2), Vector3(20, 0, -28)]},
+	{"id": "sunwing_parrot", "species": "Sunwing Parrot", "hp": 34.0,
+		"xp": 42, "hostile": false, "speed": 7.4,
+		"body": Color(0.95, 0.62, 0.20), "scale": 0.36,
+		"temperament": "passive", "level_band": Vector2i(11, 11),
+		"bird": true, "offsets": [Vector3(-22, 0, -38),
+			Vector3(26, 0, -36), Vector3(-44, 0, 16)]},
+]
+
+## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 preview side
+## quests (3). Kill/visit only — every
 ## objective is fed by systems main already runs (animal/villain/boss
 ## kills, check_visit). First quest has no prereq: a climber who rushed
 ## the Floor 1 boss without the main chain must not soft-lock here; the
@@ -303,6 +384,57 @@ const QUESTS: Array = [
 		"dialogue": {"offer": ["If you hear singing, plug your ears with courage and keep walking north."],
 			"progress": ["Her lullaby slows feet before it stops hearts. Keep moving."],
 			"complete": ["The singing stopped. Whatever floor is next, it just heard about you."]}},
+	{"id": "f4_first_footprints", "kind": "side", "village": "aurelion",
+		"category": "floor4", "floor": 4,
+		"title": "First Footprints", "giver": "Keeper Yara",
+		"giver_pos": Vector3(2078, 0, 20), "prereq": "",
+		"story": "The Verdant Ruins swallow footprints within a day. Keeper Yara of Fernshade Camp wants the lily pond checked and the fernback boars in the understory thinned before the preview road is trusted.",
+		"objectives": [
+			{"type": "visit", "target": "lily_pond", "count": 1,
+				"radius": 16.0, "label": "Check the lily pond west of the gate road",
+				"pos": Vector3(2074, 0, -8)},
+			{"type": "kill", "target": "fernback_boar", "count": 2,
+				"label": "Thin fernback boars in the fern understory",
+				"pos": Vector3(2064, 0, 2)}],
+		"rewards": {"gold": 520, "xp": 720, "items": {"hp_potion": 2,
+				"antidote": 1}, "reputation": {"aurelion": 20}},
+		"dialogue": {"offer": ["Welcome to the Verdant Ruins, climber. Mind where you step — the floor steps back."],
+			"progress": ["Pond west, boars in the ferns. If the macaques laugh, you are close."],
+			"complete": ["Pond clear, understory quiet. Bram at Vinebridge Post, east, owes you the rest of the story."]}},
+	{"id": "f4_sentinel_of_vines", "kind": "side", "village": "aurelion",
+		"category": "floor4", "floor": 4,
+		"title": "The Sentinel of Vines", "giver": "Tinker Bram",
+		"giver_pos": Vector3(2124, 0, 12), "prereq": "f4_first_footprints",
+		"story": "Orun, the Vine Sentinel, still guards the Broken Colonnade in the north-west and lashes anything that walks its stones. Bram wants the colonnade surveyed and its sentinel retired.",
+		"objectives": [
+			{"type": "visit", "target": "broken_colonnade", "count": 1,
+				"radius": 16.0, "label": "Survey the Broken Colonnade in the north-west",
+				"pos": Vector3(2066, 0, -30)},
+			{"type": "kill", "target": "orun_vine_sentinel", "count": 1,
+				"label": "Defeat Orun, the Vine Sentinel, at the colonnade",
+				"pos": Vector3(2066, 0, -24)}],
+		"rewards": {"gold": 700, "xp": 900, "items": {"rune_teal": 1,
+				"elixir_swift": 1}, "reputation": {"aurelion": 30}},
+		"dialogue": {"offer": ["Colonnade, north-west. Orun's vine-lash paints a green ring first — when you see it, move."],
+			"progress": ["Watch the ground, not the spear. The ring is the honest part."],
+			"complete": ["Sentinel retired, stones surveyed. Yara will want to hear the king's name next."]}},
+	{"id": "f4_rootbound_king", "kind": "side", "village": "aurelion",
+		"category": "floor4", "floor": 4,
+		"title": "Vesskar, the Rootbound King", "giver": "Keeper Yara",
+		"giver_pos": Vector3(2078, 0, 20), "prereq": "f4_sentinel_of_vines",
+		"story": "Vesskar holds the Floor 4 gate arena, rooted to a throne the jungle grew through. This is a preview of the climb to come — end the old king's watch and the gate opens.",
+		"objectives": [
+			{"type": "kill", "target": "vesskar_rootbound_king", "count": 1,
+				"label": "Defeat Vesskar, the Rootbound King, at the gate arena",
+				"pos": Vector3(2100, 0, -42)},
+			{"type": "visit", "target": "floor4_gate", "count": 1,
+				"radius": 14.0, "label": "Stand at the open gate beyond the Verdant Ruins",
+				"pos": Vector3(2100, 0, -50)}],
+		"rewards": {"gold": 1200, "xp": 1600, "items": {"rune_crystal": 2,
+				"healing_crystal": 1}, "reputation": {"aurelion": 60}},
+		"dialogue": {"offer": ["North, at the gate. When the roots ring the ground, jump the quake. Come back breathing."],
+			"progress": ["His quake is telegraphed in green. The jungle warns its own."],
+			"complete": ["The throne is empty and the gate stands open. Whatever floor is next, it just heard the roots snap."]}},
 ]
 
 
@@ -328,14 +460,25 @@ static func quest_ids_for_floor(floor_num: int) -> Array:
 static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 	if floor_num == 2:
 		return ContentPack.fauna_spawn_plan(centre)
-	if floor_num != 3:
+	if floor_num not in [3, 4]:
 		return []
 	var plan: Array = []
-	for fauna in FLOOR3_FAUNA:
+	for fauna in (FLOOR3_FAUNA if floor_num == 3 else FLOOR4_FAUNA):
 		for offset in fauna.offsets:
 			var data: Dictionary = (fauna as Dictionary).duplicate(true)
 			data.erase("offsets")
 			plan.append({"data": data, "pos": centre + offset})
+	return plan
+
+
+## Mini-boss spawn plan [{data, pos, floor}] for a floor (Floor 4
+## preview: Orun). main re-crowns a fallen mini-boss on floor entry.
+static func mini_boss_plan(floor_num: int) -> Array:
+	var plan: Array = []
+	for boss in MINI_BOSSES:
+		if int(boss.floor) == floor_num:
+			plan.append({"data": (boss as Dictionary).duplicate(true),
+				"pos": boss.spawn_pos, "floor": floor_num})
 	return plan
 
 
@@ -560,10 +703,10 @@ static func _signpost(parent: Node3D, pos: Vector3, lines: Array) -> void:
 		Color(1.0, 0.93, 0.76), 0.0085)
 
 
-## Build the authored dressing for floors 2/3 under `parent` (main's zone
-## root, already at centre; all positions here are zone-local).
+## Build the authored dressing for floors 2/3/4 under `parent` (main's
+## zone root, already at centre; all positions here are zone-local).
 ## Returns {root, colliders} with main-format circle colliders in world
-## space. Floors other than 2/3 return an empty root (generic pad).
+## space. Other floors return an empty root (generic pad).
 static func build_dressing(parent: Node3D, floor_num: int,
 		centre: Vector3) -> Dictionary:
 	var root := Node3D.new()
@@ -574,6 +717,8 @@ static func build_dressing(parent: Node3D, floor_num: int,
 		_build_amber_wilds(root, centre, colliders)
 	elif floor_num == 3:
 		_build_frostreach(root, centre, colliders)
+	elif floor_num == 4:
+		_build_verdant_ruins(root, centre, colliders)
 	for def in NPCS:
 		if int(def.floor) == floor_num:
 			_npc_figure(root, def, centre)
@@ -884,6 +1029,233 @@ static func _build_frostreach(root: Node3D, centre: Vector3,
 		ribbon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
+## Floor 4 preview dressing: jungle-swallowed ruins. Fernshade Camp (W)
+## + Vinebridge Post (E) settlements, lily pond, Broken Colonnade (NW,
+## Orun), Rootbound Ziggurat (NE), kapok canopy, boss arena at the gate.
+static func _build_verdant_ruins(root: Node3D, centre: Vector3,
+		colliders: Array) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4107
+	var stone := Color(0.48, 0.50, 0.44)
+	var stone_dark := Color(0.38, 0.42, 0.36)
+	var moss := Color(0.22, 0.46, 0.24)
+	var disc := _cyl(root, Vector3(0, 0.0, 0), ZONE_RADIUS + 3.0,
+		ZONE_RADIUS + 4.0, 0.10, Color(0.18, 0.36, 0.20), 48)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Cracked stone-slab gate road + camp paths.
+	for i in 15:
+		var slab := _box(root, Vector3(rng.randf_range(-0.4, 0.4), 0.07,
+			34.0 - float(i) * 6.0), Vector3(5.2, 0.08, 5.4),
+			stone if i % 2 == 0 else stone_dark, rng.randf_range(-0.04, 0.04))
+		slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(-12, 0.06, 20), Vector3(24, 0.05, 3.2),
+		Color(0.40, 0.38, 0.28), 0.05).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(13, 0.06, 14), Vector3(26, 0.05, 3.2),
+		Color(0.40, 0.38, 0.28), -0.22).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Lily pond west: water, pads, reeds, half-sunk idol head.
+	_cyl(root, Vector3(-26, 0.06, -8), 10.4, 11.0, 0.12,
+		Color(0.30, 0.38, 0.24), 32).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var pond := _cyl(root, Vector3(-26, 0.13, -8), 8.8, 9.2, 0.14,
+		Color.WHITE, 32)
+	pond.mesh.material = _mat(Color(0.14, 0.46, 0.40), 0.25)
+	pond.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 14:
+		var a := rng.randf() * TAU
+		var lp := Vector3(-26, 0.22, -8) + Vector3(cos(a), 0, sin(a)) \
+			* rng.randf_range(1.5, 7.5)
+		_cyl(root, lp, rng.randf_range(0.5, 0.95), rng.randf_range(0.5, 0.95),
+			0.07, Color(0.20, 0.52, 0.28), 10).cast_shadow = \
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if i % 4 == 0:
+			_sphere(root, lp + Vector3(0, 0.18, 0), 0.20,
+				Color(0.98, 0.72, 0.82), Vector3(1, 0.7, 1))
+	_label(root, "LILY POND", Vector3(-26, 5.4, -8),
+		Color(0.75, 1.0, 0.85), 0.012)
+	var idol := _box(root, Vector3(-31, 1.1, -14), Vector3(2.0, 2.6, 2.0),
+		stone_dark, 0.5)
+	idol.rotation.z = 0.28
+	_sphere(root, Vector3(-31.6, 2.2, -13.2), 0.22, Color.WHITE).mesh.material = \
+		_emissive(Color(0.55, 1.0, 0.50), 1.6)
+	colliders.append({"pos": centre + Vector3(-31, 0, -14), "radius": 1.6})
+	# Broken Colonnade NW: standing + fallen columns, cracked architrave.
+	for i in 6:
+		var cp := Vector3(-44 + float(i) * 4.2, 0, -34)
+		var h: float = [5.6, 3.4, 6.2, 1.6, 5.0, 2.6][i]
+		_cyl(root, cp + Vector3(0, h * 0.5, 0), 0.55, 0.68, h, stone, 10)
+		_box(root, cp + Vector3(0, 0.35, 0), Vector3(1.7, 0.7, 1.7),
+			stone_dark, 0.1 * float(i))
+		_sphere(root, cp + Vector3(0.4, h + 0.15, 0.2), 0.75, moss,
+			Vector3(1.2, 0.45, 1.2))
+		colliders.append({"pos": centre + cp, "radius": 0.95})
+	var fallen := _cyl(root, Vector3(-33, 0.62, -27), 0.58, 0.58, 5.2,
+		stone, 10)
+	fallen.rotation = Vector3(PI * 0.5, 0, 0.7)
+	colliders.append({"pos": centre + Vector3(-33, 0, -27), "radius": 1.6})
+	var arch := _box(root, Vector3(-36, 6.6, -34), Vector3(13.5, 0.9, 1.5),
+		stone_dark, 0.03)
+	arch.rotation.z = -0.045
+	_label(root, "BROKEN COLONNADE", Vector3(-34, 9.4, -32),
+		Color(0.85, 1.0, 0.80), 0.013)
+	# Rootbound Ziggurat NE: stepped stone, moss, idol, glowing doorway.
+	for tier in 4:
+		var w := 19.0 - float(tier) * 4.0
+		_box(root, Vector3(40, 0.9 + float(tier) * 1.8, -30),
+			Vector3(w, 1.8, w * 0.78), stone if tier % 2 == 0 else stone_dark,
+			0.06 * float(tier))
+		_box(root, Vector3(40, 1.86 + float(tier) * 1.8, -30),
+			Vector3(w * 0.92, 0.16, w * 0.72), moss, 0.06 * float(tier))
+	colliders.append({"pos": centre + Vector3(40, 0, -30), "radius": 9.0})
+	var doorway := _box(root, Vector3(40, 2.2, -22.2),
+		Vector3(2.6, 4.4, 0.5), Color.WHITE)
+	doorway.mesh.material = _emissive(Color(0.45, 0.95, 0.45), 1.2)
+	_label(root, "ROOTBOUND ZIGGURAT", Vector3(40, 11.6, -30),
+		Color(0.85, 1.0, 0.80), 0.013)
+	# Kapok canopy trees: buttressed trunks, layered crowns, vines.
+	var kapoks := [Vector2(-14, 38), Vector2(16, 38), Vector2(-46, 22),
+		Vector2(46, 26), Vector2(-50, -6), Vector2(52, -10),
+		Vector2(-12, -34), Vector2(14, -38), Vector2(-52, 38),
+		Vector2(34, 42), Vector2(-8, 10), Vector2(10, -16)]
+	for p in kapoks:
+		var sc := rng.randf_range(0.95, 1.45)
+		_cyl(root, Vector3(p.x, 3.4 * sc, p.y), 0.55 * sc, 1.05 * sc,
+			6.8 * sc, Color(0.36, 0.30, 0.22), 9)
+		for b in 4:
+			var ba := TAU * float(b) / 4.0 + rng.randf() * 0.5
+			var fin := _box(root, Vector3(p.x, 0.8, p.y)
+				+ Vector3(cos(ba) * 1.1 * sc, 0, sin(ba) * 1.1 * sc),
+				Vector3(1.9 * sc, 1.7, 0.28), Color(0.40, 0.34, 0.24), -ba)
+			fin.rotation.z = 0.35
+		_sphere(root, Vector3(p.x, 8.2 * sc, p.y), 3.6 * sc,
+			Color(0.13, 0.42, 0.20), Vector3(1.3, 0.55, 1.3))
+		_sphere(root, Vector3(p.x + 2.0 * sc, 9.2 * sc, p.y - 1.0 * sc),
+			2.5 * sc, Color(0.18, 0.50, 0.24), Vector3(1.25, 0.5, 1.25))
+		for v in 3:
+			var va := rng.randf() * TAU
+			var vp := Vector3(p.x + cos(va) * 2.6 * sc, 0,
+				p.y + sin(va) * 2.6 * sc)
+			var vl := rng.randf_range(2.6, 4.6) * sc
+			_cyl(root, vp + Vector3(0, 7.6 * sc - vl * 0.5, 0), 0.05, 0.08,
+				vl, Color(0.20, 0.48, 0.26), 5)
+		colliders.append({"pos": centre + Vector3(p.x, 0, p.y),
+			"radius": 1.15})
+	# Fern understory + orchid drifts (multimesh, 2 draws) + mushrooms.
+	var fern_tf: Array[Transform3D] = []
+	for i in 520:
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * 58.0
+		var p := Vector3(cos(a) * r, 0, sin(a) * r)
+		if absf(p.x) < 4.2 or p.distance_to(Vector3(-26, 0, -8)) < 10.5:
+			continue
+		var sc := rng.randf_range(0.6, 1.25)
+		fern_tf.append(Transform3D(
+			Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sc, sc, sc)),
+			p + Vector3(0, 0.45 * sc, 0)))
+	var fern_mesh := CylinderMesh.new()
+	fern_mesh.top_radius = 0.04
+	fern_mesh.bottom_radius = 0.55
+	fern_mesh.height = 0.95
+	fern_mesh.radial_segments = 6
+	fern_mesh.material = _mat(Color(0.16, 0.48, 0.24))
+	_multimesh(root, fern_mesh, fern_tf)
+	var orchid_tf: Array[Transform3D] = []
+	for i in 130:
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * 55.0
+		var p := Vector3(cos(a) * r, 0, sin(a) * r)
+		if absf(p.x) < 4.2:
+			continue
+		orchid_tf.append(Transform3D(Basis.IDENTITY,
+			p + Vector3(0, rng.randf_range(0.35, 0.7), 0)))
+	var orchid_mesh := SphereMesh.new()
+	orchid_mesh.radius = 0.16
+	orchid_mesh.height = 0.32
+	orchid_mesh.radial_segments = 7
+	orchid_mesh.rings = 4
+	orchid_mesh.material = _emissive(Color(0.95, 0.55, 0.85), 0.9)
+	_multimesh(root, orchid_mesh, orchid_tf)
+	for i in 12:
+		var a := rng.randf() * TAU
+		var p := Vector3(cos(a), 0, sin(a)) * rng.randf_range(14.0, 50.0)
+		if absf(p.x) < 6.0:
+			continue
+		_cyl(root, p + Vector3(0, 0.35, 0), 0.14, 0.20, 0.7,
+			Color(0.90, 0.86, 0.74), 7)
+		var cap := _sphere(root, p + Vector3(0, 0.85, 0), 0.55, Color.WHITE,
+			Vector3(1.15, 0.55, 1.15))
+		cap.mesh.material = _emissive(Color(0.45, 0.95, 0.70), 1.1)
+	# Ruin walls + spore motes drifting in the canopy light.
+	for wall in [Vector3(-48, 0, -24), Vector3(28, 0, 28),
+			Vector3(-20, 0, -44), Vector3(48, 0, 6)]:
+		_box(root, wall + Vector3(0, 1.5, 0), Vector3(7.5, 3.0, 1.0),
+			stone_dark, rng.randf() * TAU)
+		_sphere(root, wall + Vector3(1.5, 3.2, 0), 1.3, moss,
+			Vector3(1.5, 0.4, 0.8))
+		colliders.append({"pos": centre + wall, "radius": 3.2})
+	for i in 26:
+		var a := rng.randf() * TAU
+		var mote := _sphere(root, Vector3(cos(a), 0, sin(a))
+			* rng.randf_range(8.0, 52.0)
+			+ Vector3(0, rng.randf_range(1.6, 5.5), 0), 0.13, Color.WHITE)
+		mote.mesh.material = _emissive(Color(0.70, 1.0, 0.55), 2.0)
+		mote.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Fernshade Camp (W) + Vinebridge Post (E): tents, fires, banners.
+	_tent(root, Vector3(-28, 0, 24), 0.8, Color(0.36, 0.54, 0.36))
+	_tent(root, Vector3(-17, 0, 26), -0.5, Color(0.46, 0.58, 0.38))
+	_tent(root, Vector3(-29, 0, 14), 1.9, Color(0.32, 0.48, 0.34))
+	_campfire(root, Vector3(-23, 0, 19))
+	_label(root, "FERNSHADE CAMP", Vector3(-23, 5.8, 19),
+		Color(0.80, 1.0, 0.75), 0.015)
+	_tent(root, Vector3(29, 0, 17), -0.7, Color(0.52, 0.50, 0.34))
+	_tent(root, Vector3(20, 0, 7), 0.6, Color(0.42, 0.52, 0.36))
+	_campfire(root, Vector3(25, 0, 12))
+	_label(root, "VINEBRIDGE POST", Vector3(25, 5.8, 12),
+		Color(1.0, 0.92, 0.70), 0.014)
+	# Vine bridge planks east of the post, over a fern gully strip.
+	for i in 7:
+		_box(root, Vector3(33.0 + float(i) * 1.15, 0.55, 12),
+			Vector3(1.0, 0.12, 2.4), Color(0.44, 0.34, 0.22),
+			rng.randf_range(-0.06, 0.06))
+	for camp in [Vector3(-23, 0, 19), Vector3(25, 0, 12)]:
+		for i in 4:
+			var cp: Vector3 = camp + Vector3(rng.randf_range(-4.5, 4.5),
+				0.4, rng.randf_range(-4.5, 4.5))
+			_box(root, cp, Vector3(0.85, 0.8, 0.85),
+				Color(0.50, 0.40, 0.27), rng.randf() * TAU)
+			colliders.append({"pos": centre + cp, "radius": 0.6})
+		_cyl(root, camp + Vector3(3.6, 0.55, -2.5), 0.42, 0.48, 1.1,
+			Color(0.42, 0.32, 0.20), 10)
+		var pole: Vector3 = camp + Vector3(-3.8, 0, 2.8)
+		_cyl(root, pole + Vector3(0, 2.4, 0), 0.07, 0.09, 4.8,
+			Color(0.34, 0.27, 0.18), 6)
+		_box(root, pole + Vector3(0.75, 3.9, 0), Vector3(1.5, 1.9, 0.07),
+			Color(0.20, 0.58, 0.30))
+	# Boss arena at the gate: root ring, green braziers, preview label.
+	for i in 12:
+		var a := TAU * float(i) / 12.0
+		if absf(wrapf(a - PI * 0.5, -PI, PI)) < 0.30:
+			continue  # south entrance gap
+		var p := Vector3(0, 0, -42) + Vector3(cos(a), 0, sin(a)) * 10.5
+		var root_post := _cyl(root, p + Vector3(0, 1.6, 0), 0.22, 0.55,
+			3.2, Color(0.34, 0.30, 0.20), 7)
+		root_post.rotation.z = cos(a) * 0.38
+		root_post.rotation.x = -sin(a) * 0.38
+		_sphere(root, p + Vector3(0, 3.3, 0), 0.65, moss,
+			Vector3(1.2, 0.55, 1.2))
+		colliders.append({"pos": centre + p, "radius": 0.85})
+	for sx in [-6.5, 6.5]:
+		_cyl(root, Vector3(sx, 0.7, -36), 0.55, 0.8, 1.4, stone_dark, 9)
+		var flame := _sphere(root, Vector3(sx, 1.9, -36), 0.5, Color.WHITE,
+			Vector3(0.85, 1.4, 0.85))
+		flame.mesh.material = _emissive(Color(0.50, 1.0, 0.45), 2.8)
+	_label(root, "VESSKAR'S ARENA · PREVIEW", Vector3(0, 7.8, -42),
+		Color(0.75, 1.0, 0.65), 0.014)
+	_signpost(root, Vector3(4.5, 0, 30),
+		["← Fernshade Camp", "Vinebridge Post →",
+			"Gate · Vesskar (Preview) ↑"])
+
 ## Self-check used by tests: quests/bosses/fauna/NPC anchors consistent.
 static func validate(known_quest_ids: Array = []) -> Array[String]:
 	var errors: Array[String] = []
@@ -912,8 +1284,9 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			var local: Vector3 = obj.pos - centre_for_floor(int(def.floor))
 			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
 				errors.append("quest %s objective outside zone" % def.id)
-	for floor_num in [2, 3]:
-		if quest_ids_for_floor(floor_num).size() < 6:
+	var min_quests := {2: 6, 3: 6, 4: 3}  # floor 4 is a preview zone
+	for floor_num in [2, 3, 4]:
+		if quest_ids_for_floor(floor_num).size() < int(min_quests[floor_num]):
 			errors.append("floor %d quest chain too short (%d)"
 				% [floor_num, quest_ids_for_floor(floor_num).size()])
 		var boss := boss_def(floor_num)
@@ -933,7 +1306,21 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 					% [floor_num, spec.data.id])
 	# Every kill target must have a spawner: fauna, Sahra, skeletons, bosses.
 	var killable := {"skeleton": true, "sahra_dust_crowned": true}
-	for floor_num in [2, 3]:
+	for boss in MINI_BOSSES:
+		killable[boss.id] = true
+		var ab: Dictionary = boss.get("ability", {})
+		if float(ab.get("telegraph_sec", 0.0)) < 0.8 \
+				or float(ab.get("radius_m", 0.0)) < 7.5:
+			errors.append("mini-boss %s telegraph profile too small"
+				% boss.id)
+		if not ContentPack.has_loot_table(str(boss.id)):
+			errors.append("mini-boss %s has no loot table" % boss.id)
+		if not ids.has(boss.quest_id):
+			errors.append("mini-boss %s quest_id %s unknown"
+				% [boss.id, boss.quest_id])
+	for floor_num in [2, 3, 4]:
+		if not ContentPack.has_loot_table(str(boss_def(floor_num).id)):
+			errors.append("floor %d boss has no loot table" % floor_num)
 		killable[boss_def(floor_num).id] = true
 		for sid in fauna_targets(floor_num):
 			killable[sid] = true

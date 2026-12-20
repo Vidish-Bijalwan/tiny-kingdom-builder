@@ -20,8 +20,11 @@ extends RefCounted
 ##
 ## Floor 1 mirrors the live game (Verdant Town plains + forest, palette from
 ## main._floor_palette). Floor 2 Amber Wilds is LIVE (round 7 Lane W1:
-## full zone in scripts/floor_zones.gd). Floor 3 Frostreach is an authored
-## theme PREVIEW. All names are original to Bladebound.
+## full zone in scripts/floor_zones.gd). Floor 3 Frostreach is LIVE.
+## Floor 4 Verdant Ruins is an authored PREVIEW zone (content round 2:
+## settlement + NPCs + 3 side quests + mini-boss + boss preview in
+## floor_zones.gd; status stays "preview" until a full chain is authored).
+## All names are original to Bladebound.
 
 ## Top rail height. Player jump apex is 0.96 m (scale_config JUMP_VEL 6.5 at
 ## gravity 22), so 0.85 m reads as a real barrier yet stays jumpable — the
@@ -145,10 +148,49 @@ const THEMES: Dictionary = {
 		"hazards": ["world-edge fall", "thin ice", "frost wolves", "whiteout"],
 		"ambience": "amb_wind (cold) / distant owl",
 	},
+	4: {
+		"floor": 4, "name": "Verdant Ruins", "status": "preview",
+		"epithet": "Jungle-swallowed stone and rootbound kings (preview)",
+		"biome": "jungle_ruins",
+		"palette": {
+			"ground": Color(0.16, 0.34, 0.18), "tree": Color(0.12, 0.42, 0.22),
+			"rock": Color(0.48, 0.50, 0.44), "water": Color(0.16, 0.48, 0.42),
+			"path": Color(0.52, 0.50, 0.42), "accent": Color(0.55, 0.95, 0.45),
+			"sky_horizon": Color(0.55, 0.78, 0.62),
+			"fog": Color(0.45, 0.65, 0.52)},
+		"flora": ["kapok canopy", "hanging vine", "tree fern", "lily pad",
+			"sporecap mushroom", "orchid drift"],
+		"fauna": [
+			{"name": "Fernback Boar", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(12, 16),
+				"habitat": "fern understory"},
+			{"name": "Jade Serpent", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(13, 17),
+				"habitat": "broken colonnade"},
+			{"name": "Ruin Macaque", "kind": "beast",
+				"temperament": "passive", "level_band": Vector2i(11, 14),
+				"habitat": "canopy edge"},
+			{"name": "Mossback Tortoise", "kind": "beast",
+				"temperament": "neutral", "level_band": Vector2i(12, 15),
+				"habitat": "lily pond"},
+			{"name": "Sunwing Parrot", "kind": "bird",
+				"temperament": "passive", "level_band": Vector2i(11, 11),
+				"habitat": "ruin canopy"}],
+		"climate": {"temp_c": Vector2(21.0, 33.0), "humidity": 0.85,
+			"rainfall": "daily warm showers",
+			"wind_ms": Vector2(0.5, 4.0),
+			"notes": "Humid and still; spore motes glow after rain."},
+		"settlements": ["Fernshade Camp", "Vinebridge Post"],
+		"landmarks": ["Labyrinth Tower (ruin head)", "Broken Colonnade",
+			"Rootbound Ziggurat", "Lily Pond", "Vesskar's Arena"],
+		"hazards": ["world-edge fall", "jade serpent venom",
+			"rootbound arena"],
+		"ambience": "amb_birds_day / amb_rain (warm)",
+	},
 }
 
 
-## Theme dict for a floor. Floors above 3 reuse the Floor 3 shape with a
+## Theme dict for a floor. Floors above 4 reuse the Floor 3 shape with a
 ## shifted palette so the coordinator never gets an empty dict; their
 ## "status" stays "preview" until a real theme is authored.
 static func theme_for_floor(floor_num: int) -> Dictionary:
@@ -160,7 +202,7 @@ static func theme_for_floor(floor_num: int) -> Dictionary:
 	theme.status = "preview"
 	theme.name = "Uncharted Floor %d" % n
 	theme.epithet = "Preview palette — theme not yet authored"
-	var shift := float(n - 3) * 0.07
+	var shift := float(n - 4) * 0.07
 	var palette: Dictionary = theme.palette
 	for key in palette:
 		var c: Color = palette[key]

@@ -149,6 +149,7 @@ var camera: Camera3D
 var cam_yaw := 0.6
 var cam_pitch := 0.32
 var cam_distance := SC.CAM_DISTANCE
+var _creator_sway_t := 0.0  # creator preview sway clock (front 3/4)
 var dragging := false
 
 var player: Node3D
@@ -2067,7 +2068,7 @@ func _floor_palette(n: int) -> Dictionary:
 		{"ground": Color(0.13, 0.32, 0.13), "tree": Color(0.16, 0.42, 0.2), "name": "Verdant Town"},
 		{"ground": Color(0.38, 0.27, 0.14), "tree": Color(0.72, 0.36, 0.14), "name": "Amber Wilds"},
 		{"ground": Color(0.88, 0.91, 0.96), "tree": Color(0.16, 0.34, 0.30), "name": "Frostreach"},
-		{"ground": Color(0.5, 0.4, 0.24), "tree": Color(0.35, 0.5, 0.25), "name": "Sunscar Dunes"},
+		{"ground": Color(0.16, 0.34, 0.18), "tree": Color(0.12, 0.42, 0.22), "name": "Verdant Ruins"},
 		{"ground": Color(0.28, 0.22, 0.4), "tree": Color(0.45, 0.32, 0.68), "name": "Arcane Heights"},
 	]
 	return palettes[(n - 1) % palettes.size()]
@@ -2083,9 +2084,9 @@ func _build_floor_zone(n: int) -> Dictionary:
 	add_child(root)
 	# Terrain pad at floor offset is flat y=0.
 	_box(root, Vector3(0, 0.03, -8), Vector3(5, 0.06, 92), Color(0.42, 0.34, 0.23))
-	# Lane W1: floors 2/3 get authored dressing (floor_zones.gd) instead
+	# Lane W1: floors 2/3/4 get authored dressing (floor_zones.gd) instead
 	# of the generic tree/crystal scatter below.
-	var authored := n in [2, 3]
+	var authored := n in [2, 3, 4]
 	# Trees / rocks / crystals dressing.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 9000 + n * 777
@@ -2126,7 +2127,8 @@ func _build_floor_zone(n: int) -> Dictionary:
 		crystal.material_override = _emissive(Color(0.45, 0.8, 1.0), 1.6)
 	# Two enterable houses + gate + return portal.
 	var house_names := {2: ["Canyon Rest Lodge", "Acacia Rest House"],
-		3: ["Lookout Cabin", "Frostreach Shelter"]}
+		3: ["Lookout Cabin", "Frostreach Shelter"],
+		4: ["Fernshade Lodge", "Vinebridge Rest House"]}
 	var hn: Array = house_names.get(n, ["House", "Rest House"])
 	_build_house(hn[0], centre + Vector3(-18, 0, 26), 0.6,
 		Color(0.78, 0.68, 0.54), palette.tree.darkened(0.25))
@@ -2149,7 +2151,7 @@ func _build_floor_zone(n: int) -> Dictionary:
 		BaseMaterial3D.SHADING_MODE_UNSHADED
 	var sign_node := Label3D.new()
 	sign_node.text = ("GATE TO FLOOR %d\nDefeat %s to open" % [n + 1,
-		FloorZonesRef.boss_def(n).name]) if n in [2, 3] else \
+		FloorZonesRef.boss_def(n).name]) if n in [2, 3, 4] else \
 		"GATE TO FLOOR %d\nDefeat the Floor Boss to open" % (n + 1)
 	sign_node.font_size = 64
 	sign_node.pixel_size = 0.01
@@ -2207,6 +2209,11 @@ func _clear_enemies() -> void:
 
 
 func _enter_floor(n: int) -> void:
+	# Portal transit auto-dismisses the VICTORY battle-results panel
+	# (and any menu page): it pauses the tree and covered the new
+	# floor's vista after transit (QA Floor 2/3 shots).
+	if menu_screen:
+		_close_main_menu()
 	floor_num = n
 	_clear_enemies()
 	var zone := _build_floor_zone(n) if n > 1 else {}
@@ -2227,10 +2234,10 @@ func _enter_floor(n: int) -> void:
 	else:
 		portal_pos = zone.portal_pos
 		_set_portal_visual(zone.portal_node, portal_open)
-		# Lane W1 fauna restock per species (floors 2/3): animals despawn
+		# Lane W1 fauna restock per species (floors 2/3/4): animals despawn
 		# >150 m and quest kills thin the herds, so top each species back
 		# up to its plan count on entry — never duplicate a full herd.
-		if n in [2, 3]:
+		if n in [2, 3, 4]:
 			var live_counts := {}
 			for animal in animals:
 				var sid := str(animal.data.get("id", ""))
@@ -2263,9 +2270,19 @@ func _enter_floor(n: int) -> void:
 				break
 		if not live:
 			_spawn_villain(spec.data, spec.pos)
+	# Floor-zone mini-bosses (Floor 4 preview: Orun) — same re-crown
+	# rule as content-pack mini-bosses, no duplicates while live.
+	for spec in FloorZonesRef.mini_boss_plan(n):
+		var live2 := false
+		for e in enemies:
+			if e.has("villain") and str(e.villain.id) == str(spec.data.id):
+				live2 = true
+				break
+		if not live2:
+			_spawn_villain(spec.data, spec.pos)
 	if not portal_open:
 		var boss_pos: Vector3 = Vector3(0, 0, -60) if n == 1 else zone.center + Vector3(0, 0, -42)
-		if n in [2, 3]:
+		if n in [2, 3, 4]:
 			# Named Floor Boss (villain-shaped, tagged floor_boss so its
 			# death opens the portal — see _kill_enemy).
 			var fboss := _spawn_villain(FloorZonesRef.boss_def(n), boss_pos)
@@ -2309,9 +2326,9 @@ func _update_objective() -> void:
 		_objective_text = "Enter the gate to Floor %d [E]" % (floor_num + 1)
 		_objective_pos = portal_pos
 		return
-	# Lane W1: on floors 2/3 the floor quest chain is the objective —
+	# Lane W1: on floors 2/3/4 the floor quest chain is the objective —
 	# never point the tracker back at a Floor 1 quest 700 m away.
-	if floor_num in [2, 3] and quests:
+	if floor_num in [2, 3, 4] and quests:
 		for qid in FloorZonesRef.quest_ids_for_floor(floor_num):
 			var qstate: String = quests.state_of(qid)
 			if qstate in ["available", "active", "complete"]:
@@ -3130,7 +3147,7 @@ func _interact() -> void:
 				_enter_floor(floor_num + 1)
 			else:
 				_show_message("The gate is sealed. Defeat %s to open it." % (
-				FloorZonesRef.boss_def(floor_num).name if floor_num in [2, 3]
+				FloorZonesRef.boss_def(floor_num).name if floor_num in [2, 3, 4]
 				else "the Floor %d Boss" % floor_num))
 		"return":
 			_play_sfx("levelup", 0.65)
@@ -5486,6 +5503,34 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			if dist < 10.0 and grounded:
 				_hurt_player(enemy.damage * 0.95, to_player)
 			_show_message("Fenwick spins through the wheat — dodge the straw!")
+		"orun_vine_sentinel":
+			# Vine lash: telegraphed root snare (ring = 8.5 m authored).
+			_play_anim(enemy.anim, "Spellcast_Raise", 1.25)
+			_play_sfx("frost_shatter", 0.7)
+			for i in 8:
+				var a := i * TAU / 8.0
+				_box(self, player.position
+					+ Vector3(cos(a) * 1.4, 0.8, sin(a) * 1.4),
+					Vector3(0.26, 1.7, 0.26), Color(0.20, 0.48, 0.26))
+			snare_timer = 2.2
+			if survival and randf() < 0.5 and not dead:
+				survival.apply_effect("paralysis", 1.4)
+			if dist < 8.5:
+				_hurt_player(enemy.damage * 0.85, to_player)
+			_show_message("Orun's vine-lash roots you — break free!")
+		"vesskar_rootbound_king":
+			# Rootbound quake: telegraphed ground slam (ring = 9.0 m).
+			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.1)
+			_play_sfx("fireball_impact", 0.65)
+			shake = minf(shake + 0.85, 1.0)
+			_burst(pos + Vector3(0, 0.5, 0), data.accent)
+			for i in 10:
+				var a2 := i * TAU / 10.0
+				_box(self, pos + Vector3(cos(a2) * 5.5, 0.7, sin(a2) * 5.5),
+					Vector3(0.34, 1.5, 0.34), Color(0.30, 0.42, 0.22))
+			if dist < 9.0 and grounded:
+				_hurt_player(enemy.damage, to_player)
+			_show_message("Vesskar slams the rooted throne — jump the quake!")
 		"lava_knight":
 			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.2)
 			_play_sfx("fireball_cast", 0.8)
@@ -8086,7 +8131,30 @@ func _creator_glyph(char_name: String) -> String:
 	return "⚔"
 
 
+## Creator preview staging: model front (+Z) on the north gate path
+## (0, -14), castle gate as backdrop — clear of everything that
+## occluded it in town: the z=30 fence/houses at the old (0, 27)
+## spawn, the fountain basin at plaza centre (0, 16), and the Ledger
+## Stone plaque board at (-3, 24) (the QA brown box). Framed in the
+## centre column between the roster/info panels, warm key light
+## front-right. _start_dive() returns the player to the town spawn.
+func _stage_creator_preview() -> void:
+	if player:
+		player.position = Vector3(0,
+			Terrain.ground_height(0, -14, 0.0), -14)
+		player.rotation.y = 0.0
+	_creator_sway_t = 0.0
+	cam_yaw = 0.45 * sin(1.15)  # opening front three-quarter
+	cam_distance = 4.4
+	cam_pitch = 0.14
+	cam_pos = Vector3.ZERO
+	var light := get_node_or_null("CreatorPreviewLight") as OmniLight3D
+	if light and player:
+		light.position = player.position + Vector3(2.2, 3.2, 2.6)
+
+
 func _build_creator() -> void:
+	_stage_creator_preview()
 	creator_layer = CanvasLayer.new()
 	add_child(creator_layer)
 	# Responsive ancient select (Valkyrie batch6): roster plaques left,
@@ -8309,7 +8377,7 @@ func _build_creator() -> void:
 	var preview_light := OmniLight3D.new()
 	preview_light.name = "CreatorPreviewLight"
 	preview_light.light_color = Color(1.0, 0.85, 0.62)
-	preview_light.light_energy = 0.55
+	preview_light.light_energy = 0.9
 	preview_light.omni_range = 9.0
 	preview_light.shadow_enabled = false
 	preview_light.position = player.position + Vector3(2.2, 3.2, 2.6)
@@ -8497,6 +8565,7 @@ func _on_dive_intro_finished(result: Dictionary) -> void:
 	if creator_layer and creator_layer.has_meta("ui"):
 		(creator_layer.get_meta("ui").root as Control).visible = true
 	_build_player()  # applies height_scale from the dive appearance
+	_stage_creator_preview()  # re-frame front 3/4 on the plaza
 	_refresh_creator_info()
 	hud_layer.visible = false
 	_show_message("Welcome, %s. Create your swordsman, then dive in." % player_name)
@@ -8509,6 +8578,13 @@ func _start_dive() -> void:
 	_dive_intro_done = true
 	game_state = "dive"
 	dive_timer = 0.0
+	# Creator preview is staged on the gate path; the dive itself
+	# lands at the town spawn as before.
+	if player:
+		player.position = Vector3(0,
+			Terrain.ground_height(0, 27, 0.0), 27)
+		player.rotation.y = PI
+	cam_pos = Vector3.ZERO
 	for child in creator_layer.get_children():
 		if child != dive_label and child != dive_overlay:
 			child.visible = false
@@ -9436,9 +9512,15 @@ func _process(delta: float) -> void:
 		_respawn_player()
 		return
 	if game_state == "creator" or game_state == "dive_intro":
-		cam_yaw += delta * 0.35
-		cam_distance = 5.2
-		cam_pitch = 0.18
+		# Front three-quarter sway only (±26°): a full orbit parked the
+		# camera behind the plaza fence/houses, hiding the model behind
+		# a brown box centre-frame (QA 960x540). Model faces +Z, staged
+		# on the open plaza (see _stage_creator_preview), so the sway
+		# arc south of it is always clear and lit.
+		_creator_sway_t += delta
+		cam_yaw = 0.45 * sin(_creator_sway_t * 0.45 + 1.15)
+		cam_distance = 4.4
+		cam_pitch = 0.14
 	elif game_state == "dive":
 		_update_dive(delta)
 	elif not dead and _sleep_timer < 0.0 and not map_open and not lore_open \
@@ -11028,6 +11110,11 @@ func _update_camera(delta: float = 0.016) -> void:
 	var target := player.position + Vector3(0, SC.CAM_TARGET_Y, 0)
 	if not inside_house.is_empty():
 		target = player.position + Vector3(0, SC.CAM_TARGET_Y_INSIDE, 0)
+	if game_state == "creator" or game_state == "dive_intro":
+		# Frame the whole figure between ribbon and gear grid: aim at
+		# waist height so head/feet clear both (target 1.55 cropped
+		# the legs behind the gear plaques).
+		target = player.position + Vector3(0, 1.05, 0)
 	var dist := cam_distance
 	if not inside_house.is_empty() or (dungeon and dungeon.active):
 		dist = minf(dist, 4.6)
