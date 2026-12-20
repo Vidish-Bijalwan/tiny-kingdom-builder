@@ -20,9 +20,9 @@ their own stories, and face the boss that guards the way up.
 | **Floor 2 — Amber Wilds** | |
 | ![Floor 2 Amber Wilds](docs/images/floor2-amber-wilds.jpg) | |
 
-## Download & play (no Godot needed)
+## Download & play
 
-Alpha test builds: **[v0.2.0-alpha release](https://github.com/Vidish-Bijalwan/tiny-kingdom-builder/releases/tag/v0.2.0-alpha)** — Windows and Linux x86_64 zips, unzip and run `Bladebound.exe` / `./Bladebound.x86_64`. Controls and known bugs are in `README-PLAY.txt` inside each zip.
+Downloadable Windows/Linux builds are pending permanent GitHub release assets — see the **[v0.2.0-alpha release](https://github.com/Vidish-Bijalwan/tiny-kingdom-builder/releases/tag/v0.2.0-alpha)**. Until assets are attached, run from source below. Controls and known bugs: `docs/README-PLAY.txt`.
 
 ## How to run (from source)
 
