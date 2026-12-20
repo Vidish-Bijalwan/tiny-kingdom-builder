@@ -200,6 +200,10 @@ var selected_power := "fire"  # fire | frost | lightning | dash
 var crosshair_node: Control
 var crosshair_pulse := 0.0
 var map_canvas: Control
+var city_map_canvas: Control  # Watabou-style settlement plan (C)
+var city_map_open := false
+var _city_map_button: Button
+var _map_help: Label
 var minimap_canvas: Control
 var minimap_hint: Label
 var _map_last_key := ""
@@ -4930,7 +4934,7 @@ func _update_safe_rings() -> void:
 		var centre2: Vector2 = map_canvas.position + map_canvas.size * 0.5 \
 			+ (Vector2(SAFE_CENTER.x, SAFE_CENTER.z) - map_center) * map_scale
 		var r2: float = SAFE_RADIUS * map_scale
-		_safe_ring_map.visible = map_open
+		_safe_ring_map.visible = map_open and not city_map_open
 		_safe_ring_map.position = centre2 - Vector2(r2, r2)
 		_safe_ring_map.size = Vector2(r2, r2) * 2.0
 
@@ -4987,9 +4991,17 @@ func _build_minimap(layer: CanvasLayer) -> void:
 	map_canvas.size = Vector2(1140, 600)
 	map_canvas.clip_contents = true
 	map_layer.add_child(map_canvas)
+	# Settlement plan (seeded town map) shares the map rect; C toggles.
+	city_map_canvas = load("res://scripts/city_map.gd").new()
+	city_map_canvas.position = Vector2(70, 42)
+	city_map_canvas.size = Vector2(1140, 600)
+	city_map_canvas.clip_contents = true
+	city_map_canvas.visible = false
+	map_layer.add_child(city_map_canvas)
 	_safe_ring_map = _make_safe_ring(map_layer)
 	var help := _label(map_layer, Vector2(240, 652), 17)
-	help.text = "Drag to pan · Wheel to zoom · Click to set waypoint · Right-click clears · M / Esc closes"
+	_map_help = help
+	help.text = "Drag to pan · Wheel to zoom · Click to set waypoint · C settlement map · M / Esc closes"
 	help.size = Vector2(800, 28)
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	help.add_theme_color_override("font_color", Color(0.95, 0.88, 0.70))
@@ -5000,6 +5012,14 @@ func _build_minimap(layer: CanvasLayer) -> void:
 	close_button.add_theme_font_size_override("font_size", 22)
 	close_button.pressed.connect(func() -> void: _toggle_map(false))
 	map_layer.add_child(close_button)
+	_city_map_button = Button.new()
+	_city_map_button.position = Vector2(70, 648)
+	_city_map_button.custom_minimum_size = Vector2(168, 34)
+	_city_map_button.text = "Settlements [C]"
+	_city_map_button.add_theme_font_size_override("font_size", 16)
+	_city_map_button.pressed.connect(func() -> void:
+		_set_city_map(not city_map_open))
+	map_layer.add_child(_city_map_button)
 	map_layer.visible = false
 	# Lore panel + arrival banner.
 	var lore_layer := CanvasLayer.new()
@@ -5061,6 +5081,40 @@ func _update_minimap() -> void:
 		minimap_frame_ui.set_heading(minimap_canvas.facing)
 
 
+## World<->settlement map switch inside the full-map layer.
+func _set_city_map(open: bool) -> void:
+	city_map_open = open
+	if map_canvas:
+		map_canvas.visible = not open
+	if city_map_canvas:
+		city_map_canvas.visible = open
+		if open:
+			city_map_canvas.ensure_baked()
+			_update_city_marker()
+	if _city_map_button:
+		_city_map_button.text = "World Map [Shift+C]" if open \
+			else "Settlements [C]"
+	if _map_help:
+		_map_help.text = "C next town · Shift+C world map · M / Esc closes" \
+			if open else "Drag to pan · Wheel to zoom · Click to set waypoint · C settlement map · M / Esc closes"
+	_update_safe_rings()
+
+
+func _update_city_marker() -> void:
+	if not city_map_canvas or not player:
+		return
+	var centres := {"Emberfall": Vector2(0, 16),
+		"Wheatmere": Vector2(195, 155), "Pinehollow": Vector2(-265, -195),
+		"Millbrook": Vector2(335, -275)}
+	var c: Vector2 = centres.get(city_map_canvas.settlement_name,
+		Vector2.ZERO)
+	var rel := Vector2(player.position.x, player.position.z) - c
+	city_map_canvas.player_design = Vector2(500, 302) \
+		+ Vector2(rel.x * 4.2, rel.y * 2.44) \
+		if rel.length() < 110.0 else Vector2.INF
+	city_map_canvas.queue_redraw()
+
+
 func _toggle_map(open: bool) -> void:
 	if open:
 		_ensure_deferred("minimap")
@@ -5078,11 +5132,15 @@ func _toggle_map(open: bool) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		_update_full_map()
 	else:
+		_set_city_map(false)
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _update_full_map() -> void:
 	if not map_open or not map_canvas:
+		return
+	if city_map_open:
+		_update_city_marker()
 		return
 	var key := "%s|%.3f|%s|%s|%d" % [str(map_center), map_scale,
 		str(player.position), str(waypoint_pos), enemies.size()]
@@ -11666,6 +11724,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		if map_open and event.keycode in [KEY_M, KEY_ESCAPE]:
 			_toggle_map(false)
 			return
+		if map_open and event.keycode == KEY_C:
+			if not city_map_open:
+				_set_city_map(true)
+			elif event.shift_pressed:
+				_set_city_map(false)
+			else:
+				city_map_canvas.next_settlement()
+				city_map_canvas.ensure_baked()
+				_update_city_marker()
+			return
 		if event.keycode == KEY_ESCAPE and ((_duel_panel and _duel_panel.visible) or (_law_panel and _law_panel.visible)):
 			_close_pvp_panels()
 			return
@@ -11742,7 +11810,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ALT: _dodge_roll()
 			KEY_ENTER, KEY_KP_ENTER:
 				_open_chat()
-	if map_open and event is InputEventMouseButton:
+	if map_open and not city_map_open and event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
 			map_scale = clampf(map_scale * 1.15, 0.08, 2.2)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
@@ -11758,7 +11826,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					_map_click(event.position)
 				map_dragging = false
 		return
-	if map_open and event is InputEventMouseMotion and map_dragging:
+	if map_open and not city_map_open and event is InputEventMouseMotion and map_dragging:
 		if event.relative.length() > 2.0:
 			map_drag_moved = true
 		map_center -= event.relative / map_scale

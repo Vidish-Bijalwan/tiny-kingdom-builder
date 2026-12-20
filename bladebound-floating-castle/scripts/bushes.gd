@@ -20,8 +20,8 @@ extends RefCounted
 ## blob-shadow MultiMesh.
 
 const ROOT_GREEN := Color(0.08, 0.34, 0.12)
-const MID_GREEN := Color(0.16, 0.58, 0.18)
-const TIP_LIME := Color(0.55, 0.85, 0.28)
+const MID_GREEN := Color(0.18, 0.62, 0.20)
+const TIP_LIME := Color(0.62, 0.90, 0.30)
 const TEAL_DEEP := Color(0.04, 0.40, 0.37)
 const TEAL_LIT := Color(0.10, 0.64, 0.53)
 const PINK := Color(0.98, 0.45, 0.68)
@@ -60,7 +60,7 @@ void fragment() {
 
 static var _mat: ShaderMaterial = null
 static var _flower_mat: StandardMaterial3D = null
-static var _blob_mat: StandardMaterial3D = null
+static var _blob_mat: ShaderMaterial = null
 static var _blob_mesh: Mesh = null
 static var _bushes: Array = []
 static var _seq := 0
@@ -90,16 +90,16 @@ static func flower_material() -> StandardMaterial3D:
 	return _flower_mat
 
 
-static func blob_material() -> StandardMaterial3D:
+static func blob_material() -> ShaderMaterial:
 	if _blob_mat == null:
-		_blob_mat = StandardMaterial3D.new()
-		_blob_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_blob_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_blob_mat.vertex_color_use_as_albedo = true
-		_blob_mat.albedo_color = Color(1, 1, 1, 1)
-		_blob_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-		_blob_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_blob_mat.render_priority = 1
+		var sh := Shader.new()
+		sh.code = "shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never;
+void fragment() { ALBEDO = COLOR.rgb; ALPHA = COLOR.a; }
+"
+		_blob_mat = ShaderMaterial.new()
+		_blob_mat.shader = sh
+		_blob_mat.render_priority = 2
 	return _blob_mat
 
 
@@ -176,19 +176,21 @@ static func _frond(st: Dictionary, rng: RandomNumberGenerator,
 			for sgn in [-1.0, 1.0]:
 				var out: Vector3 = side * sgn
 				var tip_p: Vector3 = pts[i] + out * ll \
-					- dir * ll * 0.38 + Vector3(0, -ll * 0.30, 0)
-				var mid_p: Vector3 = pts[i] + out * ll * 0.55 \
-					- dir * ll * 0.16 + Vector3(0, ll * 0.06, 0)
+					- dir * ll * 0.24 + Vector3(0, -ll * 0.16, 0)
+				var mid_a: Vector3 = pts[i] + out * ll * 0.52 \
+					+ dir * ll * 0.20 + Vector3(0, ll * 0.10, 0)
+				var mid_b: Vector3 = pts[i] + out * ll * 0.52 \
+					- dir * ll * 0.30 + Vector3(0, -ll * 0.02, 0)
 				var lc := c0.lerp(TIP_LIME, 0.35)
-				_tri(st, pts[i], mid_p, tip_p, c0, lc, c1, n_up)
-				_tri(st, pts[i], pts[i + 1], mid_p, c0, c1, lc, n_up)
+				_tri(st, pts[i], mid_a, mid_b, c0, lc, lc, n_up)
+				_tri(st, mid_a, tip_p, mid_b, lc, c1, lc, n_up)
 
 
 ## Dark core mound: hides the hollow centre, grounds the fronds.
 static func _core(st: Dictionary, rng: RandomNumberGenerator) -> void:
 	var sides := 10
-	var profile := [[-0.04, 0.46], [0.14, 0.44], [0.34, 0.36],
-		[0.52, 0.24]]
+	var profile := [[-0.04, 0.34], [0.12, 0.32], [0.28, 0.25],
+		[0.40, 0.16]]
 	var rings: Array = []
 	for r in profile.size():
 		var ring: Array = []
@@ -200,8 +202,8 @@ static func _core(st: Dictionary, rng: RandomNumberGenerator) -> void:
 			ring.append(Vector3(cos(a) * rad, float(profile[r][0]),
 				sin(a) * rad))
 		rings.append(ring)
-	var dark := Color(0.05, 0.24, 0.10)
-	var lite := Color(0.10, 0.38, 0.14)
+	var dark := Color(0.04, 0.26, 0.16)
+	var lite := Color(0.08, 0.42, 0.22)
 	for r in rings.size() - 1:
 		var col := dark.lerp(lite, float(r) / float(rings.size() - 1))
 		for s in sides:
@@ -212,7 +214,7 @@ static func _core(st: Dictionary, rng: RandomNumberGenerator) -> void:
 				col, col, col, n)
 			_tri(st, rings[r][s2], rings[r + 1][s], rings[r + 1][s2],
 				col, col, col, n)
-	var top := Vector3(0, 0.66, 0)
+	var top := Vector3(0, 0.50, 0)
 	var last: Array = rings[rings.size() - 1]
 	for s in sides:
 		_tri(st, last[s], top, last[(s + 1) % sides],
@@ -266,9 +268,9 @@ static func bush_mesh(variant: int) -> Mesh:
 		_core(st, rng)
 		# layer: [count, base_y, length, lift, droop, leaflet width]
 		var layers := [
-			[10, 0.10, 0.86, 0.30, 0.34, 0.30],  # drooping skirt
-			[9, 0.26, 0.72, 0.52, 0.20, 0.27],   # mid fan
-			[7, 0.42, 0.52, 0.62, 0.06, 0.22],   # upright crown
+			[12, 0.06, 0.96, 0.27, 0.44, 0.36],  # drooping skirt
+			[10, 0.20, 0.82, 0.50, 0.27, 0.32],  # mid fan
+			[8, 0.36, 0.60, 0.62, 0.09, 0.26],   # upright crown
 		]
 		for li in layers.size():
 			var lay: Array = layers[li]
@@ -289,17 +291,17 @@ static func bush_mesh(variant: int) -> Mesh:
 		mesh.surface_set_material(0, material())
 		if var_i > 0:
 			var fst := _new_st()
-			var n_flowers := 16 if var_i < 3 else 20
+			var n_flowers := 20 if var_i < 3 else 24
 			for i in n_flowers:
 				var a := rng.randf() * TAU
-				var r := rng.randf_range(0.30, 0.72)
+				var r := rng.randf_range(0.34, 0.80)
 				var y := rng.randf_range(0.42, 0.92) \
 					- r * rng.randf_range(0.1, 0.35)
 				var pos := Vector3(cos(a) * r, y, sin(a) * r)
 				var n := (Vector3(cos(a), 0, sin(a)) * 0.8
 					+ Vector3.UP).normalized()
 				var pink := var_i == 1 or (var_i == 3 and i % 2 == 0)
-				_flower(fst, pos, n, rng.randf_range(0.055, 0.085),
+				_flower(fst, pos, n, rng.randf_range(0.085, 0.12),
 					PINK if pink else YELLOW,
 					PINK_DEEP if pink else YELLOW_DEEP, rng)
 			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,

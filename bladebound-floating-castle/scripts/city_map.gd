@@ -198,8 +198,8 @@ func _generate() -> void:
 	var wall_pts := 72
 	for i in wall_pts:
 		var a := TAU * float(i) / wall_pts
-		var wob := 1.0 + 0.055 * sin(a * 3.0 + phases[0]) \
-			+ 0.04 * sin(a * 5.0 + phases[1]) \
+		var wob := 1.0 + 0.08 * sin(a * 3.0 + phases[0]) \
+			+ 0.055 * sin(a * 5.0 + phases[1]) \
 			+ 0.025 * sin(a * 8.0 + phases[2])
 		_wall.append(_center + Vector2(cos(a) * radii.x,
 			sin(a) * radii.y) * wob)
@@ -348,7 +348,7 @@ func _gen_fields(rng: RandomNumberGenerator) -> void:
 			continue
 		var rot := rng.randf_range(-0.5, 0.5) \
 			+ (PI / 2.0 if rng.randf() < 0.35 else 0.0)
-		var hw := rng.randf_range(38, 78)
+		var hw := rng.randf_range(36, 64)
 		var hh := rng.randf_range(20, 38)
 		var poly := PackedVector2Array()
 		for corner in [Vector2(-hw, -hh), Vector2(hw, -hh),
@@ -672,15 +672,15 @@ func _draw_buildings(ci: CanvasItem) -> void:
 
 
 func _draw_plaza(ci: CanvasItem) -> void:
-	ci.draw_circle(_plaza, 44.0, Color(0.94, 0.88, 0.70))
-	ci.draw_arc(_plaza, 44.0, 0, TAU, 40, Color(0.45, 0.35, 0.20, 0.8),
+	ci.draw_circle(_plaza, 38.0, Color(0.94, 0.88, 0.70))
+	ci.draw_arc(_plaza, 38.0, 0, TAU, 40, Color(0.45, 0.35, 0.20, 0.8),
 		1.8, true)
-	ci.draw_arc(_plaza, 34.0, 0, TAU, 36, Color(0.52, 0.42, 0.26, 0.45),
+	ci.draw_arc(_plaza, 29.0, 0, TAU, 36, Color(0.52, 0.42, 0.26, 0.45),
 		1.2, true)
 	for i in 12:
 		var a := TAU * float(i) / 12.0
-		ci.draw_line(_plaza + Vector2(cos(a), sin(a)) * 35.0,
-			_plaza + Vector2(cos(a), sin(a)) * 43.0,
+		ci.draw_line(_plaza + Vector2(cos(a), sin(a)) * 30.0,
+			_plaza + Vector2(cos(a), sin(a)) * 37.0,
 			Color(0.52, 0.42, 0.26, 0.5), 1.2, true)
 	# Fountain.
 	ci.draw_circle(_plaza, 11.0, Color(0.52, 0.65, 0.68))
@@ -723,7 +723,7 @@ func _text(ci: CanvasItem, txt: String, pos: Vector2, font: Font,
 		font_size: int, color: Color,
 		align := HORIZONTAL_ALIGNMENT_LEFT) -> void:
 	ci.draw_string_outline(font, pos + Vector2(1, 1), txt, align, -1,
-		font_size, 4, Color(0.95, 0.89, 0.73, 0.75))
+		font_size, 7, Color(0.95, 0.89, 0.73, 0.92))
 	ci.draw_string(font, pos, txt, align, -1, font_size, color)
 
 
@@ -757,13 +757,13 @@ func _draw_labels(ci: CanvasItem) -> void:
 	var districts: Array = SETTLEMENTS[settlement_name]["districts"]
 	# [offset from plaza, bend, base angle] per district slot.
 	var slots := [
-		[Vector2(-215, -118), 20.0, -0.10],   # NW
-		[Vector2(-38, -168), 16.0, 0.0],      # N
-		[Vector2(-248, 78), -16.0, 0.08],     # SW
-		[Vector2(-6, 86), -14.0, 0.0],        # centre S
-		[Vector2(262, -6), 10.0, 1.18],       # riverfront, along river
-		[Vector2(58, 178), -18.0, -0.04],     # S gate
-		[Vector2(330, -138), 16.0, 0.10]]     # NE across river
+		[Vector2(-228, -92), 20.0, -0.10],    # NW
+		[Vector2(-105, -168), 16.0, 0.0],     # N
+		[Vector2(-232, 98), -16.0, 0.08],     # SW
+		[Vector2(-6, 82), -14.0, 0.0],        # centre S
+		[Vector2(292, -6), 10.0, 1.22],       # riverfront, along river
+		[Vector2(40, 182), -18.0, -0.04],     # S gate
+		[Vector2(298, -122), 16.0, 0.10]]     # NE across river
 	for i in mini(districts.size(), slots.size()):
 		_curved_text(ci, districts[i], _plaza + slots[i][0], _font_serif,
 			21, Color(0.24, 0.17, 0.10, 0.92), slots[i][1], 3.5,
@@ -776,11 +776,14 @@ func _draw_labels(ci: CanvasItem) -> void:
 	_text(ci, "Mill", _river[_river.size() / 3] + Vector2(-46, -22),
 		_font_italic, 16, INK_SOFT, HORIZONTAL_ALIGNMENT_CENTER)
 	_text(ci, "the Sky-River", _river[_river.size() * 3 / 4]
-		+ Vector2(6, 0), _font_italic, 17, Color(0.24, 0.38, 0.42, 0.9),
+		+ Vector2(-4, 0), _font_italic, 17, Color(0.24, 0.38, 0.42, 0.9),
 		HORIZONTAL_ALIGNMENT_CENTER)
 	for g in _gates:
 		var dir := Vector2(cos(g["angle"]), sin(g["angle"]))
-		_text(ci, g["name"], g["p"] + dir * 30.0 + Vector2(0, 5),
+		var lp: Vector2 = g["p"] + dir * 30.0 + Vector2(0, 5)
+		lp.x = clampf(lp.x, 62.0, DESIGN.x - 62.0)
+		lp.y = clampf(lp.y, 34.0, DESIGN.y - 26.0)
+		_text(ci, g["name"], lp,
 			_font_italic, 15, INK_SOFT, HORIZONTAL_ALIGNMENT_CENTER)
 
 
@@ -795,8 +798,8 @@ func _draw_furniture(ci: CanvasItem) -> void:
 		ci.draw_circle(corner, 4.5, INK)
 		ci.draw_circle(corner, 1.8, PARCH)
 	# Title cartouche, top-left.
-	var box := Rect2(30, 28, 300, 86)
-	ci.draw_rect(box, Color(0.90, 0.82, 0.64, 0.92))
+	var box := Rect2(28, 26, 292, 86)
+	ci.draw_rect(box, Color(0.90, 0.82, 0.64))
 	ci.draw_rect(box, INK, false, 2.2)
 	ci.draw_rect(box.grow(-5), Color(0.35, 0.26, 0.15, 0.85), false, 1.0)
 	_text(ci, settlement_name.to_upper(), box.position + Vector2(150, 40),
@@ -808,11 +811,11 @@ func _draw_furniture(ci: CanvasItem) -> void:
 		box.position + Vector2(150, 81), _font_italic, 13,
 		Color(0.45, 0.36, 0.22, 0.85), HORIZONTAL_ALIGNMENT_CENTER)
 	_draw_compass(ci, Vector2(DESIGN.x - 82, 92), 46.0)
-	_draw_scale_bar(ci, Vector2(DESIGN.x - 232, DESIGN.y - 52))
+	_draw_scale_bar(ci, Vector2(DESIGN.x - 252, DESIGN.y - 52))
 
 
 func _draw_compass(ci: CanvasItem, c: Vector2, r: float) -> void:
-	ci.draw_circle(c, r + 9, Color(0.90, 0.82, 0.64, 0.88))
+	ci.draw_circle(c, r + 9, Color(0.90, 0.82, 0.64))
 	ci.draw_arc(c, r + 9, 0, TAU, 40, INK, 1.8, true)
 	ci.draw_arc(c, r * 0.72, 0, TAU, 36, Color(0.40, 0.31, 0.18, 0.7),
 		1.1, true)
@@ -842,7 +845,7 @@ func _draw_compass(ci: CanvasItem, c: Vector2, r: float) -> void:
 func _draw_scale_bar(ci: CanvasItem, origin: Vector2) -> void:
 	var seg := 46.0
 	ci.draw_rect(Rect2(origin - Vector2(10, 26), Vector2(seg * 4 + 20, 58)),
-		Color(0.90, 0.82, 0.64, 0.88))
+		Color(0.90, 0.82, 0.64))
 	ci.draw_rect(Rect2(origin - Vector2(10, 26), Vector2(seg * 4 + 20, 58)),
 		Color(0.35, 0.26, 0.15, 0.8), false, 1.1)
 	for i in 4:
