@@ -960,3 +960,122 @@ void light() {
 	DIFFUSE_LIGHT += diffuse * LIGHT_COLOR * ATTENUATION;
 }
 """
+
+
+# ---- Chunk forest: merged umbrella-pad trees, every tree seeded ----
+## One ArrayMesh per chunk (1 draw). Each tree: honey Y-fork trunk,
+## visible branches, 4-5 flattened jagged pads (lime top, teal under),
+## per-tree height/lean/yaw/pad offsets/hue from world-pos seed.
+static func build_chunk_forest(parent: Node, local_pts: Array,
+		world_pts: Array) -> MeshInstance3D:
+	if local_pts.is_empty():
+		return null
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	for i in local_pts.size():
+		var wp: Vector3 = world_pts[i]
+		var rng := RandomNumberGenerator.new()
+		rng.seed = int(absf(wp.x * 73856093.0 + wp.z * 19349663.0)) % 2147483647 + 7
+		_append_umbrella_tree(verts, norms, cols, local_pts[i], rng)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_COLOR] = cols
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.92
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mesh.surface_set_material(0, mat)
+	var mi := MeshInstance3D.new()
+	mi.name = "UmbrellaForest"
+	mi.mesh = mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	parent.add_child(mi)
+	return mi
+
+
+static func _tri(v: PackedVector3Array, n: PackedVector3Array,
+		c: PackedColorArray, a: Vector3, b: Vector3, d: Vector3,
+		col: Color) -> void:
+	var nor := (b - a).cross(d - a)
+	nor = nor.normalized() if nor.length() > 0.0001 else Vector3.UP
+	for p in [a, b, d]:
+		v.append(p)
+		n.append(nor)
+		c.append(col)
+
+
+static func _limb(v: PackedVector3Array, n: PackedVector3Array,
+		c: PackedColorArray, a: Vector3, b: Vector3, r0: float,
+		r1: float, col: Color) -> void:
+	var axis := (b - a).normalized()
+	var side := axis.cross(Vector3.UP)
+	if side.length() < 0.1:
+		side = axis.cross(Vector3.RIGHT)
+	side = side.normalized()
+	var up2 := side.cross(axis).normalized()
+	var seg := 6
+	for i in seg:
+		var a0 := TAU * float(i) / seg
+		var a1 := TAU * float(i + 1) / seg
+		var d0 := side * cos(a0) + up2 * sin(a0)
+		var d1 := side * cos(a1) + up2 * sin(a1)
+		_tri(v, n, c, a + d0 * r0, b + d0 * r1, b + d1 * r1, col)
+		_tri(v, n, c, a + d0 * r0, b + d1 * r1, a + d1 * r0, col)
+
+
+static func _pad(v: PackedVector3Array, n: PackedVector3Array,
+		c: PackedColorArray, centre: Vector3, radius: float,
+		rng: RandomNumberGenerator, hue: float) -> void:
+	var seg := 11
+	var top_col := Color(0.55 + hue, 0.85, 0.25)
+	var mid_col := Color(0.18 + hue, 0.62, 0.28)
+	var under_col := Color(0.05, 0.38, 0.36)
+	var ring: Array = []
+	for i in seg:
+		var a := TAU * float(i) / seg + rng.randf_range(-0.08, 0.08)
+		var rr := radius * rng.randf_range(0.72, 1.12)  # jagged tufts
+		ring.append(centre + Vector3(cos(a) * rr,
+			rng.randf_range(-0.16, 0.10), sin(a) * rr))
+	var top := centre + Vector3(0, radius * 0.42, 0)
+	var bot := centre + Vector3(0, -radius * 0.34, 0)
+	for i in seg:
+		var p0: Vector3 = ring[i]
+		var p1: Vector3 = ring[(i + 1) % seg]
+		_tri(v, n, c, top, p1, p0, top_col if i % 2 == 0 else mid_col)
+		_tri(v, n, c, bot, p0, p1, under_col)
+
+
+static func _append_umbrella_tree(v: PackedVector3Array,
+		n: PackedVector3Array, c: PackedColorArray, base: Vector3,
+		rng: RandomNumberGenerator) -> void:
+	var h := rng.randf_range(5.2, 9.2)
+	var lean := Vector3(rng.randf_range(-0.5, 0.5), 0,
+		rng.randf_range(-0.5, 0.5))
+	var hue := rng.randf_range(-0.06, 0.10)
+	var bark := Color(0.76, 0.55, 0.34).darkened(rng.randf_range(0.0, 0.18))
+	var fork := base + lean * 0.4 + Vector3(0, h * 0.40, 0)
+	_limb(v, n, c, base + Vector3(0, -0.25, 0), fork,
+		rng.randf_range(0.20, 0.32), 0.13, bark)
+	# Root flare
+	for i in 4:
+		var a := rng.randf() * TAU
+		_limb(v, n, c, base + Vector3(0, 0.28, 0),
+			base + Vector3(cos(a) * 0.55, -0.12, sin(a) * 0.55),
+			0.10, 0.03, bark)
+	var pads := rng.randi_range(4, 5)
+	var widest := h * rng.randf_range(0.27, 0.36)
+	for i in pads:
+		var t := float(i) / float(maxi(1, pads - 1))
+		var cy := h * lerpf(0.50, 0.90, t)
+		var centre := base + lean * (0.5 + t) + Vector3(
+			rng.randf_range(-0.7, 0.7), cy, rng.randf_range(-0.7, 0.7))
+		var radius := widest * lerpf(1.0, 0.45, t) * rng.randf_range(0.85, 1.15)
+		# Branch from fork (Y) / trunk to each pad — visible in gaps.
+		_limb(v, n, c, fork if i < 2 else base + lean * 0.6 + Vector3(0, h * 0.55, 0),
+			centre + Vector3(0, -radius * 0.12, 0), 0.09, 0.035, bark)
+		_pad(v, n, c, centre, radius, rng, hue)

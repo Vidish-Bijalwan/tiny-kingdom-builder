@@ -27,6 +27,7 @@ extends Node3D
 const WV = preload("res://scripts/world_visuals.gd")
 const ReelB = preload("res://scripts/reel_b.gd")
 const ReelRocks = preload("res://scripts/reel_rocks.gd")  # reel boulders/mesas
+const UniqueTreesRef = preload("res://scripts/unique_trees.gd")
 const Bushes = preload("res://scripts/bushes.gd")  # layered fern bushes
 const CombatFXRef = preload("res://scripts/combat_fx.gd")
 const AnimeHitRef = preload("res://scripts/anime_hit.gd")  # crit/finisher 5-step
@@ -2359,8 +2360,8 @@ func _generate_chunk(coord: Vector2i) -> void:
 		root.add_child(detail)
 	chunk.detail = detail
 	var dist_town := centre.length()
-	var trunk_tf: Array = []
-	var canopy_tf: Array = []
+	var tree_local: Array = []
+	var tree_world: Array = []
 	var rock_tf: Array = []
 	var tuft_tf: Array = []
 	var flower_tf: Array = []
@@ -2368,12 +2369,9 @@ func _generate_chunk(coord: Vector2i) -> void:
 	if centre.length() > 78.0 and not _in_floor_zone(centre):
 		var pts := Terrain.chunk_scatter_points(coord, rng)
 		for wp in pts.trees:
-			var lp: Vector3 = wp - centre
-			var ts := rng.randf_range(1.3, 2.3) * Terrain.SA.scale_factor(
-				Terrain.aspect_lushness_at(wp.x, wp.z), 0.20)
-			trunk_tf.append(Transform3D(Basis.IDENTITY.scaled(Vector3(ts, ts, ts)), lp + Vector3(0, 1.1 * ts, 0)))
-			canopy_tf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(ts, ts * 1.25, ts)), lp + Vector3(0, 3.3 * ts, 0)))
-			chunk.colliders.append({"pos": wp, "radius": 0.7})
+			tree_local.append(wp - centre)
+			tree_world.append(wp)
+			chunk.colliders.append({"pos": wp, "radius": 0.55})
 		for wp in (pts.rocks if layers.rock else []):
 			var lp2: Vector3 = wp - centre + Vector3(0, 0.25, 0)
 			var rs := rng.randf_range(0.5, 1.6)
@@ -2392,32 +2390,12 @@ func _generate_chunk(coord: Vector2i) -> void:
 	# B3 compact scatter storage: 5 floats/tree in a PackedFloat32Array
 	# (20 B/instance) kept on the chunk instead of Transform3D dicts.
 	var packed_items: Array = []
-	for tf in canopy_tf:
-		packed_items.append([tf.origin, 0.0, tf.basis.get_scale().x])
+	for lp3 in tree_local:
+		packed_items.append([lp3, 0.0, 1.0])
 	chunk.scatter_packed = PerfRef.pack_scatter(packed_items)
-	var trunk_mesh := CylinderMesh.new()
-	trunk_mesh.top_radius = 0.16
-	trunk_mesh.bottom_radius = 0.26
-	trunk_mesh.height = 2.2
-	trunk_mesh.radial_segments = 6
-	trunk_mesh.material = WV.bark_material()
-	# Trunk cast off: canopy blob carries the tree shadow, the thin
-	# trunk line costs a shadow draw per near chunk for ~nothing.
-	_multimesh(scatter_root, trunk_mesh, trunk_tf,
-		PerfRef.scatter_vis_range("trunk"), false, true)
-	var canopy_mesh := SphereMesh.new()
-	canopy_mesh.radius = 1.55
-	canopy_mesh.height = 3.1
-	canopy_mesh.radial_segments = 8
-	canopy_mesh.rings = 5
-	canopy_mesh.material = WV.leaf_material(biome.tree)
-	# Main + offset canopy blobs in ONE MultiMesh (was 2 draws/chunk).
-	var canopy_all: Array = canopy_tf.duplicate()
-	for tf in canopy_tf:
-		canopy_all.append(Transform3D(tf.basis.scaled(Vector3(0.62, 0.62, 0.62)),
-			tf.origin + Vector3(0.5, 1.15, 0.3)))
-	_multimesh(scatter_root, canopy_mesh, canopy_all,
-		PerfRef.scatter_vis_range("canopy"), lod == 0, true)
+	# Umbrella-pad unique trees (reel style), merged 1 draw/chunk.
+	if layers.canopy:
+		UniqueTreesRef.build_chunk_forest(scatter_root, tree_local, tree_world)
 	var rock_mesh := SphereMesh.new()
 	rock_mesh.radius = 0.9
 	rock_mesh.height = 1.8
