@@ -10519,6 +10519,12 @@ func _update_player(delta: float) -> void:
 	if Input.is_key_pressed(KEY_S): input_dir.y += 1
 	if Input.is_key_pressed(KEY_A): input_dir.x -= 1
 	if Input.is_key_pressed(KEY_D): input_dir.x += 1
+	var pads := Input.get_connected_joypads()
+	if not pads.is_empty():
+		input_dir += BBControllerRef.stick_vector(int(pads[0]), "left")
+		var rs: Vector2 = BBControllerRef.stick_vector(int(pads[0]), "right")
+		cam_yaw -= rs.x * 2.4 * delta
+		cam_pitch = clampf(cam_pitch + rs.y * 1.8 * delta, -1.05, 1.2)
 	if survival and survival.is_paralyzed():
 		input_dir = Vector2.ZERO  # Lane U1: paralysis locks the body
 	# Lane T3: water depth drives swim tiers/breath/dive (Ctrl/C dives
@@ -10538,7 +10544,7 @@ func _update_player(delta: float) -> void:
 	# Sprint state machine: HOLD Shift to sprint; TAP Shift (<0.25 s) toggles
 	# sprint on/off. (Old code toggled on press AND sprinted while held, so
 	# the second press kept sprinting until release — the reported glitch.)
-	var shift_down := Input.is_key_pressed(KEY_SHIFT)
+	var shift_down := Input.is_key_pressed(KEY_SHIFT) or (not pads.is_empty() and Input.is_joy_button_pressed(int(pads[0]), JOY_BUTTON_LEFT_STICK))
 	if shift_down and not _shift_was_down:
 		_shift_press_time = elapsed
 	elif not shift_down and _shift_was_down:
@@ -10703,7 +10709,7 @@ func _update_player(delta: float) -> void:
 			grounded = false
 			vertical_vel = 4.6
 			_play_sfx("footstep", 0.8)
-	elif grounded and Input.is_key_pressed(KEY_SPACE) and not mounted:
+	elif grounded and (Input.is_key_pressed(KEY_SPACE) or (not pads.is_empty() and Input.is_joy_button_pressed(int(pads[0]), JOY_BUTTON_B))) and not mounted:
 		grounded = false
 		vertical_vel = SC.JUMP_VEL
 		_play_sfx("footstep")
@@ -12023,6 +12029,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventJoypadButton and game_state == "playing" \
 			and not _menu_open() and not _chat_active:
 		match BBControllerRef.action_for_event(event):
+			"attack": if event.pressed: _attack()
+			"skill_1": if event.pressed: _cast_fireball()
+			"skill_2": if event.pressed: _cast_frost_nova()
+			"skill_3": if event.pressed: _cast_lightning()
+			"dash_slash": if event.pressed: _dash_slash()
 			"interact": _interact()
 			"dodge": _dodge_roll()
 			"potion_hp": _drink_potion("hp")
