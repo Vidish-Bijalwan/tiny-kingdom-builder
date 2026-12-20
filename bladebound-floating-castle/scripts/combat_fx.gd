@@ -176,7 +176,7 @@ static func swipe_color(kind: String, weapon_name := "") -> Color:
 		return Color(0.45, 0.9, 0.9, 0.95)
 	if "sunspire" in n or "ornate" in n or "oathkeeper" in n:
 		return Color(1.0, 0.82, 0.4, 0.95)
-	return Color(0.72, 0.88, 1.0, 0.92)
+	return Color(0.42, 0.72, 1.0, 0.94)
 
 
 class WeaponTrail:
