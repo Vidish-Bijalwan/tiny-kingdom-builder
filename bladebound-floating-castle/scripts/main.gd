@@ -27,6 +27,7 @@ extends Node3D
 const WV = preload("res://scripts/world_visuals.gd")
 const ReelB = preload("res://scripts/reel_b.gd")
 const ReelRocks = preload("res://scripts/reel_rocks.gd")  # reel boulders/mesas
+const Bushes = preload("res://scripts/bushes.gd")  # layered fern bushes
 const CombatFXRef = preload("res://scripts/combat_fx.gd")
 const AnimeHitRef = preload("res://scripts/anime_hit.gd")  # crit/finisher 5-step
 const SpellJuiceRef = preload("res://scripts/spell_juice.gd")  # juicy spell 8 beats
@@ -1423,6 +1424,12 @@ func _build_undergrowth() -> void:
 		Vector3(22, 13, 19), -0.35, 1, height_fn))
 	colliders.append_array(ReelRocks.scatter(self, Vector3.ZERO,
 		WORLD_RADIUS - 6.0, 36, 99, _forest_avoid, height_fn))
+	# Fern bushes: flowering clusters by the rock groups + field scatter
+	# (soft dressing, no colliders, blob shadows ground them).
+	Bushes.cluster(self, Vector3(24, 0, -40), 9, 6.5, 521, height_fn)
+	Bushes.cluster(self, Vector3(-30, 0, 24), 8, 6.0, 733, height_fn)
+	Bushes.scatter(self, Vector3.ZERO, WORLD_RADIUS - 8.0, 55, 17,
+		_forest_avoid, height_fn)
 
 
 ## One env-round category per deferred step (build_part in

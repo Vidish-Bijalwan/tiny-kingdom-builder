@@ -20,16 +20,16 @@ extends RefCounted
 ## blob-shadow MultiMesh.
 
 const ROOT_GREEN := Color(0.08, 0.34, 0.12)
-const MID_GREEN := Color(0.18, 0.62, 0.20)
-const TIP_LIME := Color(0.62, 0.90, 0.30)
-const TEAL_DEEP := Color(0.04, 0.40, 0.37)
+const MID_GREEN := Color(0.12, 0.48, 0.16)
+const TIP_LIME := Color(0.36, 0.74, 0.22)
+const TEAL_DEEP := Color(0.06, 0.46, 0.41)
 const TEAL_LIT := Color(0.10, 0.64, 0.53)
 const PINK := Color(0.98, 0.45, 0.68)
 const PINK_DEEP := Color(0.88, 0.24, 0.50)
 const YELLOW := Color(1.00, 0.80, 0.16)
 const YELLOW_DEEP := Color(0.95, 0.58, 0.08)
 const FLOWER_CORE := Color(1.00, 0.95, 0.75)
-const BLOB := Color(0.03, 0.10, 0.05, 0.42)
+const BLOB := Color(0.02, 0.07, 0.03, 0.50)
 
 const SHADER := """
 shader_type spatial;
@@ -50,7 +50,7 @@ void fragment() {
 	vec3 col = vc.rgb;
 	if (!FRONT_FACING) {
 		// Teal underside: deep in the skirt, lit teal at the crown.
-		col = mix(vec3(0.04, 0.40, 0.37), vec3(0.10, 0.64, 0.53),
+		col = mix(vec3(0.06, 0.46, 0.41), vec3(0.10, 0.64, 0.53),
 			clamp(ly, 0.0, 1.0));
 	}
 	ALBEDO = col;
@@ -144,53 +144,53 @@ static func face_count(mesh: Mesh, surface: int = 0) -> int:
 	return (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3
 
 
-## One fern frond: arched spine ribbon + paired tapered leaflets that
-## shrink toward the tip, each leaflet folded down along its midrib.
+## One fern frond: broad arched leaf ribbon with serrated edges and a
+## V-fold along the spine, so it reads as a solid lush leaf from every
+## angle (top bright lime, underside teal via the shader).
 static func _frond(st: Dictionary, rng: RandomNumberGenerator,
 		angle: float, base_y: float, length: float, lift: float,
 		droop: float, width: float, tint: Color) -> void:
 	var dir := Vector3(cos(angle), 0, sin(angle))
 	var side := Vector3(-sin(angle), 0, cos(angle))
-	var segs := 7
-	var pts: Array = []
+	var segs := 8
+	var spine: Array = []
+	var left: Array = []
+	var right: Array = []
+	var cols: Array = []
 	for i in segs + 1:
 		var t := float(i) / float(segs)
 		var y := base_y + sin(t * PI * 0.62) * lift - droop * t * t * t
-		pts.append(dir * (length * t) + Vector3(0, y, 0))
-	var n_up := (Vector3.UP + dir * 0.35).normalized()
+		var c := dir * (length * t) + Vector3(0, y, 0)
+		# Width profile: narrow root, broad middle, pointed tip;
+		# alternating pinch = fern serration.
+		var w := width * sin(PI * clampf(0.12 + t * 0.88, 0.0, 1.0))
+		if i % 2 == 1 and i < segs:
+			w *= 0.72
+		var fold := w * 0.45
+		spine.append(c)
+		left.append(c + side * w + Vector3(0, -fold, 0))
+		right.append(c - side * w + Vector3(0, -fold, 0))
+		cols.append(ROOT_GREEN.lerp(MID_GREEN, clampf(t * 1.5, 0.0, 1.0))
+			.lerp(TIP_LIME, clampf((t - 0.4) * 1.5, 0.0, 1.0)) * tint)
+	var n_up := (Vector3.UP + dir * 0.45).normalized()
 	for i in segs:
-		var t0 := float(i) / float(segs)
-		var t1 := float(i + 1) / float(segs)
-		var c0 := ROOT_GREEN.lerp(MID_GREEN, clampf(t0 * 1.6, 0.0, 1.0)) \
-			.lerp(TIP_LIME, clampf((t0 - 0.45) * 1.6, 0.0, 1.0)) * tint
-		var c1 := ROOT_GREEN.lerp(MID_GREEN, clampf(t1 * 1.6, 0.0, 1.0)) \
-			.lerp(TIP_LIME, clampf((t1 - 0.45) * 1.6, 0.0, 1.0)) * tint
-		var w0 := width * (1.0 - t0 * 0.75)
-		var w1 := width * (1.0 - t1 * 0.75)
-		# Spine ribbon.
-		_tri(st, pts[i] - side * w0 * 0.16, pts[i] + side * w0 * 0.16,
-			pts[i + 1], c0, c0, c1, n_up)
-		# Paired leaflets, angled back toward the root, V-folded.
-		if i >= 1:
-			var ll := w0 * rng.randf_range(0.9, 1.1)
-			for sgn in [-1.0, 1.0]:
-				var out: Vector3 = side * sgn
-				var tip_p: Vector3 = pts[i] + out * ll \
-					- dir * ll * 0.24 + Vector3(0, -ll * 0.16, 0)
-				var mid_a: Vector3 = pts[i] + out * ll * 0.52 \
-					+ dir * ll * 0.20 + Vector3(0, ll * 0.10, 0)
-				var mid_b: Vector3 = pts[i] + out * ll * 0.52 \
-					- dir * ll * 0.30 + Vector3(0, -ll * 0.02, 0)
-				var lc := c0.lerp(TIP_LIME, 0.35)
-				_tri(st, pts[i], mid_a, mid_b, c0, lc, lc, n_up)
-				_tri(st, mid_a, tip_p, mid_b, lc, c1, lc, n_up)
+		var edge0: Color = (cols[i] as Color).lerp(TIP_LIME, 0.18)
+		var edge1: Color = (cols[i + 1] as Color).lerp(TIP_LIME, 0.18)
+		_tri(st, spine[i], left[i], spine[i + 1],
+			cols[i], edge0, cols[i + 1], n_up)
+		_tri(st, left[i], left[i + 1], spine[i + 1],
+			edge0, edge1, cols[i + 1], n_up)
+		_tri(st, spine[i], spine[i + 1], right[i],
+			cols[i], cols[i + 1], edge0, n_up)
+		_tri(st, right[i], spine[i + 1], right[i + 1],
+			edge0, cols[i + 1], edge1, n_up)
 
 
 ## Dark core mound: hides the hollow centre, grounds the fronds.
 static func _core(st: Dictionary, rng: RandomNumberGenerator) -> void:
 	var sides := 10
-	var profile := [[-0.04, 0.34], [0.12, 0.32], [0.28, 0.25],
-		[0.40, 0.16]]
+	var profile := [[-0.04, 0.44], [0.14, 0.42], [0.32, 0.33],
+		[0.46, 0.20]]
 	var rings: Array = []
 	for r in profile.size():
 		var ring: Array = []
@@ -205,54 +205,56 @@ static func _core(st: Dictionary, rng: RandomNumberGenerator) -> void:
 	var dark := Color(0.04, 0.26, 0.16)
 	var lite := Color(0.08, 0.42, 0.22)
 	for r in rings.size() - 1:
-		var col := dark.lerp(lite, float(r) / float(rings.size() - 1))
+		var base_col := dark.lerp(lite, float(r) / float(rings.size() - 1))
 		for s in sides:
 			var s2 := (s + 1) % sides
-			var n := (Vector3.UP + (rings[r][s] as Vector3)
-				* Vector3(1, 0, 1)).normalized()
-			_tri(st, rings[r][s], rings[r + 1][s], rings[r][s2],
-				col, col, col, n)
-			_tri(st, rings[r][s2], rings[r + 1][s], rings[r + 1][s2],
-				col, col, col, n)
-	var top := Vector3(0, 0.50, 0)
+			var col := base_col * rng.randf_range(0.85, 1.18)
+			var a: Vector3 = rings[r][s]
+			var b: Vector3 = rings[r + 1][s]
+			var c: Vector3 = rings[r][s2]
+			var d: Vector3 = rings[r + 1][s2]
+			_tri(st, a, b, c, col, col, col,
+				(b - a).cross(c - a).normalized())
+			_tri(st, c, b, d, col, col, col,
+				(b - c).cross(d - c).normalized())
+	var top := Vector3(0, 0.58, 0)
 	var last: Array = rings[rings.size() - 1]
 	for s in sides:
 		_tri(st, last[s], top, last[(s + 1) % sides],
 			lite, lite, lite, Vector3.UP)
 
 
-## One flower: 5 petal triangles + pale core, facing `n`.
+## One blossom cluster: 5 chunky octahedron buds, pale tops, deep
+## bases — reads as flowers from every angle in the low-poly style.
+static func _bud(st: Dictionary, centre: Vector3, r: float,
+		petal: Color, deep: Color) -> void:
+	var top := centre + Vector3(0, r * 1.25, 0)
+	var bot := centre + Vector3(0, -r * 0.9, 0)
+	var ring: Array = []
+	for k in 4:
+		var a := TAU * float(k) / 4.0 + 0.4
+		ring.append(centre + Vector3(cos(a) * r, 0, sin(a) * r))
+	var apex_col := petal.lerp(FLOWER_CORE, 0.35)
+	for k in 4:
+		var k2 := (k + 1) % 4
+		var a: Vector3 = ring[k]
+		var b: Vector3 = ring[k2]
+		_tri(st, a, b, top, petal, petal, apex_col,
+			(b - a).cross(top - a).normalized())
+		_tri(st, a, bot, b, deep, deep, deep,
+			(bot - a).cross(b - a).normalized())
+
+
 static func _flower(st: Dictionary, centre: Vector3, n: Vector3,
 		size: float, petal: Color, deep: Color,
 		rng: RandomNumberGenerator) -> void:
-	var u := n.cross(Vector3.UP)
-	if u.length_squared() < 0.01:
-		u = Vector3.RIGHT
-	u = u.normalized()
-	var v := n.cross(u).normalized()
-	var spin := rng.randf() * TAU
-	var tips: Array = []
-	for k in 5:
-		var a := spin + TAU * float(k) / 5.0
-		tips.append(centre + (u * cos(a) + v * sin(a)) * size
-			+ n * size * 0.18)
-	for k in 5:
-		var k2 := (k + 1) % 5
-		var mid: Vector3 = centre + (tips[k] - centre) * 0.45 \
-			+ n * size * 0.30
-		_tri(st, centre + n * size * 0.22, mid, tips[k],
-			deep, petal, petal, n)
-		_tri(st, centre + n * size * 0.22, tips[k2],
-			centre + (tips[k2] - centre) * 0.45 + n * size * 0.30,
-			deep, petal, petal, n)
-	# Pale core knob.
-	var apex := centre + n * size * 0.55
-	for k in 5:
-		var k2 := (k + 1) % 5
-		_tri(st, centre + (tips[k] - centre) * 0.30 + n * size * 0.25,
-			apex,
-			centre + (tips[k2] - centre) * 0.30 + n * size * 0.25,
-			FLOWER_CORE, FLOWER_CORE, FLOWER_CORE, n)
+	_bud(st, centre + n * size * 0.3, size * 0.62, petal, deep)
+	for k in 4:
+		var a := rng.randf() * TAU
+		var off := Vector3(cos(a), rng.randf_range(-0.25, 0.3),
+			sin(a)) * size * 0.95
+		_bud(st, centre + off, size * rng.randf_range(0.38, 0.52),
+			petal, deep)
 
 
 ## Variant bush mesh. 0 plain · 1 pink · 2 yellow · 3 mixed.
@@ -268,9 +270,9 @@ static func bush_mesh(variant: int) -> Mesh:
 		_core(st, rng)
 		# layer: [count, base_y, length, lift, droop, leaflet width]
 		var layers := [
-			[12, 0.06, 0.96, 0.27, 0.44, 0.36],  # drooping skirt
-			[10, 0.20, 0.82, 0.50, 0.27, 0.32],  # mid fan
-			[8, 0.36, 0.60, 0.62, 0.09, 0.26],   # upright crown
+			[12, 0.06, 0.96, 0.27, 0.44, 0.21],  # drooping skirt
+			[10, 0.20, 0.82, 0.50, 0.27, 0.19],  # mid fan
+			[8, 0.36, 0.60, 0.62, 0.09, 0.16],   # upright crown
 		]
 		for li in layers.size():
 			var lay: Array = layers[li]
@@ -291,17 +293,17 @@ static func bush_mesh(variant: int) -> Mesh:
 		mesh.surface_set_material(0, material())
 		if var_i > 0:
 			var fst := _new_st()
-			var n_flowers := 20 if var_i < 3 else 24
+			var n_flowers := 12 if var_i < 3 else 15
 			for i in n_flowers:
 				var a := rng.randf() * TAU
-				var r := rng.randf_range(0.34, 0.80)
-				var y := rng.randf_range(0.42, 0.92) \
-					- r * rng.randf_range(0.1, 0.35)
+				var r := rng.randf_range(0.22, 0.58)
+				var y := 0.98 - r * rng.randf_range(0.45, 0.75) \
+					+ rng.randf_range(-0.05, 0.05)
 				var pos := Vector3(cos(a) * r, y, sin(a) * r)
 				var n := (Vector3(cos(a), 0, sin(a)) * 0.8
 					+ Vector3.UP).normalized()
 				var pink := var_i == 1 or (var_i == 3 and i % 2 == 0)
-				_flower(fst, pos, n, rng.randf_range(0.085, 0.12),
+				_flower(fst, pos, n, rng.randf_range(0.09, 0.13),
 					PINK if pink else YELLOW,
 					PINK_DEEP if pink else YELLOW_DEEP, rng)
 			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,
@@ -317,7 +319,7 @@ static func blob_mesh() -> Mesh:
 		return _blob_mesh
 	var st := _new_st()
 	var segs := 24
-	var rings := [[0.0, 0.42], [0.55, 0.34], [0.82, 0.16], [1.0, 0.0]]
+	var rings := [[0.0, 0.50], [0.55, 0.40], [0.82, 0.18], [1.0, 0.0]]
 	for r in rings.size() - 1:
 		var r0: float = rings[r][0]
 		var r1: float = rings[r + 1][0]

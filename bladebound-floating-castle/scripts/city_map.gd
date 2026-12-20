@@ -766,7 +766,7 @@ func _draw_labels(ci: CanvasItem) -> void:
 		[Vector2(298, -122), 16.0, 0.10]]     # NE across river
 	for i in mini(districts.size(), slots.size()):
 		_curved_text(ci, districts[i], _plaza + slots[i][0], _font_serif,
-			21, Color(0.24, 0.17, 0.10, 0.92), slots[i][1], 3.5,
+			19, Color(0.24, 0.17, 0.10, 0.92), slots[i][1], 2.5,
 			slots[i][2])
 	# Landmark + gate labels, small italic serif.
 	_text(ci, "Temple", _plaza + Vector2(-95, -132), _font_italic, 16,
@@ -798,17 +798,17 @@ func _draw_furniture(ci: CanvasItem) -> void:
 		ci.draw_circle(corner, 4.5, INK)
 		ci.draw_circle(corner, 1.8, PARCH)
 	# Title cartouche, top-left.
-	var box := Rect2(28, 26, 292, 86)
+	var box := Rect2(28, 26, 332, 86)
 	ci.draw_rect(box, Color(0.90, 0.82, 0.64))
 	ci.draw_rect(box, INK, false, 2.2)
 	ci.draw_rect(box.grow(-5), Color(0.35, 0.26, 0.15, 0.85), false, 1.0)
-	_text(ci, settlement_name.to_upper(), box.position + Vector2(150, 40),
+	_text(ci, settlement_name.to_upper(), box.position + Vector2(166, 40),
 		_font_title, 34, INK, HORIZONTAL_ALIGNMENT_CENTER)
 	_text(ci, "%s · Floor 1" % SETTLEMENTS[settlement_name]["sub"],
-		box.position + Vector2(150, 64), _font_italic, 16, INK_SOFT,
+		box.position + Vector2(166, 64), _font_italic, 15, INK_SOFT,
 		HORIZONTAL_ALIGNMENT_CENTER)
 	_text(ci, "surveyed seed %d" % seed_value,
-		box.position + Vector2(150, 81), _font_italic, 13,
+		box.position + Vector2(166, 81), _font_italic, 13,
 		Color(0.45, 0.36, 0.22, 0.85), HORIZONTAL_ALIGNMENT_CENTER)
 	_draw_compass(ci, Vector2(DESIGN.x - 82, 92), 46.0)
 	_draw_scale_bar(ci, Vector2(DESIGN.x - 252, DESIGN.y - 52))
