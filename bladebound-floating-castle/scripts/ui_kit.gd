@@ -3111,6 +3111,7 @@ static func default_bindings() -> Array:
 		["Ctrl / C", "Block"], ["E", "Interact / talk / pet"],
 		["4 / 5", "Drink HP / MP potion"], ["M", "World map (drag pan, "
 		+ "wheel zoom, click = waypoint, right-click clears)"],
+		["Tab / MMB swipe-down", "Main menu — circular categories, equipment, items (Lane U3)"],
 		["I", "Inventory"], ["K", "Skills"], ["J", "Quest log (new)"],
 		["H", "Whistle / mount / dismount horse (gallop = horse energy)"],
 		["W into cliff", "Climb handhold cliffs (stamina; Shift fast, Space leap)"],

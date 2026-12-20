@@ -6,6 +6,9 @@ extends Node3D
 ##           Space jump · Left-click sword combo · E interact (doors/portal)
 ##           Sword skills: 1 Ember Blade · 2 Glacial Arc · 3 Storm Edge · F Dash Slash
 ##           Mouse look (can look up at sky) · hold Right-mouse aim · wheel zoom · R restart
+##           Main menu (Lane U3): Tab or middle-mouse swipe-down — circular
+##           categories, equipment body diagram, items/weight, battle results
+##           (M stays the world map; Tab was the free key — see docs/MENU-EQUIPMENT.md)
 ##           Traversal (Lane T3): W into handhold cliffs climb (stamina) · V/hold-Space
 ##           glider · X grapple anchors · H horse (whistle/mount) · E boat/cart/shrines
 ##           (attune to unlock, gold to fast-travel) · Ctrl/C dive while swimming
@@ -47,6 +50,9 @@ const EnemyAIRef = preload("res://scripts/enemy_ai.gd")  # Lane R2 combat/AI fee
 const BBDungeonRef = preload("res://scripts/dungeon.gd")  # Lane S2 Labyrinth Tower interior
 const TraversalRef = preload("res://scripts/traversal.gd")  # Lane T3 traversal/transport
 const BBStoryRef = preload("res://scripts/story.gd")  # Lane T2 story/quests depth
+const BBSurvivalRef = preload("res://scripts/survival.gd")  # Lane U1 survival/status
+const BBPvpRef = preload("res://scripts/pvp_duels.gd")  # Lane U2 cursors/havens/duels/law
+const BBMenuEquipmentRef = preload("res://scripts/menu_equipment.gd")  # Lane U3 gesture menu/equipment/results
 # Round-4 integration state (surface/calendar/clock/dive/floor edge).
 var surface_fx
 var calendar
@@ -303,6 +309,10 @@ var dungeon
 var tower_door_pos := Vector3(30, 0, -47.4)  # floor-1 tower door (+Z face)
 # Lane T2 story state: flags/choices/factions/NPC schedules/dialogue.
 var story
+var survival  # Lane U1: hunger/fatigue/status/limbs/crystals (survival.gd)
+var _sleep_timer := -1.0  # >=0 while the sleep fade runs
+var _sleep_result: Dictionary = {}
+var _sleep_applied := false
 var standing_screen: Control
 # Lane T3 traversal/transport state (rules + visuals in traversal.gd).
 var traversal
@@ -331,6 +341,26 @@ var _splash_timer := 0.0
 # Lane R3: housing / guild / friends / controller.
 var housing
 var social
+# Lane U2: colour cursors / safe havens / NPC duels / crime / wardens+jail.
+var pvp  # BBPvpRef instance (rules+state; this file owns nodes/HP/UI)
+var guards: Array = []  # {node, anim, label, diamond, name, hp, max_hp, cursor, home, patrol, wp, attack_cd, respawn}
+var _villager_seq := 0
+var _player_diamond: MeshInstance3D
+var _cursor_chip: Label
+var _haven_banner: Label
+var _haven_banner_timer := 0.0
+var _duel_banner: Label
+var _duel_banner_timer := 0.0
+var _duel_panel: Panel
+var _duel_panel_title: Label
+var _duel_target: Dictionary = {}
+var _law_panel: Panel
+var _law_panel_body: Label
+var _ward_msg_cd := 0.0
+const LOCKUP_POS := Vector3(12, 0, -6)
+const VILLAGER_NAMES := ["Bram Alder", "Sella Moss", "Corin Vale", "Tamsin Reed",
+	"Hollis Fern", "Mira Quill", "Odo Bramble", "Fenna Lark", "Rurik Stone",
+	"Alma Thistledown", "Joss Marrow", "Petra Wren"]
 var housing_screen: Control
 var guild_screen: Control
 var friends_screen: Control
@@ -355,6 +385,11 @@ var stats := {"kills": 0, "villain_kills": 0, "boss_kills": 0, "gold_earned": 0,
 	"level": 1, "floor": 1, "deaths": 0, "pets": 0, "quests_done": 0,
 	"playtime_sec": 0.0, "distance_m": 0.0, "max_combo": 0}
 var inventory := {"hp_potion": 2, "mp_potion": 2}
+# Lane U3: gesture main menu / equipment / battle results state.
+var menu_screen: Control
+var menu_appraised: Dictionary = {}  # slot_id -> bool (saved)
+var battle_tracker = BBMenuEquipmentRef.BattleTracker.new()
+var _mmb_swipe_y := -1.0  # >=0 while middle-mouse held (swipe-down gesture)
 var _mat_cache := {}
 var _minimap_timer := 0.0
 var _weather_timer := 0.0
@@ -539,8 +574,22 @@ func _init_swarm_systems() -> void:
 	colliders.append_array(traversal.colliders)
 	traversal.build_hud(hud_layer)
 	glider_node = traversal.build_glider(player)
-	_chat_system("Quest log [J] · Standing & story [Y] · Stall [B] · Trade contract [T] · Pause [Esc] · Help [F1]")
+	_chat_system("Main menu [Tab] · Quest log [J] · Standing & story [Y] · Stall [B] · Trade contract [T] · Pause [Esc] · Help [F1]")
 	_chat_system("Traversal: climb handhold cliffs [W] · glider [V] · grapple [X] · horse [H] · boat/cart/shrines [E]")
+	# Lane U1: survival/status layer + compact meters under the player
+	# frame, cooking pots on the authored campfires, starter kit so a
+	# new climber can eat/cure/camp before the first shop visit.
+	survival = BBSurvivalRef.new()
+	add_child(survival)
+	survival.build_hud(hud_layer)
+	survival.build_world(self,
+		func(x: float, z: float) -> float: return Terrain.height(x, z))
+	for starter in [["bread_loaf", 2], ["apple_sky", 1], ["antidote", 1],
+			["splint", 1], ["bedroll", 1]]:
+		if int(inventory.get(starter[0], 0)) <= 0:
+			inventory[starter[0]] = int(starter[1])
+	_chat_system("Survival: eat [6] · elixir [N] · cure [7] · heal crystal [8] · teleport crystal [9] · repair [0] · bedroll [Z] · status [P] · cook [E] at campfires · sleep [E] at the Tavern bed")
+	_init_pvp()  # Lane U2 (after hud/ui layers + adventurers exist)
 
 
 func _mod(key: String) -> float:
@@ -1337,7 +1386,7 @@ func _check_fall_death() -> void:
 		player_hp = 1.0
 		hurt_cooldown = 0.0
 		blocking = false
-		_hurt_player(9999.0, Vector3.UP)
+		_hurt_player(9999.0, Vector3.UP, "fall")
 		_show_message("You fell from the castle edge. Press R to respawn.")
 
 
@@ -2028,15 +2077,19 @@ func _onboard_kill() -> void:
 
 # ---- Loot + XP orbs ----------------------------------------------------------
 
-func _drop_loot(pos: Vector3, enemy: Dictionary) -> void:
+func _drop_loot(pos: Vector3, enemy: Dictionary) -> Dictionary:
 	var gold_amount := randi_range(4, 11) + (40 if enemy.boss else 0)
+	var items: Array = []
 	_spawn_loot(pos, "gold", gold_amount)
 	if enemy.boss or randf() < 0.4:
 		_spawn_loot(pos + Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)), "gem", 22)
+		items.append("Sky Gem")
 	if enemy.boss or randf() < 0.16:
 		_spawn_loot(pos + Vector3(randf_range(-1.4, 1.4), 0, randf_range(-1.4, 1.4)),
 			"potion", 55)
+		items.append("Potion")
 	_play_sfx("loot_drop")
+	return {"gold": gold_amount, "items": items}  # Lane U3 battle results
 
 
 func _spawn_loot(pos: Vector3, kind: String, amount: int) -> void:
@@ -2162,7 +2215,8 @@ func _collect_loot(item: Dictionary) -> void:
 			gold += item.amount
 			stats.gold_earned = int(stats.gold_earned) + int(item.amount)
 			player_hp = minf(player_max_hp, player_hp + 6.0)
-			_show_message("Meat & hide sold for %d gold. (+6 HP snack)" % item.amount)
+			inventory["raw_meat"] = int(inventory.get("raw_meat", 0)) + 1
+			_show_message("Hide sold for %d gold. Raw meat kept — cook at a campfire [E]." % item.amount)
 			_play_sfx("loot_coin", 0.9)
 	_burst(player.position + Vector3(0, 1.2, 0), Color(1.0, 0.9, 0.5))
 	_update_hud()
@@ -2208,7 +2262,7 @@ func _update_xp_orbs(delta: float) -> void:
 
 func _add_xp(amount: int) -> void:
 	var rested := rested_xp_mult if elapsed < rested_until else 1.0
-	xp += int(round(float(amount) * _mod("xp_mult") * rested))
+	xp += int(round(float(amount) * _mod("xp_mult") * rested * (survival.xp_mult() if survival else 1.0)))
 	while xp >= xp_next:
 		xp -= xp_next
 		level += 1
@@ -2391,6 +2445,22 @@ func _nearest_interact() -> Dictionary:
 		var d_ret: float = player.position.distance_to(floor_zones[floor_num].return_pos)
 		if d_ret < 3.6:
 			best = {"kind": "return", "prompt": "[E] Return to Floor 1 town"}
+	# Lane U1: campfire cooking + Tavern inn bed.
+	if survival and not mounted and climbing.is_empty():
+		var fire: Dictionary = survival.nearest_campfire(player.position, 3.6)
+		if not fire.is_empty() and float(fire.dist) < best_dist:
+			best_dist = float(fire.dist)
+			best = {"kind": "campfire",
+				"prompt": "[E] Cook at the campfire · [Z] sleep here"}
+		for inn_house in houses:
+			if inn_house.name != "Tavern":
+				continue
+			var bed_pos := _house_world(inn_house, Vector3(3.2, 0, -3.0))
+			var d_bed: float = player.position.distance_to(bed_pos)
+			if d_bed < 3.4 and d_bed < best_dist:
+				best_dist = d_bed
+				best = {"kind": "inn_bed",
+					"prompt": "[E] Sleep at the inn — Proper Bed 25g (Shift+E suite 60g)"}
 	# Lane N2 quest givers: available = accept, complete = turn in,
 	# active talk objective at this giver = talk. Radius 4.2 m; priority
 	# over doors/vendors at the same spot (accept/turn-in first, then
@@ -2400,6 +2470,12 @@ func _nearest_interact() -> Dictionary:
 			or str(quest_target.get("action", "")) != "talk_only"):
 		best = quest_target
 		best_dist = 0.0
+	# Lane U2: challenge a nearby adventurer (quest/door/shop prompts win).
+	if best.is_empty() and pvp and not pvp.duel_busy():
+		var rival := _nearest_adventurer(BBPvpRef.DUEL_RANGE)
+		if not rival.is_empty():
+			best = {"kind": "duel", "npc": rival,
+				"prompt": "[E] Challenge %s (Lv%d) to a duel" % [rival.name, int(rival.level)]}
 	# E4 harvest nodes only win when nothing else is in reach, so doors,
 	# vendors and animals keep priority on the shared E key.
 	if best.is_empty() and ecosystem:
@@ -2723,6 +2799,26 @@ func _interact() -> void:
 			var gate: Dictionary = target.gate
 			gate.target = 0.0 if gate.target > 0.5 else 1.0
 			_play_sfx("door_open_1", 0.8)
+		"duel":
+			_open_duel_panel(target.npc)
+		"campfire":
+			var cooked: Dictionary = survival.cook_best(inventory)
+			_show_message(str(cooked.get("msg", "")))
+			if bool(cooked.get("ok", false)):
+				_add_xp(int(cooked.get("xp", 0)))
+				_play_sfx("loot_potion", 0.8)
+				_burst(player.position + Vector3(0, 1.2, 0),
+					Color(1.0, 0.65, 0.3))
+				_chat_system(str(cooked.msg) + " Eat it with [6].")
+			_update_hud()
+		"inn_bed":
+			var tier := "inn_suite" if Input.is_key_pressed(KEY_SHIFT) \
+				else ("inn_bed" if gold >= 25 else "inn_floor")
+			var slept: Dictionary = survival.sleep(tier, gold, inventory)
+			if bool(slept.get("ok", false)):
+				_begin_sleep(slept)
+			else:
+				_show_message(str(slept.get("msg", "Cannot sleep.")))
 		"harvest":
 			_harvest_env()
 		"animal":
@@ -3877,15 +3973,17 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 	glow_mats.append(spire_crystal.mesh.material)
 	# Silver palace guards flanking the stairs.
 	for gx in [-9.5, 9.5]:
-		_spawn_guard(centre + Vector3(gx, 3.8, -14))
+		_spawn_guard(centre + Vector3(gx, 3.8, -14),
+			"Warden %s" % ("Bastion" if gx < 0 else "Rampart"))
 	_build_plaque(centre + Vector3(7, 3.8, -12),
 		{"name": "The Gilded Throne", "lore": villages[4].lore})
 
 
-func _spawn_guard(pos: Vector3) -> void:
+func _spawn_guard(pos: Vector3, guard_name := "Town Warden",
+		patrol: Array = []) -> Dictionary:
 	var path := "res://assets/characters/Knight.glb"
 	if not ResourceLoader.exists(path):
-		return
+		return {}
 	var node := Node3D.new()
 	node.position = pos
 	node.rotation.y = PI
@@ -3899,7 +3997,25 @@ func _spawn_guard(pos: Vector3) -> void:
 	if anim and anim.has_animation("Idle"):
 		anim.get_animation("Idle").loop_mode = Animation.LOOP_LINEAR
 		anim.play("Idle")
-	colliders.append({"pos": pos, "radius": 0.45})
+	var label := Label3D.new()
+	label.text = "◆ %s" % guard_name
+	label.font_size = 40
+	label.pixel_size = 0.0052
+	label.modulate = BBPvpRef.cursor_color("green")
+	label.outline_size = 8
+	label.outline_modulate = Color(0, 0, 0, 0.85)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.position = Vector3(0, 2.35, 0)
+	node.add_child(label)
+	var guard := {"node": node, "anim": anim, "label": label,
+		"diamond": _make_cursor_diamond(node, 2.78), "name": guard_name,
+		"hp": 240.0, "max_hp": 240.0, "cursor": "green", "home": pos,
+		"patrol": patrol, "wp": 0, "attack_cd": 0.0, "respawn": 0.0,
+		"kind": "guard"}
+	guards.append(guard)
+	if patrol.is_empty():
+		colliders.append({"pos": pos, "radius": 0.45})
+	return guard
 
 
 func _spawn_villager(pos: Vector3, home: Vector3) -> void:
@@ -3924,13 +4040,42 @@ func _spawn_villager(pos: Vector3, home: Vector3) -> void:
 			if anim.has_animation(loop_name):
 				anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 		anim.play("Idle")
+	_villager_seq += 1
+	var vname: String = VILLAGER_NAMES[(_villager_seq - 1) % VILLAGER_NAMES.size()]
+	var label := Label3D.new()
+	label.text = "◆ %s" % vname
+	label.font_size = 38
+	label.pixel_size = 0.005
+	label.modulate = BBPvpRef.cursor_color("green")
+	label.outline_size = 8
+	label.outline_modulate = Color(0, 0, 0, 0.85)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.position = Vector3(0, 2.15, 0)
+	node.add_child(label)
 	villagers.append({"node": node, "anim": anim, "home": home,
-		"target": pos, "wait": randf_range(1.0, 4.0)})
+		"target": pos, "wait": randf_range(1.0, 4.0), "name": vname,
+		"label": label, "diamond": _make_cursor_diamond(node, 2.55),
+		"hp": 70.0, "max_hp": 70.0, "cursor": "green", "respawn": 0.0,
+		"kind": "villager"})
 
 
 func _update_villager(villager: Dictionary, delta: float) -> void:
 	var node: Node3D = villager.node
+	if float(villager.get("respawn", 0.0)) > 0.0:
+		villager.respawn -= delta
+		if villager.respawn <= 0.0:
+			_revive_npc(villager)
+		return
 	if node.position.distance_to(player.position) > 130.0:
+		return
+	# Townsfolk flee an orange/red cursor.
+	if pvp and pvp.crime != "" and node.position.distance_to(player.position) < 13.0:
+		var away: Vector3 = node.position - player.position
+		away.y = 0
+		node.position += away.normalized() * 3.6 * delta
+		node.position.y = Terrain.ground_height(node.position.x, node.position.z, node.position.y)
+		node.rotation.y = lerp_angle(node.rotation.y, atan2(away.x, away.z), 1.0 - exp(-6.0 * delta))
+		_play_anim(villager.anim, "Running_A", 0.9)
 		return
 	# Lane T2 schedule: work by day, plaza midday/dusk, home at night
 	# (indoors + hidden once they reach their door asleep).
@@ -4308,6 +4453,14 @@ func _update_player_projectiles(delta: float) -> void:
 					Color(0.9, 0.95, 1.0))
 				proj.ttl = 0.0
 				break
+		if proj.ttl > 0.0:
+			for npc in _all_npcs():
+				if float(npc.get("respawn", 0.0)) > 0.0:
+					continue
+				if proj.node.position.distance_to(npc.node.position + Vector3(0, 1.4, 0)) < 1.15:
+					_hit_npc(npc, proj.damage)
+					proj.ttl = 0.0
+					break
 		if proj.ttl <= 0.0:
 			player_projectiles.erase(proj)
 			proj.node.queue_free()
@@ -4319,6 +4472,12 @@ func _update_enemy_projectiles(delta: float) -> void:
 		proj.node.position += proj.vel * delta
 		if proj.node.position.distance_to(player.position + Vector3(0, 1.3, 0)) < 0.85:
 			_hurt_player(proj.damage, proj.vel)
+			if survival and proj.has("effect") and not dead \
+					and randf() < float(proj.get("effect_chance", 0.4)):
+				survival.apply_effect(str(proj.effect),
+					float(proj.get("effect_sec", 3.0)))
+				_show_message("%s! Antidote/cure [7], status [P]."
+					% str(BBSurvivalRef.EFFECTS[str(proj.effect)].name))
 			proj.ttl = 0.0
 		if proj.ttl <= 0.0:
 			enemy_projectiles.erase(proj)
@@ -4343,6 +4502,247 @@ func _drink_potion(kind: String) -> void:
 	else:
 		_show_message("No %s potion to drink (or already full)." % kind.to_upper())
 	_update_hud()
+
+
+# ---- Lane U1: survival / status ---------------------------------------------
+## Per-frame hunger/fatigue/status tick + sleep fade state machine.
+## Poison/starvation floor HP at 1 (survival disables, enemies kill).
+func _update_survival(delta: float) -> void:
+	if not survival:
+		return
+	if _sleep_timer >= 0.0:
+		_sleep_timer += delta
+		var fade := 0.0
+		if _sleep_timer < 0.8:
+			fade = _sleep_timer / 0.8
+		elif _sleep_timer < 1.7:
+			fade = 1.0
+			if not _sleep_applied:
+				_sleep_applied = true
+				_apply_sleep_result()
+		elif _sleep_timer < 2.5:
+			fade = 1.0 - (_sleep_timer - 1.7) / 0.8
+		else:
+			_sleep_timer = -1.0
+			_sleep_result = {}
+			_sleep_applied = false
+		survival.set_sleep_fade(fade)
+	if game_state == "playing" and not dead and _sleep_timer < 0.0:
+		var night := time_of_day < 0.24 or time_of_day > 0.76
+		var combat := false
+		for foe in enemies:
+			if is_instance_valid(foe.node) and foe.node.position.distance_to(
+					player.position) < 13.0:
+				combat = true
+				break
+		var events: Dictionary = survival.tick(delta, {
+			"sprinting": _smoothed_speed > 7.2 and not mounted,
+			"in_combat": combat,
+			"exerting": not climbing.is_empty() or gliding
+				or swim_depth_now >= 0.55,
+			"resting": mounted or not active_vehicle.is_empty(),
+			"night": night})
+		var hp_delta := float(events.get("hp_delta", 0.0))
+		if hp_delta < 0.0:
+			player_hp = maxf(1.0, player_hp + hp_delta)
+			hurt_flash_alpha = maxf(hurt_flash_alpha, 0.22)
+		elif hp_delta > 0.0:
+			player_hp = minf(player_max_hp, player_hp + hp_delta)
+		mana = clampf(mana + float(events.get("mp_delta", 0.0)),
+			0.0, mana_max)
+		for msg in events.get("messages", []):
+			_show_message(str(msg))
+			_chat_system(str(msg))
+	if survival.hud_visible():
+		survival.refresh_hud(
+			float(BBEconomyDepthRef.gear(economy_state, "weapon").durability),
+			float(BBEconomyDepthRef.gear(economy_state, "armour").durability))
+
+
+func _apply_sleep_result() -> void:
+	var res := _sleep_result
+	if res.is_empty():
+		return
+	gold = int(res.get("gold", gold))
+	player_hp = maxf(player_hp,
+		player_max_hp * float(res.get("hp_frac", 1.0)))
+	mana = maxf(mana, mana_max * float(res.get("mp_frac", 1.0)))
+	stamina = stamina_max
+	exhausted = false
+	var wake := float(res.get("wake_time", BBSurvivalRef.WAKE_TIME))
+	if calendar:
+		calendar.advance_minutes(
+			BBSurvivalRef.minutes_until_wake(time_of_day))
+	time_of_day = wake
+	_show_message(str(res.get("msg", "You wake rested.")))
+	_chat_system(str(res.get("msg", "You wake rested."))
+		+ " Food %d%% · Rest %d%%." % [int(round(survival.hunger)),
+			int(round(survival.fatigue))])
+	_play_sfx("levelup", 0.8)
+	_update_hud()
+
+
+## Start the sleep fade for an already-validated survival.sleep result.
+func _begin_sleep(result: Dictionary) -> void:
+	_sleep_result = result
+	_sleep_timer = 0.0
+	_sleep_applied = false
+	move_velocity = Vector3.ZERO
+	_show_message("You close your eyes...")
+
+
+func _survival_sleep_bedroll() -> void:
+	if not survival or dead or _sleep_timer >= 0.0:
+		return
+	if dungeon and dungeon.active:
+		_show_message("No sleeping in the Labyrinth Tower. Teleport crystal [9] escapes.")
+		return
+	if not inside_house.is_empty():
+		_show_message("Indoors — sleep at the Tavern bed [E], or camp outside [Z].")
+		return
+	if mounted or not active_vehicle.is_empty() or not climbing.is_empty() \
+			or gliding or not grappling.is_empty():
+		_show_message("Not while travelling. Dismount / land first.")
+		return
+	for foe in enemies:
+		if is_instance_valid(foe.node) and foe.node.position.distance_to(
+				player.position) < 24.0:
+			_show_message("Too dangerous to sleep — enemies are near!")
+			return
+	var camp: bool = not survival.nearest_campfire(player.position, 4.2).is_empty()
+	var result: Dictionary = survival.sleep(
+		"bedroll_campfire" if camp else "bedroll", gold, inventory)
+	if not bool(result.get("ok", false)):
+		_show_message(str(result.get("msg", "Cannot sleep.")))
+		return
+	var ground := Terrain.ground_height(player.position.x,
+		player.position.z, player.position.y)
+	survival.place_bedroll(self,
+		Vector3(player.position.x, ground, player.position.z),
+		player.rotation.y)
+	_begin_sleep(result)
+
+
+func _survival_eat() -> void:
+	var result: Dictionary = survival.eat_best(inventory)
+	_show_message(str(result.get("msg", "")))
+	if bool(result.get("ok", false)):
+		player_hp = minf(player_max_hp,
+			player_hp + float(result.get("instant_hp", 0.0)))
+		mana = minf(mana_max, mana + float(result.get("instant_mp", 0.0)))
+		_play_anim(player_anim, "Spellcast_Raise", 1.1)
+		_play_sfx("loot_potion", 0.85)
+		_burst(player.position + Vector3(0, 1.5, 0),
+			Color(1.0, 0.7, 0.35))
+	_update_hud()
+
+
+func _survival_elixir() -> void:
+	var result: Dictionary = survival.drink_elixir(inventory)
+	_show_message(str(result.get("msg", "")))
+	if bool(result.get("ok", false)):
+		_play_sfx("loot_potion", 1.25)
+		_burst(player.position + Vector3(0, 1.6, 0),
+			Color(0.8, 0.6, 1.0))
+	_update_hud()
+
+
+func _survival_cure() -> void:
+	var result: Dictionary = survival.field_cure(inventory)
+	_show_message(str(result.get("msg", "")))
+	if bool(result.get("ok", false)):
+		_play_sfx("loot_potion", 1.05)
+		_burst(player.position + Vector3(0, 1.4, 0),
+			Color(0.55, 1.0, 0.6))
+	_update_hud()
+
+
+func _survival_heal_crystal() -> void:
+	var result: Dictionary = survival.use_healing_crystal(inventory)
+	_show_message(str(result.get("msg", "")))
+	if bool(result.get("ok", false)):
+		player_hp = player_max_hp * float(result.get("hp_frac", 1.0))
+		_play_anim(player_anim, "Spellcast_Raise", 1.2)
+		_play_sfx("levelup", 1.1)
+		_burst(player.position + Vector3(0, 1.6, 0),
+			Color(0.5, 1.0, 0.65))
+		_chat_system(str(result.msg))
+	_update_hud()
+
+
+func _survival_teleport_crystal() -> void:
+	var result: Dictionary = survival.use_teleport_crystal(inventory)
+	_show_message(str(result.get("msg", "")))
+	if not bool(result.get("ok", false)):
+		return
+	_burst(player.position + Vector3(0, 1.5, 0), Color(0.55, 0.85, 1.0))
+	if dungeon and dungeon.active:
+		_clear_dungeon_enemies()
+		dungeon.exit()
+	climbing = {}
+	grappling = {}
+	active_vehicle = {}
+	mounted = false
+	gliding = false
+	player.position = Vector3(0, Terrain.ground_height(0, 27, 0), 27)
+	player.rotation.y = PI
+	cam_yaw = 0.0
+	cam_pos = Vector3.ZERO
+	move_velocity = Vector3.ZERO
+	vertical_vel = 0.0
+	grounded = true
+	_play_sfx("levelup", 0.9)
+	_burst(player.position + Vector3(0, 1.6, 0), Color(0.55, 0.85, 1.0))
+	_chat_system(str(result.msg))
+	_update_hud()
+	_update_minimap()
+
+
+## [0] field-repair the most worn of weapon / armour / bedroll with
+## one repair kit (economy_depth owns gear numbers; bedroll is ours).
+func _field_repair() -> void:
+	var weapon_dur := float(
+		BBEconomyDepthRef.gear(economy_state, "weapon").durability)
+	var armour_dur := float(
+		BBEconomyDepthRef.gear(economy_state, "armour").durability)
+	var bedroll_dur: float = float(survival.bedroll_condition) \
+		if int(inventory.get("bedroll", 0)) > 0 else 100.0
+	var worst := minf(weapon_dur, minf(armour_dur, bedroll_dur))
+	if worst > 99.0:
+		_show_message("Gear is pristine — nothing to repair.")
+		return
+	if int(inventory.get("repair_kit", 0)) <= 0:
+		_show_message("No repair kit carried (smithy / pinehollow / craft one).")
+		return
+	if bedroll_dur <= weapon_dur and bedroll_dur <= armour_dur:
+		inventory["repair_kit"] = int(inventory["repair_kit"]) - 1
+		if int(inventory["repair_kit"]) <= 0:
+			inventory.erase("repair_kit")
+		survival.bedroll_condition = clampf(
+			survival.bedroll_condition + 55.0, 0.0, 100.0)
+		_show_message("Bedroll patched to %d%%."
+			% int(round(survival.bedroll_condition)))
+	else:
+		var track := "weapon" if weapon_dur <= armour_dur else "armour"
+		var tier := weapon_tier if track == "weapon" else armor_tier
+		var result: Dictionary = BBEconomyDepthRef.apply_repair(
+			economy_state, track, tier, gold, inventory, true)
+		_show_message(str(result.get("msg", "Repair failed.")))
+		if not bool(result.get("ok", false)):
+			return
+	_play_sfx("hit_metal", 0.8)
+	_update_hud()
+
+
+func _toggle_survival_panel() -> void:
+	if not survival:
+		return
+	var open: bool = survival.toggle_panel(inventory,
+		float(BBEconomyDepthRef.gear(economy_state, "weapon").durability),
+		float(BBEconomyDepthRef.gear(economy_state, "armour").durability))
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open \
+		else Input.MOUSE_MODE_CAPTURED
+	_refresh_panel_hud()
 
 
 func _clear_waypoint() -> void:
@@ -4559,7 +4959,9 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			core.mesh.material = _emissive(data.accent, 2.6)
 			enemy_projectiles.append({"node": orb,
 				"vel": (player.position + Vector3(0, 1.3, 0) - orb.position).normalized() * 17.0,
-				"damage": enemy.damage, "ttl": 3.0})
+				"damage": enemy.damage, "ttl": 3.0,
+				"effect": "paralysis" if data.id == "ice_lich" else "poison",
+				"effect_chance": 0.40, "effect_sec": 2.2 if data.id == "ice_lich" else 10.0})
 		"orc_brute", "gargoyle", "tree_ent":
 			_play_sfx("fireball_impact", 0.65)
 			shake = minf(shake + 0.8, 1.0)
@@ -4572,6 +4974,9 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			_play_anim(enemy.anim, "1H_Melee_Attack_Stab", 1.6)
 			_play_sfx("dash_slash", 1.2)
 			_hurt_player(enemy.damage * 0.85, to_player)
+			if survival and randf() < 0.45 and not dead:
+				survival.apply_effect("dazed", 5.0)
+				_show_message("The Skull Mask's stab leaves you DAZED!")
 		"dark_knight":
 			# Dash combo straight at the player.
 			enemy.node.position += to_player.normalized() * minf(dist - 1.6, 7.0)
@@ -4615,7 +5020,9 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 				_box(self, player.position + Vector3(cos(a) * 1.2, 0.7, sin(a) * 1.2),
 					Vector3(0.3, 1.5, 0.3), Color(0.36, 0.25, 0.16))
 			snare_timer = 2.2
-			_show_message("Roots snare your feet!")
+			if survival:
+				survival.apply_effect("paralysis", 1.6)
+			_show_message("Roots snare and paralyse you!")
 			if dist < 7.0:
 				_hurt_player(enemy.damage * 0.7, to_player)
 		"lava_knight":
@@ -4638,8 +5045,15 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 				_hurt_player(enemy.damage, to_player)
 
 
-func _hurt_player(amount: float, from_dir: Vector3) -> void:
+func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
 	if dead or hurt_cooldown > 0.0 or dash_timer > 0.0:
+		return
+	# Lane U2 haven ward: no HP is lost in a safe haven. Consented duel
+	# hits and the castle-edge fall are the only exceptions.
+	if pvp and pvp.in_safe and source not in ["duel", "fall"]:
+		if _ward_msg_cd <= 0.0:
+			_ward_msg_cd = 2.5
+			_show_message("The %s haven ward turns the blow aside — no HP lost here." % pvp.safe_name)
 		return
 	if dodge_timer > 0.0 and CombatFXRef.dodge_invulnerable(0.42 - dodge_timer):
 		var pd: Dictionary = CombatFXRef.perfect_dodge(0.42 - dodge_timer)
@@ -4689,7 +5103,8 @@ func _hurt_player(amount: float, from_dir: Vector3) -> void:
 			CombatFXRef.block_spark(self, player.position + Vector3(0, 1.4, 0), -from_dir)
 			if audio:
 				audio.play_block()
-		stamina = maxf(0.0, stamina - 12.0)
+		stamina = maxf(0.0, stamina - (survival.block_stamina_cost(12.0) if survival else 12.0))
+		BBEconomyDepthRef.wear_gear(economy_state, "armour", 0.40)  # U1: blocks wear gear
 		_play_anim(player_anim, "Block_Hit", 1.5)
 		_play_sfx("hit_metal", 1.15)
 		_burst(player.position + Vector3(0, 1.4, 0), Color(1.0, 0.9, 0.55))
@@ -4704,13 +5119,30 @@ func _hurt_player(amount: float, from_dir: Vector3) -> void:
 	var _ward: Dictionary = BBEconomyDepthRef.enchant_effect(economy_state, "armour")
 	dealt = maxf(1.0, dealt - float(BBEconomyRef.UPGRADE_TIERS[clampi(armor_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].defense_bonus) * BBEconomyDepthRef.gear_effectiveness(economy_state, "armour") - (float(_ward.value) if str(_ward.stat) == "ward_flat" else 0.0))
 	BBEconomyDepthRef.wear_gear(economy_state, "armour", 0.5)
+	if survival:
+		dealt = maxf(1.0, dealt * survival.damage_taken_mult())
+	var _hp_before := player_hp
 	player_hp -= dealt
+	battle_tracker.record_damage_taken(elapsed, dealt)  # Lane U3
+	if pvp and source == "duel" and pvp.duel_active():
+		player_hp = BBPvpRef.clamp_duel_hp(str(pvp.duel.mode), player_hp,
+			player_max_hp, pvp.in_safe)
+		if BBPvpRef.duel_decided(str(pvp.duel.mode), _hp_before, player_hp,
+				player_max_hp, pvp.in_safe):
+			_finish_duel("opponent", "You yielded the %s duel." % BBPvpRef.mode_label(str(pvp.duel.mode)))
+	if survival and source not in ["duel", "fall"] and player_hp > 0.0:
+		var injury: Dictionary = survival.on_hurt(dealt, blocking)
+		for injury_msg in injury.get("messages", []):
+			_show_message(str(injury_msg))
+			_chat_system(str(injury_msg))
 	knockback_vel = from_dir.normalized() * (2.0 if blocking else 5.5)
 	_damage_number(player.position + Vector3(0, 2.7, 0), dealt, Color(1.0, 0.35, 0.3))
 	_burst(player.position + Vector3(0, 1.3, 0), Color(0.95, 0.3, 0.25))
 	if player_hp <= 0.0:
 		player_hp = 0.0
 		dead = true
+		if pvp and pvp.duel_busy():
+			_finish_duel("opponent", "Death ends the duel.")
 		stats.deaths = int(stats.deaths) + 1
 		_play_anim(player_anim, "Death_A")
 		if not death_screen:
@@ -4837,6 +5269,10 @@ func _update_animals(delta: float) -> void:
 			if animal.timer <= 0.0:
 				animal.timer = 1.25
 				_hurt_player(9.0, to_player)
+				if survival and str(data.species) == "Wolf" \
+						and randf() < 0.22 and not dead:
+					survival.apply_effect("poison", 10.0)
+					_show_message("Wolf bite festers — POISONED! Antidote [7].")
 		elif dist < 6.5 and animal.state != "graze":
 			move_dir = -to_player.normalized()
 			speed = data.speed
@@ -5204,10 +5640,10 @@ func _spawn_adventurers() -> void:
 		model.scale = Vector3.ONE * SC.scale_for(path, SC.ADVENTURER_H)
 		node.add_child(model)
 		var label := Label3D.new()
-		label.text = "%s\nLv%d" % [spec[0], spec[1]]
+		label.text = "◆ %s\nLv%d" % [spec[0], spec[1]]
 		label.font_size = 44
 		label.pixel_size = 0.0052
-		label.modulate = Color(0.8, 1.0, 0.85)
+		label.modulate = BBPvpRef.cursor_color("green")
 		label.outline_size = 8
 		label.outline_modulate = Color(0, 0, 0, 0.85)
 		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -5221,12 +5657,27 @@ func _spawn_adventurers() -> void:
 			anim.play("Idle")
 		adventurers.append({"node": node, "anim": anim, "label": label, "home": spec[3],
 			"target": spec[3], "wait": randf_range(0.5, 3.0),
-			"attack_cd": 0.0})
+			"attack_cd": 0.0, "name": str(spec[0]), "level": int(spec[1]),
+			"hp": 90.0 + float(spec[1]) * 9.0,
+			"max_hp": 90.0 + float(spec[1]) * 9.0, "cursor": "green",
+			"diamond": _make_cursor_diamond(node, 2.62), "respawn": 0.0,
+			"kind": "adventurer"})
 
 
 func _update_adventurers(delta: float) -> void:
 	for adv in adventurers:
 		var node: Node3D = adv.node
+		if float(adv.get("respawn", 0.0)) > 0.0:
+			adv.respawn -= delta
+			if adv.respawn <= 0.0:
+				_revive_npc(adv)
+			continue
+		if pvp and pvp.duel_busy() and pvp.duel.get("opponent", {}) == adv:
+			_update_duel_opponent(adv, delta)
+			continue
+		# Haven rest: adventurers mend while nobody is duelling them.
+		if float(adv.hp) < float(adv.max_hp) and not _safe_zone_at(node.position).is_empty():
+			adv.hp = minf(float(adv.max_hp), float(adv.hp) + 4.0 * delta)
 		if node.position.distance_to(player.position) > 160.0:
 			continue
 		adv.wait -= delta
@@ -5474,7 +5925,8 @@ func _refresh_panel_hud() -> void:
 		or (skill_tree_screen and skill_tree_screen.visible) \
 		or (housing_screen and housing_screen.visible) \
 		or (guild_screen and guild_screen.visible) \
-		or (friends_screen and friends_screen.visible)
+		or (friends_screen and friends_screen.visible) \
+		or (menu_screen and menu_screen.visible)
 	for node in [chat_panel, power_label, power_panel]:
 		if node:
 			node.visible = not panels_open and game_state == "playing"
@@ -5503,9 +5955,160 @@ func _toggle_inventory() -> void:
 			"On" if appearance.pauldrons == 1 else "Off",
 			int(player_hp), int(player_max_hp), int(mana), int(mana_max), xp, xp_next,
 			"\n".join(PackedStringArray(
-				BBEconomyDepthRef.summary_lines(economy_state)))]
+				BBEconomyDepthRef.summary_lines(economy_state)))
+			+ ("\n" + "\n".join(PackedStringArray(
+				survival.summary_lines(inventory))) if survival else "")
+			+ "\n[6] eat · [7] cure · [8]/[9] crystals · [P] status"]
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
 	_refresh_panel_hud()
+
+
+# ---- Lane U3: gesture main menu / equipment / items / battle results ------
+# [Tab] summons the circular category menu (M is the world map; Tab was
+# free — rationale in docs/MENU-EQUIPMENT.md). Middle-mouse swipe-down is
+# the opening gesture; inside, drag-swipe/wheel/arrows/click all work.
+# Equipment + Items are pages of the same screen; every other category
+# routes to the screen that already owns it. Not tree-pausing except
+# battle results (like the quest log), _menu_open() blocks movement/aim.
+
+func _menu_ctx(selected_slot := "main_hand") -> Dictionary:
+	BBEconomyDepthRef.ensure_state(economy_state)
+	inventory["hp_potion"] = hp_potions
+	inventory["mp_potion"] = mp_potions
+	return {"player_name": player_name, "level": level, "floor": floor_num,
+		"gold": gold, "hp": player_hp, "max_hp": player_max_hp,
+		"mp": mana, "max_mp": mana_max, "xp": xp, "xp_next": xp_next,
+		"inventory": inventory,
+		"weapon_name": WEAPON_REGISTRY[clampi(appearance.weapon, 0,
+			WEAPON_REGISTRY.size() - 1)].name,
+		"shield_name": SHIELD_REGISTRY[clampi(appearance.shield, 0,
+			SHIELD_REGISTRY.size() - 1)].name,
+		"helmet_name": HELMET_REGISTRY[clampi(appearance.helmet, 0,
+			HELMET_REGISTRY.size() - 1)].name,
+		"cape": appearance.cape, "pauldrons": appearance.pauldrons,
+		"weapon_tier": weapon_tier, "armor_tier": armor_tier,
+		"gear_weapon": BBEconomyDepthRef.gear(economy_state, "weapon"),
+		"gear_armour": BBEconomyDepthRef.gear(economy_state, "armour"),
+		"appraised": menu_appraised, "selected_slot": selected_slot}
+
+
+func _menu_callbacks() -> Dictionary:
+	return {"category": func(id: String) -> void: _on_menu_category(id),
+		"close": func() -> void: _close_main_menu(),
+		"appraise": func(slot_id: String) -> void: _appraise_slot(slot_id),
+		"enhance": func(slot_id: String) -> void: _enhance_slot(slot_id)}
+
+
+func _open_main_menu(mode := "menu", selected_slot := "main_hand") -> void:
+	if menu_screen:
+		menu_screen.queue_free()
+	inventory_layer.visible = false
+	skills_layer.visible = false
+	match mode:
+		"equipment":
+			menu_screen = BBMenuEquipmentRef.make_equipment(
+				_menu_ctx(selected_slot), _menu_callbacks())
+		"items":
+			menu_screen = BBMenuEquipmentRef.make_items(
+				_menu_ctx(), _menu_callbacks())
+		_:
+			menu_screen = BBMenuEquipmentRef.make_menu(
+				_menu_ctx(), _menu_callbacks())
+	ui_layer.add_child(menu_screen)
+	menu_screen.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_refresh_panel_hud()
+	if audio:
+		audio.play_ui("open")
+
+
+func _close_main_menu() -> void:
+	if menu_screen:
+		menu_screen.queue_free()
+		menu_screen = null
+	get_tree().paused = false
+	if game_state == "playing" and not dead:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_refresh_panel_hud()
+	_update_hud()
+
+
+func _toggle_main_menu() -> void:
+	if menu_screen and menu_screen.visible:
+		_close_main_menu()
+	elif game_state == "playing" and not dead and not _chat_active:
+		_open_main_menu("menu")
+
+
+func _on_menu_category(id: String) -> void:
+	match id:
+		"menu", "equipment", "items":
+			_open_main_menu(id)
+		"skills":
+			_close_main_menu()
+			_toggle_skills()
+		"map":
+			_close_main_menu()
+			_toggle_map(true)
+		"quests":
+			_close_main_menu()
+			_toggle_quest_log()
+		"guild":
+			_close_main_menu()
+			_toggle_guild()
+		"friends":
+			_close_main_menu()
+			_toggle_friends()
+		"housing":
+			_close_main_menu()
+			_toggle_housing()
+		"standing":
+			_close_main_menu()
+			_toggle_standing()
+		"system":
+			_close_main_menu()
+			_open_pause()
+
+
+func _appraise_slot(slot_id: String) -> void:
+	menu_appraised[slot_id] = true
+	_open_main_menu("equipment", slot_id)
+	for slot in BBMenuEquipmentRef.build_equipment(_menu_ctx(slot_id)):
+		if str(slot.id) == slot_id:
+			_show_message("Appraised: %s" % BBMenuEquipmentRef.appraisal_notation(slot))
+	if audio:
+		audio.play_ui("quest_complete")
+
+
+func _enhance_slot(_slot_id: String) -> void:
+	# Enhancement itself lives at the anvil (crafting screen); the menu
+	# only routes there when the player is actually standing at one.
+	for spot in anvil_spots:
+		if player.position.distance_to(spot.pos) < 7.0:
+			_close_main_menu()
+			_open_crafting("blacksmith", spot)
+			return
+	_show_message("Enhancement needs an anvil — visit Halla at the Emberfall smithy.")
+
+
+func _show_battle_results(kill_name: String) -> void:
+	if game_state != "playing" or dead:
+		return
+	var data: Dictionary = battle_tracker.results(elapsed,
+		"%s defeated" % kill_name)
+	battle_tracker.reset()
+	if menu_screen:
+		menu_screen.queue_free()
+	menu_screen = BBMenuEquipmentRef.make_results(data,
+		{"close": func() -> void: _close_main_menu()})
+	ui_layer.add_child(menu_screen)
+	menu_screen.visible = true
+	get_tree().paused = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_refresh_panel_hud()
+	if audio:
+		audio.play_ui("open")
+
 
 
 func _toggle_skills() -> void:
@@ -5678,6 +6281,8 @@ func _housing_action(action: String, id: String) -> void:
 					stamina_max * float(result.stamina_frac))
 				rested_xp_mult = float(result.xp_mult)
 				rested_until = elapsed + float(result.duration_sec)
+				if survival:
+					survival.sleep("housing", gold, inventory)
 				_chat_system(str(result.msg))
 				_show_message(str(result.msg))
 				if audio:
@@ -5919,13 +6524,13 @@ func _update_horse(delta: float) -> void:
 
 func _trav_common(delta: float) -> void:
 	# Shared per-frame upkeep for branch modes (vehicle/climb/grapple).
-	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * delta)
+	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * (survival.mana_regen_mult() if survival else 1.0) * delta)
 	for key in cooldowns:
 		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
 	attack_timer = maxf(0.0, attack_timer - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
 	if player_hp < player_max_hp:
-		player_hp = minf(player_max_hp, player_hp + delta * 1.2)
+		player_hp = minf(player_max_hp, player_hp + delta * 1.2) if not survival or survival.hp_regen_allowed() else player_hp
 	_update_bars(delta)
 
 
@@ -7574,14 +8179,30 @@ func _layout_hud() -> void:
 	if not hud_layer:
 		return
 	var v := get_viewport().get_visible_rect().size
+	# Lane U2 zones: cursor chip under the player frame, haven/duel
+	# banners top-centre below the boss bar, panels centred.
+	if _cursor_chip:
+		_cursor_chip.position = Vector2(20, 16.0 + PLAYER_FRAME_SIZE.y + 50.0)  # below U1 survival meters
+		_cursor_chip.size = Vector2(430, 22)
+	if _haven_banner:
+		_haven_banner.position = Vector2((v.x - 760.0) * 0.5, 150)
+		_haven_banner.size = Vector2(760, 76)
+	if _duel_banner:
+		_duel_banner.position = Vector2((v.x - 760.0) * 0.5, 238)
+		_duel_banner.size = Vector2(760, 104)
+	if _duel_panel:
+		_duel_panel.position = (v - _duel_panel.size) * 0.5
+	if _law_panel:
+		_law_panel.position = (v - _law_panel.size) * 0.5
 	var m := 16.0
 	# Top-left: player frame, party directly below it.
 	if player_frame_ui:
 		player_frame_ui.position = Vector2(m, m)
 		player_frame_ui.size = PLAYER_FRAME_SIZE
 	if party_frames_ui:
+		# Below the Lane U1 survival cluster (player frame + 42px meters).
 		party_frames_ui.position = Vector2(m,
-			m + PLAYER_FRAME_SIZE.y + 8.0)
+			m + PLAYER_FRAME_SIZE.y + 52.0)
 		party_frames_ui.size.x = PARTY_W
 	# Bottom-left: kit chat (input/label/tabs live inside the panel).
 	if chat_panel:
@@ -7776,6 +8397,8 @@ func _set_bars_visible(v: bool) -> void:
 		minimap_hint.visible = v
 	if party_label:
 		party_label.visible = v
+	if survival:
+		survival.set_hud_visible(v)
 	for fill in [hp_fill, stamina_fill, mana_fill, xp_fill, boss_bar_fill]:
 		if fill and fill.has_meta("bg"):
 			fill.get_meta("bg").visible = v
@@ -7935,6 +8558,15 @@ func _update_nameplates() -> void:
 		if plate.visible:
 			plate.pixel_size = 0.008 * clampf(dist2 / 18.0, 0.22, 1.0)
 			plate.modulate.a = clampf(1.6 - dist2 / 45.0, 0.25, 1.0)
+	for npc in villagers + guards:
+		var nlabel = npc.get("label")
+		if not nlabel or not is_instance_valid(nlabel):
+			continue
+		var ndist: float = npc.node.position.distance_to(camera.global_position) if camera else 99.0
+		nlabel.visible = show_flag and ndist > 5.0 and ndist < 45.0 and float(npc.get("respawn", 0.0)) <= 0.0
+		if nlabel.visible:
+			nlabel.pixel_size = 0.005 * clampf(ndist / 16.0, 0.30, 1.0)
+			nlabel.modulate.a = clampf(1.6 - ndist / 40.0, 0.25, 1.0)
 	for peer_id in remote_players:
 		var rlabel: Label3D = remote_players[peer_id].label
 		if rlabel and is_instance_valid(rlabel):
@@ -8034,6 +8666,7 @@ func _process(delta: float) -> void:
 				weather.current if weather else "clear", floor_num)
 	_check_fall_death()
 	_update_swarm(delta)
+	_update_survival(delta)
 	if Input.is_key_pressed(KEY_R) and dead:
 		get_tree().reload_current_scene()
 		return
@@ -8043,17 +8676,20 @@ func _process(delta: float) -> void:
 		cam_pitch = 0.18
 	elif game_state == "dive":
 		_update_dive(delta)
-	elif not dead and not map_open and not lore_open \
+	elif not dead and _sleep_timer < 0.0 and not map_open and not lore_open \
 			and not (traversal and traversal.travel_panel_open()) \
 			and not (shop_screen and shop_screen.is_open) \
 			and not (crafting_screen and crafting_screen.is_open()) \
 			and not (skill_tree_screen and skill_tree_screen.visible) \
+			and not (_duel_panel and _duel_panel.visible) \
+			and not (_law_panel and _law_panel.visible) \
 			and not _chat_active:
 		_update_player(delta)
 		_update_enemies(delta)
 		_update_villages(delta)
 		_update_animals(delta)
 		_update_adventurers(delta)
+		_update_pvp(delta)
 		_minimap_timer -= delta
 		if _minimap_timer <= 0.0:
 			_minimap_timer = 0.1
@@ -8304,6 +8940,8 @@ func _update_player(delta: float) -> void:
 	if Input.is_key_pressed(KEY_S): input_dir.y += 1
 	if Input.is_key_pressed(KEY_A): input_dir.x -= 1
 	if Input.is_key_pressed(KEY_D): input_dir.x += 1
+	if survival and survival.is_paralyzed():
+		input_dir = Vector2.ZERO  # Lane U1: paralysis locks the body
 	# Lane T3: water depth drives swim tiers/breath/dive (Ctrl/C dives
 	# instead of blocking while swimming).
 	swim_depth_now = Terrain.swim_depth(player.position) \
@@ -8312,7 +8950,8 @@ func _update_player(delta: float) -> void:
 	var swimming := swim_depth_now >= TraversalRef.SWIM_WADE_DEPTH
 	var _was_blocking := blocking
 	blocking = (Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_C)) \
-		and grounded and not swimming and attack_timer <= 0.0 and stamina > 1.0
+		and grounded and not swimming and attack_timer <= 0.0 and stamina > 1.0 \
+		and not (survival and survival.is_paralyzed())
 	if blocking and not _was_blocking:
 		block_press_time = elapsed
 	if blocking and input_dir.length() < 0.1:
@@ -8361,7 +9000,7 @@ func _update_player(delta: float) -> void:
 		(mounted and horse_energy > 0.0)
 		or (not mounted and not exhausted and stamina > 0.0))
 	if sprinting and not mounted:
-		stamina = maxf(0.0, stamina - 22.0 * delta)
+		stamina = maxf(0.0, stamina - 22.0 * (survival.stamina_drain_mult() if survival else 1.0) * delta)
 		stamina_regen_delay = 0.8
 		if stamina <= 0.0:
 			exhausted = true
@@ -8370,10 +9009,10 @@ func _update_player(delta: float) -> void:
 	elif not sprinting:
 		stamina_regen_delay = maxf(0.0, stamina_regen_delay - delta)
 		if stamina_regen_delay <= 0.0 and not gliding:
-			stamina = minf(stamina_max, stamina + 16.0 * _mod("stamina_regen_mult") * delta)
+			stamina = minf(stamina_max, stamina + 16.0 * _mod("stamina_regen_mult") * (survival.stamina_regen_mult() if survival else 1.0) * delta)
 		if exhausted and stamina > 30.0:
 			exhausted = false
-	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * delta)
+	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * (survival.mana_regen_mult() if survival else 1.0) * delta)
 	for key in cooldowns:
 		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
 	cast_timer = maxf(0.0, cast_timer - delta)
@@ -8397,9 +9036,11 @@ func _update_player(delta: float) -> void:
 	if move.length() > 0.01:
 		move = move.normalized()
 		var speed := (SC.SPRINT_SPEED if sprinting else SC.RUN_SPEED) * action_slow * speed_mult \
+			* BBMenuEquipmentRef.speed_factor_for(inventory, level) \
 			* (0.3 if snare_timer > 0.0 else 1.0) * (0.45 if blocking else 1.0) \
 			* ((1.85 if horse_energy > 0.0 else 1.3) if mounted else 1.0) \
-			* TraversalRef.swim_speed_factor(swim_depth_now, sprinting)
+			* TraversalRef.swim_speed_factor(swim_depth_now, sprinting) \
+			* float(survival.speed_mult() if survival and not mounted else 1.0)
 		var in_dungeon: bool = dungeon != null and dungeon.active
 		speed *= Terrain.slope_speed_factor(player.position.x, player.position.z, Vector2(move.x, move.z)) if not mounted and not in_dungeon else 1.0
 		if surface_fx and inside_house.is_empty() and not in_dungeon:
@@ -8438,7 +9079,8 @@ func _update_player(delta: float) -> void:
 			d.y = 0
 			if d.length() < 2.4 * _mod("dash_aoe_mult"):
 				dash_hit.append(enemy)
-				_damage_enemy(enemy, (42.0 + level * 6.0) * _mod("dash_damage_mult"), d.normalized() * 1.4,
+				BBEconomyDepthRef.wear_gear(economy_state, "weapon", 0.30)
+				_damage_enemy(enemy, (42.0 + level * 6.0) * _mod("dash_damage_mult") * (survival.damage_mult() if survival else 1.0), d.normalized() * 1.4,
 					Color(0.6, 0.9, 1.0))
 	if grounded and move_velocity.length() > 0.1 and not mounted and inside_house.is_empty():
 		var ahead := player.position + move_velocity.normalized() * 1.4
@@ -8489,6 +9131,12 @@ func _update_player(delta: float) -> void:
 		player.position.y += vertical_vel * delta
 		if player.position.y <= ground_y:
 			player.position.y = ground_y
+			if survival and vertical_vel < -11.0 and not swimming:
+				var fall_res: Dictionary = survival.on_fall(-vertical_vel)
+				for fall_msg in fall_res.get("messages", []):
+					_show_message(str(fall_msg))
+					_chat_system(str(fall_msg))
+				BBEconomyDepthRef.wear_gear(economy_state, "armour", 0.6)
 			vertical_vel = 0.0
 			grounded = true
 			_play_anim(player_anim, "Jump_Land")
@@ -8600,7 +9248,7 @@ func _update_player(delta: float) -> void:
 	attack_timer = maxf(0.0, attack_timer - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
 	if player_hp < player_max_hp:
-		player_hp = minf(player_max_hp, player_hp + delta * 1.2)
+		player_hp = minf(player_max_hp, player_hp + delta * 1.2) if not survival or survival.hp_regen_allowed() else player_hp
 	_update_bars(delta)
 	# Cape: flare BACKWARD (positive rotation.x swings the hem behind the
 	# body; the old negative sign rotated it forward through the torso).
@@ -8691,6 +9339,8 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 	if by_player:
 		var combo_res: Dictionary = combo_tracker.register_hit(elapsed, damage, crit, enemy.hp <= 0.0)
 		stats.max_combo = maxi(int(stats.max_combo), int(combo_res.get("hits", 0)))
+		battle_tracker.record_hit(elapsed, damage, crit,
+			int(combo_res.get("hits", 0)), str(combo_res.get("rank", "D")))  # Lane U3
 		if int(combo_res.get("hits", 0)) >= 5:
 			_show_message("%d-hit combo — Rank %s" % [int(combo_res.hits), str(combo_res.rank)])
 	CombatFXRef.hit_spark(self, enemy.node.position + Vector3(0, 1.2, 0),
@@ -8746,6 +9396,9 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 func _attack() -> void:
 	if game_state != "playing" or attack_timer > 0.08 or dead or won:
 		return
+	if survival and survival.is_paralyzed():
+		_show_message("Paralysed — you cannot swing!")
+		return
 	if not active_vehicle.is_empty() or not climbing.is_empty() \
 			or not grappling.is_empty():
 		return  # hands busy: steering / climbing / grappling
@@ -8756,7 +9409,8 @@ func _attack() -> void:
 	stamina_regen_delay = 0.8
 	var weapon: Dictionary = WEAPON_REGISTRY[clampi(appearance.weapon, 0, WEAPON_REGISTRY.size() - 1)]
 	attack_timer = float({"dagger": 0.24, "katana": 0.3, "axe": 0.52,
-		"greatsword": 0.5, "spear": 0.42}.get(weapon.kind, 0.38))
+		"greatsword": 0.5, "spear": 0.42}.get(weapon.kind, 0.38)) \
+		* (survival.swing_time_mult() if survival else 1.0)
 	_face_aim()
 	var swing := combo
 	combo = (combo + 1) % 3
@@ -8781,7 +9435,8 @@ func _attack() -> void:
 		arrow.look_at(target_point)
 		player_projectiles.append({"node": arrow,
 			"vel": (target_point - arrow.position).normalized() * 34.0,
-			"damage": 20.0 + level * 4.0, "ttl": 1.6})
+			"damage": (20.0 + level * 4.0) * (survival.damage_mult() if survival else 1.0), "ttl": 1.6})
+		BBEconomyDepthRef.wear_gear(economy_state, "weapon", 0.25)  # U1: bow wear
 		_play_sfx("dash_slash", 1.6)
 		_update_hud()
 		return
@@ -8795,7 +9450,7 @@ func _attack() -> void:
 		var reach := 3.4 if enemy.boss else 2.7
 		if to_enemy.length() < reach and facing.dot(to_enemy.normalized()) > 0.25:
 			hit_any = true
-			var damage := (16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)) * float(BBEconomyRef.UPGRADE_TIERS[clampi(weapon_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].damage_mult) * BBEconomyDepthRef.gear_effectiveness(economy_state, "weapon")
+			var damage := (16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)) * float(BBEconomyRef.UPGRADE_TIERS[clampi(weapon_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].damage_mult) * BBEconomyDepthRef.gear_effectiveness(economy_state, "weapon") * float(survival.damage_mult() if survival else 1.0)
 			var _ench: Dictionary = BBEconomyDepthRef.enchant_effect(economy_state, "weapon")
 			if str(_ench.stat) in ["burn_dps", "chain_damage"]:
 				damage += float(_ench.value)
@@ -8809,11 +9464,22 @@ func _attack() -> void:
 		if to_animal.length() < 3.0 and facing.dot(to_animal.normalized()) > 0.2:
 			hit_any = true
 			_damage_animal(animal, 16.0 + level * 4.0)
+	for npc in _all_npcs():
+		if float(npc.get("respawn", 0.0)) > 0.0:
+			continue
+		var to_npc: Vector3 = npc.node.position - player.position
+		to_npc.y = 0
+		if to_npc.length() < 2.9 and facing.dot(to_npc.normalized()) > 0.2:
+			hit_any = true
+			_hit_npc(npc, 16.0 + level * 4.0)
 	if hit_any:
 		var _dur_before := float(BBEconomyDepthRef.gear(economy_state, "weapon").durability)
 		var _dur_after := BBEconomyDepthRef.wear_gear(economy_state, "weapon", 0.35)
 		if _dur_before >= 25.0 and _dur_after < 25.0:
-			_show_message("Your weapon is falling apart — repair it at a smithy!")
+			_show_message("Your weapon is falling apart — repair it at a smithy or field-repair [0]!")
+		if _dur_before > 0.0 and _dur_after <= 0.0:
+			_show_message("WEAPON BROKEN — damage crippled until repaired [0]!")
+			_chat_system("Your weapon broke! Repair kit [0] or a smithy.")
 		_play_sfx("hit_metal")
 	_update_hud()
 
@@ -8851,8 +9517,16 @@ func _kill_enemy(enemy: Dictionary, credited := true) -> void:
 		func() -> void: if is_instance_valid(corpse): corpse.queue_free())
 	# Loot drops + XP orbs stream to the player (XP lands on orb arrival).
 	if credited:
-		_drop_loot(death_pos, enemy)
+		var loot_res: Dictionary = _drop_loot(death_pos, enemy)
 		_spawn_xp_orbs(death_pos, enemy.xp)
+		# Lane U3: feed the battle-results tracker from the real kill.
+		var kill_name := str(enemy.villain.name) if enemy.has("villain") \
+			else ("Floor %d Boss" % floor_num if enemy.boss else "Skeleton")
+		battle_tracker.record_kill(elapsed, kill_name, int(enemy.xp),
+			bool(enemy.boss))
+		battle_tracker.record_loot(elapsed, int(loot_res.gold), loot_res.items)
+		if enemy.has("villain") or enemy.boss:
+			_show_battle_results(kill_name)
 	if credited and enemy.has("villain"):
 		_play_sfx("victory")
 		_show_message("%s defeated! +%d XP — the villages will sing of this." % [
@@ -9146,6 +9820,31 @@ func _update_camera(delta: float = 0.016) -> void:
 		camera.rotate_object_local(Vector3.FORWARD, float(sampled.roll))
 
 
+func _input(event: InputEvent) -> void:
+	# Lane U3: Tab is the main-menu key. It must be read in _input, before
+	# GUI focus traversal consumes it; Esc closes the menu before pause.
+	if event is InputEventKey and event.pressed and not event.echo \
+			and game_state == "playing" and not _chat_active:
+		if event.keycode == KEY_TAB:
+			_toggle_main_menu()
+			get_viewport().set_input_as_handled()
+			return
+		if event.keycode == KEY_ESCAPE and menu_screen and menu_screen.visible:
+			_close_main_menu()
+			get_viewport().set_input_as_handled()
+			return
+	# Opening gesture: hold middle-mouse and swipe down (mouse captured).
+	if game_state == "playing" and not _menu_open() and not _chat_active:
+		if event is InputEventMouseButton \
+				and event.button_index == MOUSE_BUTTON_MIDDLE:
+			_mmb_swipe_y = 0.0 if event.pressed else -1.0
+		elif event is InputEventMouseMotion and _mmb_swipe_y >= 0.0:
+			_mmb_swipe_y += event.relative.y
+			if _mmb_swipe_y > 140.0:
+				_mmb_swipe_y = -1.0
+				_open_main_menu("menu")
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	# Lane R3: joypad buttons route through the same verbs as keys.
 	if event is InputEventJoypadButton and game_state == "playing" \
@@ -9214,6 +9913,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.keycode == KEY_ESCAPE:
 				_close_chat()
 			return
+		if event.keycode in [KEY_ESCAPE, KEY_P] and survival and survival.panel_open():
+			_toggle_survival_panel()
+			return
 		if event.keycode == KEY_ESCAPE and inventory_layer and inventory_layer.visible:
 			_toggle_inventory()
 			return
@@ -9230,6 +9932,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if map_open and event.keycode in [KEY_M, KEY_ESCAPE]:
 			_toggle_map(false)
+			return
+		if event.keycode == KEY_ESCAPE and ((_duel_panel and _duel_panel.visible) or (_law_panel and _law_panel.visible)):
+			_close_pvp_panels()
 			return
 		match event.keycode:
 			KEY_ESCAPE:
@@ -9252,6 +9957,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				if not aiming: _cast_lightning()
 			KEY_4: _drink_potion("hp")
 			KEY_5: _drink_potion("mp")
+			KEY_6: _survival_eat()  # Lane U1 quick-eat best food
+			KEY_N: _survival_elixir()
+			KEY_7: _survival_cure()
+			KEY_8: _survival_heal_crystal()
+			KEY_9: _survival_teleport_crystal()
+			KEY_0: _field_repair()
+			KEY_Z: _survival_sleep_bedroll()
+			KEY_P: _toggle_survival_panel()
 			KEY_F:
 				selected_power = "dash"
 				if not aiming: _dash_slash()
@@ -9273,6 +9986,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_T: _trade_contract_key()  # Lane S3 trade contracts
 			KEY_V: _toggle_glider()  # Lane T3 glider
 			KEY_X: _fire_grapple()  # Lane T3 grapple
+			KEY_U: _duel_key()  # Lane U2 challenge nearest adventurer
+			KEY_L: _toggle_law_panel()  # Lane U2 cursor/law/fine/surrender
 			KEY_F1: _toggle_help()
 			KEY_F3:
 				if fps_widget:
@@ -9316,6 +10031,7 @@ func _menu_open() -> bool:
 		or (settings_screen and settings_screen.visible) \
 		or (inventory_layer and inventory_layer.visible) \
 		or (skills_layer and skills_layer.visible) \
+		or (menu_screen and menu_screen.visible) \
 		or _chat_active \
 		or (shop_screen and shop_screen.is_open) \
 		or (crafting_screen and crafting_screen.is_open()) \
@@ -9324,8 +10040,11 @@ func _menu_open() -> bool:
 		or (guild_screen and guild_screen.visible) \
 		or (friends_screen and friends_screen.visible) \
 		or (standing_screen and standing_screen.visible) \
+		or (_duel_panel and _duel_panel.visible) \
+		or (_law_panel and _law_panel.visible) \
 		or (story and story.is_open()) \
-		or (traversal and traversal.travel_panel_open())
+		or (traversal and traversal.travel_panel_open()) \
+		or (survival and survival.panel_open())
 
 
 func _focus_first_button(root: Node) -> void:
@@ -9470,6 +10189,7 @@ func _save_game() -> void:
 		"story": story.to_dict() if story else {},
 		"achievements": achievements.to_dict() if achievements and achievements.has_method("to_dict") else {},
 		"weapon_tier": weapon_tier, "armor_tier": armor_tier,
+		"menu_appraised": menu_appraised,
 		"economy_state": economy_state,
 		"calendar": calendar.to_dict() if calendar else {},
 		"dive_appearance": dive_appearance, "dive_language": dive_language,
@@ -9478,9 +10198,10 @@ func _save_game() -> void:
 		"dungeon": dungeon.to_dict() if dungeon else {},
 		"social": social.to_dict() if social else {},
 		"traversal": traversal.to_dict() if traversal else {},
-		"horse_energy": horse_energy,
+		"horse_energy": horse_energy, "pvp": pvp.to_dict() if pvp else {},
 		"rested_xp_mult": rested_xp_mult,
-		"rested_left_sec": maxf(0.0, rested_until - elapsed)}
+		"rested_left_sec": maxf(0.0, rested_until - elapsed),
+		"survival": survival.to_dict() if survival else {}}
 	var save_res: Dictionary = BBSaveSystemRef.save_game(1, state)
 	var ok: bool = bool(save_res.get("ok", false))
 	_show_message("Game saved (slot 1)." if ok else "Save failed.")
@@ -9514,6 +10235,8 @@ func _load_game() -> void:
 			appearance[key] = dive_appearance[key]
 		_build_player()
 	weapon_tier = int(state.get("weapon_tier", 0))
+	if state.get("menu_appraised") is Dictionary:
+		menu_appraised = (state.menu_appraised as Dictionary).duplicate()
 	armor_tier = int(state.get("armor_tier", 0))
 	if state.get("economy_state") is Dictionary:
 		economy_state = BBEconomyDepthRef.ensure_state(
@@ -9542,8 +10265,13 @@ func _load_game() -> void:
 	if traversal and state.has("traversal"):
 		traversal.from_dict(state.traversal)
 	horse_energy = clampf(float(state.get("horse_energy", 100.0)), 0.0, 100.0)
+	if pvp and state.get("pvp") is Dictionary:
+		pvp.from_dict(state.pvp)
+		_refresh_cursor_visuals()
 	rested_xp_mult = float(state.get("rested_xp_mult", 1.0))
 	rested_until = elapsed + float(state.get("rested_left_sec", 0.0))
+	if survival and state.get("survival") is Dictionary:
+		survival.from_dict(state.survival)
 	_show_message("Save loaded — Level %d, %d gold." % [level, gold])
 	_update_hud()
 
@@ -10312,6 +11040,658 @@ func _update_effects(delta: float) -> void:
 			effects.erase(fx)
 			if is_instance_valid(fx.node):
 				fx.node.queue_free()
+
+
+# ---- Lane U2: colour cursors, safe havens, NPC duels, crime, wardens ------
+# Rules/state live in scripts/pvp_duels.gd; everything below is the world
+# side: diamonds over heads, haven banners, duel/law panels, warden
+# patrol+arrest, the Emberfall lockup. Original names throughout
+# (haven, warden, lockup — no borrowed setting terms).
+
+func _make_cursor_diamond(parent: Node, y: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.19
+	mesh.height = 0.38
+	mesh.radial_segments = 8
+	mesh.rings = 4
+	mi.mesh = mesh
+	mi.scale = Vector3(0.72, 1.45, 0.72)  # floating ◆ over the head
+	mi.position = Vector3(0, y, 0)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 70.0
+	mi.material_override = _emissive(BBPvpRef.cursor_color("green"), 1.7)
+	mi.set_meta("cursor", "green")
+	mi.set_meta("wv_no_batch", true)  # dynamic colour; never merge/free
+	parent.add_child(mi)
+	return mi
+
+
+func _set_diamond(diamond, cursor_name: String) -> void:
+	if not diamond or not is_instance_valid(diamond):
+		return
+	if str(diamond.get_meta("cursor", "")) == cursor_name:
+		return
+	diamond.set_meta("cursor", cursor_name)
+	diamond.material_override = _emissive(
+		BBPvpRef.cursor_color(cursor_name), 1.7)
+
+
+func _set_npc_cursor(npc: Dictionary, cursor_name: String) -> void:
+	npc.cursor = cursor_name
+	_set_diamond(npc.get("diamond"), cursor_name)
+	var label = npc.get("label")
+	if label and is_instance_valid(label):
+		var c: Color = BBPvpRef.cursor_color(cursor_name)
+		c.a = label.modulate.a
+		label.modulate = c
+
+
+func _all_npcs() -> Array:
+	return adventurers + villagers + guards
+
+
+func _nearest_adventurer(max_dist: float) -> Dictionary:
+	var best: Dictionary = {}
+	var best_d := max_dist
+	for adv in adventurers:
+		if float(adv.get("respawn", 0.0)) > 0.0:
+			continue
+		var d: float = player.position.distance_to(adv.node.position)
+		if d < best_d:
+			best_d = d
+			best = adv
+	return best
+
+
+## Safe haven containing `pos`, or {}. Emberfall uses the existing safe
+## ring; every other village/palace gets its own haven ward.
+func _safe_zone_at(pos: Vector3) -> Dictionary:
+	if Vector2(pos.x - SAFE_CENTER.x, pos.z - SAFE_CENTER.z).length() \
+			< SAFE_RADIUS:
+		return {"name": "Emberfall Town", "center": SAFE_CENTER,
+			"radius": SAFE_RADIUS}
+	for v in villages:
+		if v.kind == "town":
+			continue
+		var centre: Vector3 = v.pos
+		if Vector2(pos.x - centre.x, pos.z - centre.z).length() < 30.0:
+			return {"name": str(v.name), "center": centre, "radius": 30.0}
+	return {}
+
+
+func _init_pvp() -> void:
+	pvp = BBPvpRef.new()
+	# Player diamond + HUD chip/banners.
+	_player_diamond = _make_cursor_diamond(player, 2.62)
+	_cursor_chip = _label(hud_layer, Vector2(16, 134), 14)
+	_cursor_chip.add_theme_color_override("font_outline_color",
+		Color(0.02, 0.03, 0.02, 0.95))
+	_cursor_chip.add_theme_constant_override("outline_size", 5)
+	_haven_banner = _label(hud_layer, Vector2(260, 150), 28)
+	_haven_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_banner(_haven_banner)
+	_haven_banner.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_haven_banner.visible = false
+	_duel_banner = _label(hud_layer, Vector2(260, 238), 40)
+	_duel_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_banner(_duel_banner)
+	_duel_banner.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_duel_banner.visible = false
+	_build_duel_panel()
+	_build_law_panel()
+	_build_lockup()
+	# Two patrolling town wardens (palace guards register via _spawn_guard).
+	_spawn_guard(Vector3(-6, 0, 30), "Warden Halloway",
+		[Vector3(-6, 0, 30), Vector3(8, 0, 22), Vector3(10, 0, 2),
+		Vector3(-10, 0, 4)])
+	_spawn_guard(Vector3(9, 0, 12), "Warden Brisk",
+		[Vector3(9, 0, 12), Vector3(-12, 0, 18), Vector3(-4, 0, 34),
+		Vector3(12, 0, 28)])
+	# Seed haven state silently (spawn is inside Emberfall; no banner spam
+	# over the creator/dive screens — the chip carries it).
+	var zone := _safe_zone_at(player.position)
+	pvp.in_safe = not zone.is_empty()
+	pvp.safe_name = str(zone.get("name", ""))
+	_refresh_cursor_visuals()
+	_layout_hud()
+	_chat_system("Law: ◆ green is law-abiding · yellow = duel/caution · orange = criminal · red = killer. [U] duel an adventurer · [L] cursor & law.")
+
+
+func _build_lockup() -> void:
+	# Emberfall Lockup: a barred cell east of the plaza. Serving time here
+	# (or paying the fine) restores a green cursor.
+	var root := Node3D.new()
+	root.position = LOCKUP_POS
+	add_child(root)
+	_box(root, Vector3(0, 0.1, 0), Vector3(5.4, 0.2, 4.4),
+		Color(0.42, 0.40, 0.38))  # stone floor
+	_box(root, Vector3(0, 1.7, -2.0), Vector3(5.4, 3.4, 0.35),
+		Color(0.55, 0.50, 0.44))  # back wall
+	_box(root, Vector3(-2.55, 1.7, 0), Vector3(0.35, 3.4, 4.4),
+		Color(0.55, 0.50, 0.44))
+	_box(root, Vector3(2.55, 1.7, 0), Vector3(0.35, 3.4, 4.4),
+		Color(0.55, 0.50, 0.44))
+	_box(root, Vector3(0, 3.55, 0), Vector3(5.8, 0.3, 4.8),
+		Color(0.30, 0.22, 0.16))  # roof
+	for i in 9:  # front bars
+		_box(root, Vector3(-2.4 + i * 0.6, 1.7, 2.0),
+			Vector3(0.09, 3.4, 0.09), Color(0.16, 0.16, 0.19))
+	_box(root, Vector3(0, 3.3, 2.0), Vector3(5.4, 0.16, 0.16),
+		Color(0.16, 0.16, 0.19))
+	_box(root, Vector3(0, 0.35, 2.0), Vector3(5.4, 0.16, 0.16),
+		Color(0.16, 0.16, 0.19))
+	_box(root, Vector3(-1.6, 0.45, -1.2), Vector3(2.2, 0.5, 0.9),
+		Color(0.45, 0.33, 0.20))  # bunk
+	var sign := Label3D.new()
+	sign.text = "EMBERFALL LOCKUP"
+	sign.font_size = 52
+	sign.pixel_size = 0.006
+	sign.modulate = Color(1.0, 0.85, 0.45)
+	sign.outline_size = 10
+	sign.outline_modulate = Color(0, 0, 0, 0.9)
+	sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sign.position = Vector3(0, 4.15, 0)
+	root.add_child(sign)
+	colliders.append({"pos": LOCKUP_POS + Vector3(0, 0, -2.0), "radius": 2.6})
+	colliders.append({"pos": LOCKUP_POS + Vector3(-2.55, 0, 0), "radius": 1.6})
+	colliders.append({"pos": LOCKUP_POS + Vector3(2.55, 0, 0), "radius": 1.6})
+
+
+func _pvp_button(parent: Node, pos: Vector2, size: Vector2,
+		text: String) -> Button:
+	var b := Button.new()
+	b.position = pos
+	b.size = size
+	b.text = text
+	b.add_theme_font_size_override("font_size", 16)
+	parent.add_child(b)
+	return b
+
+
+func _build_duel_panel() -> void:
+	_duel_panel = _panel(ui_layer, Vector2(390, 170), Vector2(500, 380),
+		Color(0.10, 0.08, 0.06, 0.94))
+	_duel_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_duel_panel_title = _label(_duel_panel, Vector2(24, 16), 22)
+	_duel_panel_title.size = Vector2(452, 34)
+	var sub := _label(_duel_panel, Vector2(24, 52), 14)
+	sub.size = Vector2(452, 44)
+	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub.text = "A consented duel never stains your cursor. Both diamonds turn yellow, a 3-2-1 count runs, then blades (and bows) decide it. A haven stops any duel at 1 HP."
+	var y := 104.0
+	for mode in BBPvpRef.MODES:
+		var b := _pvp_button(_duel_panel, Vector2(24, y), Vector2(452, 58),
+			"%s — %s" % [BBPvpRef.mode_label(mode),
+			BBPvpRef.MODE_BLURBS[mode]])
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		b.pressed.connect(_start_duel.bind(mode))
+		y += 68.0
+	var cancel := _pvp_button(_duel_panel, Vector2(24, y + 2),
+		Vector2(452, 44), "Walk away")
+	cancel.pressed.connect(_close_pvp_panels)
+	_duel_panel.visible = false
+
+
+func _build_law_panel() -> void:
+	_law_panel = _panel(ui_layer, Vector2(390, 150), Vector2(500, 420),
+		Color(0.10, 0.08, 0.06, 0.94))
+	_law_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var title := _label(_law_panel, Vector2(24, 16), 22)
+	title.text = "◆ Cursor & Law"
+	_law_panel_body = _label(_law_panel, Vector2(24, 54), 15)
+	_law_panel_body.size = Vector2(452, 236)
+	_law_panel_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var pay := _pvp_button(_law_panel, Vector2(24, 300), Vector2(452, 44),
+		"Pay the warden fine (restore green)")
+	pay.pressed.connect(_pay_fine_pressed)
+	var surrender := _pvp_button(_law_panel, Vector2(24, 352),
+		Vector2(218, 44), "Surrender (lockup)")
+	surrender.pressed.connect(_surrender_pressed)
+	var close := _pvp_button(_law_panel, Vector2(258, 352),
+		Vector2(218, 44), "Close [L]")
+	close.pressed.connect(_close_pvp_panels)
+	_law_panel.visible = false
+
+
+func _refresh_law_panel() -> void:
+	if not _law_panel_body or not pvp:
+		return
+	_law_panel_body.text = "%s\n\n◆ GREEN — law-abiding. Striking green outside a duel is a crime.\n◆ YELLOW — caution: a duel, or a haven ward stopped your swing.\n◆ ORANGE — criminal (%ds, fine %d gold). Wardens will arrest you in a haven.\n◆ RED — killer, or struck again while orange (%ds, fine %d gold). Wardens hunt you.\n\nRestore green: wait out the timer in the wilds, pay the fine, or serve %ds in the Emberfall Lockup. Striking an orange/red cursor is lawful.\n\nDuels: [U] near an adventurer — First-Strike, Half-Loss or Full-Loss, after a 3-2-1 count.\nRecord: %d offence(s), %d green kill(s), duels %dW-%dL." % [
+		pvp.status_line(), int(BBPvpRef.ORANGE_SEC), BBPvpRef.ORANGE_FINE,
+		int(BBPvpRef.RED_SEC), BBPvpRef.RED_FINE, int(BBPvpRef.JAIL_SEC),
+		pvp.offences, pvp.kills_of_green, pvp.duels_won, pvp.duels_lost]
+
+
+func _open_duel_panel(npc: Dictionary) -> void:
+	if not pvp or npc.is_empty():
+		return
+	if pvp.jailed:
+		_show_message("No duelling from the lockup.")
+		return
+	if pvp.duel_busy():
+		_show_message("A duel is already under way.")
+		return
+	_duel_target = npc
+	_duel_panel_title.text = "Challenge %s · Lv%d" % [npc.name,
+		int(npc.get("level", 1))]
+	_law_panel.visible = false
+	_duel_panel.visible = true
+	_layout_hud()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_play_sfx("ui_click")
+
+
+func _duel_key() -> void:
+	if _duel_panel and _duel_panel.visible:
+		_close_pvp_panels()
+		return
+	var rival := _nearest_adventurer(BBPvpRef.DUEL_RANGE + 1.5)
+	if rival.is_empty():
+		_show_message("No adventurer close enough to challenge — stand by one and press [U].")
+		return
+	_open_duel_panel(rival)
+
+
+func _toggle_law_panel() -> void:
+	if _law_panel.visible:
+		_close_pvp_panels()
+		return
+	_refresh_law_panel()
+	_duel_panel.visible = false
+	_law_panel.visible = true
+	_layout_hud()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_play_sfx("ui_click")
+
+
+func _close_pvp_panels() -> void:
+	if _duel_panel:
+		_duel_panel.visible = false
+	if _law_panel:
+		_law_panel.visible = false
+	if game_state == "playing" and not dead:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _pay_fine_pressed() -> void:
+	var res: Dictionary = pvp.pay_fine(gold)
+	gold = int(res.gold)
+	_show_message(str(res.msg))
+	_chat_system(str(res.msg))
+	if bool(res.ok):
+		_play_sfx("loot_coin")
+		_refresh_cursor_visuals()
+		_update_hud()
+	_refresh_law_panel()
+
+
+func _surrender_pressed() -> void:
+	if pvp.crime == "":
+		_show_message("Your cursor is green — nothing to surrender for.")
+		return
+	_close_pvp_panels()
+	_arrest_player("You surrender to the wardens.")
+
+
+func _start_duel(mode: String) -> void:
+	_close_pvp_panels()
+	if _duel_target.is_empty() or float(_duel_target.get("respawn", 0.0)) > 0.0:
+		_show_message("Your rival is in no state to duel.")
+		return
+	if player.position.distance_to(_duel_target.node.position) \
+			> BBPvpRef.DUEL_RANGE + 2.5:
+		_show_message("Too far — step closer to %s." % _duel_target.name)
+		return
+	var res: Dictionary = pvp.start_duel(mode, _duel_target, player_hp,
+		player.position)
+	_show_message(str(res.msg))
+	if bool(res.ok):
+		_set_npc_cursor(_duel_target, "yellow")
+		_show_duel_banner("%s DUEL\nvs %s" % [
+			BBPvpRef.mode_label(mode).to_upper(), _duel_target.name],
+			BBPvpRef.cursor_color("yellow"))
+		_chat_system("%s challenges %s to a %s duel!" % [player_name,
+			_duel_target.name, BBPvpRef.mode_label(mode)])
+		_play_sfx("levelup", 0.8)
+		_refresh_cursor_visuals()
+
+
+func _finish_duel(winner: String, reason: String) -> void:
+	if not pvp or not pvp.duel_busy():
+		return
+	var opp: Dictionary = pvp.duel.get("opponent", {})
+	var mode := str(pvp.duel.get("mode", ""))
+	var events: Array = pvp.end_duel(winner, reason)
+	if not opp.is_empty():
+		_set_npc_cursor(opp, "green")
+		if float(opp.get("respawn", 0.0)) <= 0.0:
+			_play_anim(opp.anim, "Idle")
+	if winner == "player":
+		var prize: int = {"first_strike": 25, "half": 50,
+			"full": 100}.get(mode, 25)
+		gold += prize
+		stats.gold_earned = int(stats.gold_earned) + prize
+		_show_duel_banner("VICTORY!\n%s" % reason,
+			BBPvpRef.cursor_color("green"))
+		_chat_system("%s wins the %s duel vs %s (+%d gold)." % [
+			player_name, BBPvpRef.mode_label(mode),
+			str(opp.get("name", "rival")), prize])
+		_play_sfx("victory")
+		if not opp.is_empty():
+			_spawn_xp_orbs(opp.node.position, 20)
+	elif winner == "opponent":
+		_show_duel_banner("DEFEAT\n%s" % reason,
+			BBPvpRef.cursor_color("red"))
+		_chat_system("%s loses the %s duel to %s." % [player_name,
+			BBPvpRef.mode_label(mode), str(opp.get("name", "rival"))])
+	else:
+		_show_duel_banner("DUEL VOID\n%s" % reason, Color(0.9, 0.9, 0.9))
+		_chat_system("The duel with %s is void: %s" % [
+			str(opp.get("name", "rival")), reason])
+	_refresh_cursor_visuals()
+	_update_hud()
+	events.clear()
+
+
+## Player blade/bow lands on an NPC. Haven ward, duel rules and crime all
+## resolve here; spells only ever target monsters, so they cannot stain
+## a cursor (the duel panel says blades and bows decide duels).
+func _hit_npc(npc: Dictionary, damage: float) -> void:
+	if not pvp or float(npc.get("respawn", 0.0)) > 0.0:
+		return
+	var is_duel_opp: bool = pvp.duel_busy() \
+		and pvp.duel.get("opponent", {}) == npc
+	if is_duel_opp and not pvp.duel_active():
+		_show_message("Wait for the count — %s is not ready!" % npc.name)
+		return
+	if pvp.in_safe and not is_duel_opp:
+		# Haven ward: no HP lost, caution-yellow, no crime.
+		_burst(npc.node.position + Vector3(0, 1.4, 0),
+			BBPvpRef.cursor_color("yellow"))
+		_play_sfx("hit_metal", 1.3)
+		_show_message("The %s haven ward turns your blade — %s takes no harm. Challenge them with [U] instead." % [pvp.safe_name, npc.name])
+		_pvp_events(pvp.warded_swing())
+		_refresh_cursor_visuals()
+		return
+	var hp_before := float(npc.hp)
+	var hp_after := hp_before - damage
+	if is_duel_opp:
+		hp_after = BBPvpRef.clamp_duel_hp(str(pvp.duel.mode), hp_after,
+			float(npc.max_hp), pvp.in_safe)
+	npc.hp = hp_after
+	_damage_number(npc.node.position + Vector3(0, 2.5, 0), damage,
+		Color(1.0, 0.9, 0.45))
+	_burst(npc.node.position + Vector3(0, 1.3, 0), Color(0.95, 0.8, 0.35))
+	_play_anim(npc.anim, "Hit_A", 1.3)
+	_play_sfx("hit_metal")
+	if is_duel_opp:
+		if BBPvpRef.duel_decided(str(pvp.duel.mode), hp_before, hp_after,
+				float(npc.max_hp), pvp.in_safe):
+			if hp_after <= 0.0:
+				_kill_npc(npc, true)  # wild full-loss: consented, lawful
+			_finish_duel("player", "%s yields the %s duel." % [npc.name,
+				BBPvpRef.mode_label(str(pvp.duel.mode))])
+		return
+	# Unsanctioned: crime unless the victim's own cursor is orange/red.
+	var victim_cursor := str(npc.get("cursor", "green"))
+	if hp_after <= 0.0:
+		_pvp_events(pvp.commit_crime("kill", str(npc.name), victim_cursor))
+		_kill_npc(npc, false)
+	else:
+		_pvp_events(pvp.commit_crime("strike", str(npc.name),
+			victim_cursor))
+		if npc.kind == "adventurer":
+			_show_message("%s: \"That was no duel, %s!\"" % [npc.name,
+				player_name])
+	_refresh_cursor_visuals()
+
+
+func _kill_npc(npc: Dictionary, consented: bool) -> void:
+	npc.hp = 0.0
+	npc.respawn = 60.0
+	_play_anim(npc.anim, "Death_A")
+	npc.node.visible = false
+	if not consented:
+		_chat_system("%s has slain %s!" % [player_name, npc.name])
+
+
+func _revive_npc(npc: Dictionary) -> void:
+	npc.hp = float(npc.max_hp)
+	npc.respawn = 0.0
+	npc.node.position = npc.home
+	npc.node.visible = true
+	_set_npc_cursor(npc, "green")
+	_play_anim(npc.anim, "Idle")
+
+
+func _update_duel_opponent(adv: Dictionary, delta: float) -> void:
+	var node: Node3D = adv.node
+	adv.attack_cd -= delta
+	var to_player: Vector3 = player.position - node.position
+	to_player.y = 0
+	var dist := to_player.length()
+	node.rotation.y = lerp_angle(node.rotation.y,
+		atan2(to_player.x, to_player.z), 1.0 - exp(-8.0 * delta))
+	if not pvp.duel_active():
+		_play_anim(adv.anim, "Idle")  # counting down: hold position
+		return
+	if dist > 2.3:
+		node.position += to_player.normalized() * 4.4 * delta
+		node.position.y = Terrain.ground_height(node.position.x,
+			node.position.z, node.position.y)
+		_play_anim(adv.anim, "Running_A", 0.95)
+	elif adv.attack_cd <= 0.0:
+		adv.attack_cd = 1.15
+		_play_anim(adv.anim, "1H_Melee_Attack_Slice_Diagonal", 1.3)
+		_hurt_player(5.0 + float(adv.get("level", 10)) * 0.65,
+			to_player.normalized(), "duel")
+
+
+func _update_guards(delta: float) -> void:
+	for guard in guards:
+		if float(guard.get("respawn", 0.0)) > 0.0:
+			guard.respawn -= delta
+			if guard.respawn <= 0.0:
+				_revive_npc(guard)
+			continue
+		var node: Node3D = guard.node
+		guard.attack_cd -= delta
+		var dist: float = node.position.distance_to(player.position)
+		var hunting: bool = pvp.crime != "" and not pvp.jailed \
+			and game_state == "playing" and dist < 48.0
+		if hunting:
+			_set_npc_cursor(guard, "yellow")
+			var to_player: Vector3 = player.position - node.position
+			to_player.y = 0
+			node.rotation.y = lerp_angle(node.rotation.y,
+				atan2(to_player.x, to_player.z), 1.0 - exp(-8.0 * delta))
+			if dist > 2.1:
+				node.position += to_player.normalized() * 5.0 * delta
+				node.position.y = Terrain.ground_height(node.position.x,
+					node.position.z, node.position.y)
+				_play_anim(guard.anim, "Running_A", 0.95)
+			elif pvp.in_safe or player_hp < 35.0:
+				_arrest_player("%s seizes you: \"The lockup, %s.\"" % [
+					guard.name, player_name])
+			elif guard.attack_cd <= 0.0:
+				guard.attack_cd = 1.2
+				_play_anim(guard.anim, "1H_Melee_Attack_Chop", 1.25)
+				_hurt_player(13.0, to_player.normalized(), "warden")
+		else:
+			if str(guard.cursor) != "green":
+				_set_npc_cursor(guard, "green")
+			var patrol: Array = guard.get("patrol", [])
+			if patrol.is_empty() or dist > 130.0:
+				continue
+			var target: Vector3 = patrol[int(guard.wp) % patrol.size()]
+			var to_target: Vector3 = target - node.position
+			to_target.y = 0
+			if to_target.length() < 0.8:
+				guard.wp = int(guard.wp) + 1
+				_play_anim(guard.anim, "Idle")
+			else:
+				node.position += to_target.normalized() * 2.2 * delta
+				node.position.y = Terrain.ground_height(node.position.x,
+					node.position.z, node.position.y)
+				node.rotation.y = lerp_angle(node.rotation.y,
+					atan2(to_target.x, to_target.z),
+					1.0 - exp(-6.0 * delta))
+				_play_anim(guard.anim, "Walking_A", 0.9)
+
+
+func _arrest_player(reason: String) -> void:
+	if pvp.jailed:
+		return
+	if pvp.duel_busy():
+		_finish_duel("", "The wardens break it up.")
+	_pvp_events(pvp.start_jail())
+	player.position = LOCKUP_POS + Vector3(0.6, 0, -0.4)
+	player.rotation.y = 0.0
+	cam_yaw = 0.0
+	knockback_vel = Vector3.ZERO
+	_show_duel_banner("ARRESTED\n%s" % reason,
+		BBPvpRef.cursor_color("orange"))
+	_chat_system("%s is locked up in the Emberfall Lockup (%ds)." % [
+		player_name, int(BBPvpRef.JAIL_SEC)])
+	_play_sfx("hit_metal", 0.7)
+	_refresh_cursor_visuals()
+
+
+func _update_pvp(delta: float) -> void:
+	if not pvp:
+		return
+	_ward_msg_cd = maxf(0.0, _ward_msg_cd - delta)
+	# Haven membership + banner.
+	var zone := _safe_zone_at(player.position)
+	_pvp_events(pvp.set_safe(not zone.is_empty(),
+		str(zone.get("name", ""))))
+	# Duel leash: stray too far from the challenge ground and it voids.
+	if pvp.duel_busy():
+		var anchor: Vector3 = pvp.duel.get("anchor", player.position)
+		if player.position.distance_to(anchor) > BBPvpRef.DUEL_LEASH:
+			_finish_duel("", "You strayed from the duelling ground.")
+	_pvp_events(pvp.tick(delta))
+	_update_guards(delta)
+	# Lockup confinement (basic): the cell holds you until release.
+	if pvp.jailed:
+		player.position.x = clampf(player.position.x,
+			LOCKUP_POS.x - 2.0, LOCKUP_POS.x + 2.0)
+		player.position.z = clampf(player.position.z,
+			LOCKUP_POS.z - 1.5, LOCKUP_POS.z + 1.5)
+	# Banner fades.
+	if _haven_banner_timer > 0.0:
+		_haven_banner_timer -= delta
+		_haven_banner.modulate.a = clampf(_haven_banner_timer / 0.9,
+			0.0, 1.0)
+		if _haven_banner_timer <= 0.0:
+			_haven_banner.visible = false
+	if _duel_banner_timer > 0.0:
+		_duel_banner_timer -= delta
+		_duel_banner.modulate.a = clampf(_duel_banner_timer / 0.9,
+			0.0, 1.0)
+		if _duel_banner_timer <= 0.0:
+			_duel_banner.visible = false
+	# Diamonds bob gently so the colour reads at a glance.
+	var bob := sin(elapsed * 2.6) * 0.06
+	if _player_diamond and is_instance_valid(_player_diamond):
+		_player_diamond.position.y = 2.62 + bob
+		_player_diamond.rotation.y += delta * 1.8
+	for npc in _all_npcs():
+		var d = npc.get("diamond")
+		if d and is_instance_valid(d) \
+				and npc.node.position.distance_to(player.position) < 70.0:
+			d.rotation.y += delta * 1.8
+	_refresh_cursor_visuals()
+
+
+func _pvp_events(events: Array) -> void:
+	for ev in events:
+		match str(ev.get("type", "")):
+			"safe_enter":
+				_show_haven_banner("SAFE HAVEN — %s\nNo HP can be lost here. Duels [U] · Law [L]" % str(ev.zone),
+					BBPvpRef.cursor_color("green"))
+				_play_sfx("levelup", 1.15)
+			"safe_leave":
+				_show_haven_banner("THE WILDS\nCursors can stain out here — green is protected by law, not by wards.",
+					BBPvpRef.cursor_color("yellow"))
+			"crime":
+				var c := str(ev.cursor)
+				_show_duel_banner("◆ %s CURSOR\nYou %s %s outside a duel. Clears in %ds, fine %d gold [L]." % [
+					c.to_upper(),
+					"slew" if str(ev.act) == "kill" else "struck",
+					str(ev.victim), int(ev.timer), int(ev.fine)],
+					BBPvpRef.cursor_color(c))
+				_chat_system("%s's cursor turns %s!" % [player_name,
+					c.to_upper()])
+				_play_sfx("hurt", 0.7)
+			"crime_cleared":
+				_show_message("Your record clears — ◆ GREEN again.")
+				_chat_system("%s's cursor is green again." % player_name)
+				_play_sfx("levelup", 1.1)
+			"warded":
+				_show_message("Caution ◆ YELLOW — the haven ward stopped that swing.")
+			"countdown":
+				_show_duel_banner("%d" % int(ev.count),
+					BBPvpRef.cursor_color("yellow"), 1.05)
+				_play_sfx("ui_click", 1.2)
+			"fight":
+				_show_duel_banner("FIGHT!\n%s duel vs %s" % [
+					BBPvpRef.mode_label(str(ev.mode)), str(ev.opponent)],
+					BBPvpRef.cursor_color("yellow"), 1.6)
+				_play_sfx("sword_swing", 1.2)
+			"jailed":
+				pass  # banner/chat handled by _arrest_player
+			"jail_released":
+				player.position = LOCKUP_POS + Vector3(0, 0, 4.2)
+				_show_duel_banner("RELEASED\nDebt paid — ◆ GREEN again.",
+					BBPvpRef.cursor_color("green"))
+				_chat_system("%s walks free from the lockup, cursor green." % player_name)
+				_play_sfx("levelup", 1.1)
+	_refresh_cursor_visuals()
+
+
+func _show_haven_banner(text: String, color: Color) -> void:
+	if not _haven_banner:
+		return
+	if _duel_banner and _duel_banner.visible:
+		return  # one banner at a time; the chip still shows the haven
+	_haven_banner.text = text
+	_haven_banner.add_theme_color_override("font_color", color)
+	_haven_banner.visible = game_state == "playing"
+	_haven_banner.modulate.a = 1.0
+	_haven_banner_timer = 3.6
+
+
+func _show_duel_banner(text: String, color: Color,
+		seconds := 3.2) -> void:
+	if not _duel_banner:
+		return
+	if _haven_banner:
+		_haven_banner.visible = false
+		_haven_banner_timer = 0.0
+	_duel_banner.text = text
+	_duel_banner.add_theme_color_override("font_color", color)
+	_duel_banner.visible = game_state == "playing"
+	_duel_banner.modulate.a = 1.0
+	_duel_banner_timer = seconds
+
+
+func _refresh_cursor_visuals() -> void:
+	if not pvp:
+		return
+	var c = pvp.effective_cursor()
+	if (not _player_diamond or not is_instance_valid(_player_diamond)) and player:
+		_player_diamond = _make_cursor_diamond(player, 2.62)  # rebuild after _build_player
+	_set_diamond(_player_diamond, c)
+	if _cursor_chip:
+		_cursor_chip.visible = game_state == "playing"
+		var line = pvp.status_line()
+		if _cursor_chip.text != line:
+			_cursor_chip.text = line
+		_cursor_chip.add_theme_color_override("font_color",
+			BBPvpRef.cursor_color(c))
+
 
 
 func _build_moon() -> void:
