@@ -964,6 +964,8 @@ class AncientPanel:
 		resized.connect(queue_redraw)
 
 	func _draw() -> void:
+		if has_meta("baked_static_meta"):
+			return  # brackets+stylebox are in the baked texture
 		UiKit.draw_corner_brackets(self, Rect2(Vector2.ZERO, size),
 			ornament_color, 20.0, 1.6, 4.0)
 		if seal_glyph != "":
@@ -1122,7 +1124,10 @@ static func label(text: String, font_size := 16, color := TEXT,
 		l.add_theme_constant_override("outline_size", outline)
 		l.add_theme_color_override("font_outline_color",
 			Color(0.03, 0.025, 0.02, 0.9))
-	if opts.get("shadow", false):
+	# Perf: shadow+outline = two extra glyph passes per label; the
+	# outline alone separates text from the world, so shadow only
+	# applies when no outline was requested.
+	if opts.get("shadow", false) and outline <= 0:
 		l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.65))
 		l.add_theme_constant_override("shadow_offset_x", 1)
 		l.add_theme_constant_override("shadow_offset_y", 2)
@@ -1337,6 +1342,8 @@ class StatBar:
 	var bar_text := ""
 	var fill_color := Color(0.82, 0.18, 0.14)
 	var align_right := false
+	var baked_static := false  # frame/trough in baked texture
+	var bake_capture := false
 
 	func _init(p_kind := "hp", p_frac := 1.0, width := 260.0,
 			height := 18.0) -> void:
@@ -1383,23 +1390,26 @@ class StatBar:
 			return
 		var ch := minf(h * 0.42, 9.0)
 		var frame := Rect2(1, 1, w - 2, h - 2)
-		draw_colored_polygon(_chamfer_pts(
-			Rect2(frame.position + Vector2(0, 2), frame.size), ch),
-			Color(0, 0, 0, 0.55))
-		draw_colored_polygon(_chamfer_pts(frame, ch),
-			UiKit.BRONZE_DARK)
-		draw_colored_polygon(_chamfer_pts(frame.grow(-1.5), ch),
-			UiKit.BRONZE)
 		var trough := frame.grow(-3.5)
-		draw_colored_polygon(_chamfer_pts(trough, ch * 0.8),
-			Color(0.06, 0.045, 0.04, 0.98))
+		if not baked_static:
+			draw_colored_polygon(_chamfer_pts(
+				Rect2(frame.position + Vector2(0, 2), frame.size), ch),
+				Color(0, 0, 0, 0.55))
+			draw_colored_polygon(_chamfer_pts(frame, ch),
+				UiKit.BRONZE_DARK)
+			draw_colored_polygon(_chamfer_pts(frame.grow(-1.5), ch),
+				UiKit.BRONZE)
+			draw_colored_polygon(_chamfer_pts(trough, ch * 0.8),
+				Color(0.06, 0.045, 0.04, 0.98))
+		if bake_capture:
+			return
 		if ghost_frac > frac:
 			draw_rect(Rect2(trough.position,
 				Vector2(trough.size.x * ghost_frac, trough.size.y)),
 				Color(0.95, 0.82, 0.55, 0.70))
 		var fw := trough.size.x * frac
 		if fw > 1.0:
-			var strips := 8
+			var strips := 4
 			for i in strips:
 				var t := float(i) / float(strips - 1)
 				var c := fill_color.lightened(0.42 * (1.0 - t)) \
@@ -1414,12 +1424,15 @@ class StatBar:
 				Vector2(trough.position.x + fw, trough.end.y),
 				Color(1, 0.97, 0.85, 0.9), 1.6)
 		if segments > 1:
+			# One multiline command instead of segments-1 draw_lines.
+			var tick_pts := PackedVector2Array()
 			for i in range(1, segments):
 				var tx := trough.position.x + trough.size.x \
 					* float(i) / float(segments)
-				draw_line(Vector2(tx, trough.position.y + 1),
-					Vector2(tx, trough.end.y - 1),
-					Color(0.04, 0.03, 0.025, 0.55), 1.6)
+				tick_pts.append(Vector2(tx, trough.position.y + 1))
+				tick_pts.append(Vector2(tx, trough.end.y - 1))
+			draw_multiline(tick_pts,
+				Color(0.04, 0.03, 0.025, 0.55), 1.6)
 		if kind == "xp":
 			# Rune diamonds along the strip, lit up to the fill edge.
 			var n := maxi(6, int(w / 26.0))
@@ -1470,6 +1483,7 @@ class Medallion:
 	var hp_arc := -1.0
 	var diameter := 72.0
 	var show_level := true
+	var baked_static := false  # ring/glyph/badge in baked texture
 
 	func _init(p_glyph := "⚔", p_level := 1, p_diameter := 72.0) -> void:
 		glyph = p_glyph
@@ -1500,6 +1514,14 @@ class Medallion:
 		var side := minf(size.x, size.y)
 		var c := size * 0.5
 		var r := side * 0.5
+		if baked_static:
+			if hp_arc >= 0.0:
+				var acol := Color(0.88, 0.22, 0.16).lerp(
+					Color(0.98, 0.72, 0.30), clampf(hp_arc, 0.0, 1.0))
+				draw_arc(c, r * 0.845, -PI * 0.5,
+					-PI * 0.5 + TAU * clampf(hp_arc, 0.0, 1.0), 56,
+					acol, maxf(2.0, side * 0.028), true)
+			return
 		draw_circle(c + Vector2(0, side * 0.03), r * 0.96,
 			Color(0, 0, 0, 0.5))
 		draw_texture_rect(UiKit._medallion_texture(),
@@ -1565,6 +1587,8 @@ class PlayerFrame:
 	var xp_bar: StatBar
 	var _ui_scale := 1.0
 	var _holder: Control
+	var _identity_name := ""
+	var _identity_level := -1
 
 	func _init(player_name := "Hero", level := 1, glyph := "⚔",
 			ui_scale := 1.0) -> void:
@@ -1629,6 +1653,8 @@ class PlayerFrame:
 		queue_redraw()
 
 	func _draw() -> void:
+		if has_meta("baked_static_meta"):
+			return  # angled plate is in the baked texture
 		var w := size.x
 		var h := size.y
 		if w < 10.0 or h < 10.0:
@@ -1644,9 +1670,18 @@ class PlayerFrame:
 		draw_texture_rect(UiKit._plate_texture(), plate, false)
 
 	func set_identity(player_name: String, level: int) -> void:
+		# Called every frame by main; only touch layout/theme (and
+		# the baked medallion badge) when identity actually changes.
+		if player_name == _identity_name and level == _identity_level:
+			return
+		var level_changed := level != _identity_level
+		_identity_name = player_name
+		_identity_level = level
 		name_label.text = player_name
 		medallion.set_level(level)
 		_layout()
+		if level_changed and has_meta("bake_refresh"):
+			(get_meta("bake_refresh") as Callable).call()
 
 	## values: {hp,mp,stamina,xp fractions, hp_text,mp_text,
 	## stamina_text, ghost_hp}
@@ -1682,6 +1717,7 @@ class HotbarSlot:
 	var cooldown_frac := 0.0
 	var cooldown_secs := 0.0
 	var selected := false
+	var baked_static := false  # icon/key plaque in baked texture
 	var _px := 60.0
 	var _icon: Label
 	var _glow: Label
@@ -1784,6 +1820,9 @@ class HotbarSlot:
 			var ea := -PI * 0.5 + TAU * cooldown_frac
 			draw_line(c, c + Vector2(cos(ea), sin(ea)) * rad,
 				Color(1.0, 0.90, 0.60, 0.9), 1.8, true)
+		if baked_static:
+			_draw_count_seal(w, h)
+			return
 		# Key plaque, top-left.
 		var kp := Rect2(2.5, 2.5, _px * 0.34, _px * 0.30)
 		draw_rect(Rect2(kp.position + Vector2(0, 1.5), kp.size),
@@ -1794,6 +1833,9 @@ class HotbarSlot:
 			Vector2(kp.position.x, kp.position.y + kp.size.y * 0.80),
 			key_text, HORIZONTAL_ALIGNMENT_CENTER, kp.size.x,
 			maxi(10, int(_px * 0.22)), UiKit.GOLD_BRIGHT)
+		_draw_count_seal(w, h)
+
+	func _draw_count_seal(w: float, h: float) -> void:
 		# Count wax seal, bottom-right.
 		if count >= 0:
 			var c := Vector2(w - _px * 0.20, h - _px * 0.20)
@@ -1862,6 +1904,8 @@ class MinimapFrame:
 	var clock_frac := 0.35  # 0=midnight .. 0.5=noon
 	var clock_text := "07:42"
 	var heading := 0.0
+	var baked_static := false  # ring/ticks/cardinals in baked texture
+	var bake_capture := false  # duplicate being rendered into texture
 
 	func _init(diameter := 200.0) -> void:
 		custom_minimum_size = Vector2(diameter, diameter)
@@ -1882,6 +1926,12 @@ class MinimapFrame:
 	func _draw() -> void:
 		var c := size * 0.5
 		var r := minf(size.x, size.y) * 0.485
+		if not baked_static:
+			_draw_ring_static(c, r)
+		if not bake_capture:
+			_draw_dynamic(c, r)
+
+	func _draw_ring_static(c: Vector2, r: float) -> void:
 		# Spiked accents behind the ring (medallion language).
 		for i in 8:
 			var a := TAU * float(i) / 8.0 + PI / 8.0
@@ -1921,6 +1971,7 @@ class MinimapFrame:
 			draw_string(UiKit.title_font(800),
 				Vector2(p.x - 11, p.y + 5), str(card[0]),
 				HORIZONTAL_ALIGNMENT_CENTER, 22, 14, col)
+	func _draw_dynamic(c: Vector2, r: float) -> void:
 		# Heading needle at top of ring.
 		var na := -PI * 0.5 + heading
 		var tip := c + Vector2(cos(na), sin(na)) * (r - 16.0)
@@ -1966,6 +2017,8 @@ class QuestTracker:
 		resized.connect(queue_redraw)
 
 	func _draw() -> void:
+		if has_meta("baked_static_meta"):
+			return  # parchment/filigree are in the baked texture
 		if size.x < 20.0 or size.y < 20.0:
 			return
 		var s := clampf(size.x / 264.0, 0.65, 1.3)
@@ -3604,6 +3657,191 @@ static func make_theme(ui_scale := 1.0, text_scale := 1.0) -> Theme:
 
 # ---- FPS widget + auto-quality tuner (item 88) --------------------------------
 
+# ---- HUD static-cluster baking (perf) ---------------------------------------
+## Ornament _draw primitives (AA arcs/lines, filigree, brackets) each
+## cost a canvas draw call: quest tracker alone was ~172, compass
+## plaque ~30. bake_static renders a cluster's static parts ONCE into
+## a texture (SubViewport, UPDATE_ONCE) and swaps them for a single
+## TextureRect; dynamic descendants (bars, labels, buttons) stay live
+## on top. Pixels are identical at bake size; on resize the rect
+## stretches until sync_baked() triggers a rebake at the new size.
+##
+## dynamic_roots: descendants (or ctrl itself for overlay classes
+## like Medallion/MinimapFrame/ClockDial) that stay live. Everything
+## else under ctrl is hidden in the original and shown in the bake.
+## prepare_dup(dup): neutralise dynamic state in the duplicate
+## (cooldown/count/arc) so only static art lands in the texture.
+## rect_mode: "sibling" (rect behind ctrl in same parent; for
+## CanvasLayer/plain parents), "child_behind" (rect child of ctrl
+## with show_behind_parent; for container parents), "holder" (rect
+## first child of ctrl's first child, e.g. PlayerFrame holder).
+## empty_stylebox: ctrl's panel stylebox is baked; original gets
+## StyleBoxEmpty (original kept in meta for rebakes).
+
+static func bake_static(ctrl: Control, dynamic_roots: Array = [],
+		prepare_dup := Callable(), rect_mode := "sibling",
+		empty_stylebox := false) -> TextureRect:
+	if ctrl == null or not is_instance_valid(ctrl) \
+			or ctrl.size.x < 2.0 or ctrl.size.y < 2.0 \
+			or not ctrl.is_inside_tree():
+		return null
+	if ctrl.has_meta("bake_pending"):
+		return ctrl.get_meta("baked_rect") as TextureRect \
+			if ctrl.has_meta("baked_rect") else null
+	ctrl.set_meta("bake_pending", true)
+	var dyn_paths: Array = []
+	for d in dynamic_roots:
+		if d == ctrl:
+			dyn_paths.append(NodePath("."))
+		elif d is Node and ctrl.is_ancestor_of(d):
+			dyn_paths.append(ctrl.get_path_to(d))
+	var dup := ctrl.duplicate() as Control
+	if dup.has_meta("baked_static_meta"):
+		dup.remove_meta("baked_static_meta")
+	if dup.get("baked_static") != null:
+		dup.set("baked_static", false)
+	if empty_stylebox and ctrl.has_meta("bake_stylebox"):
+		dup.add_theme_stylebox_override("panel",
+			ctrl.get_meta("bake_stylebox"))
+	_bake_dup_visibility(dup, NodePath("."), dyn_paths)
+	if prepare_dup.is_valid():
+		prepare_dup.call(dup)
+	dup.position = Vector2.ZERO
+	dup.scale = Vector2.ONE
+	dup.rotation = 0.0
+	dup.modulate = Color.WHITE
+	dup.visible = true
+	var vp := SubViewport.new()
+	vp.size = Vector2i(ceili(ctrl.size.x), ceili(ctrl.size.y))
+	vp.transparent_bg = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	vp.gui_disable_input = true
+	vp.handle_input_locally = false
+	ctrl.get_tree().root.add_child(vp)
+	vp.add_child(dup)
+	dup.size = ctrl.size
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var img: Image = null
+	if is_instance_valid(vp):
+		img = vp.get_texture().get_image()
+		vp.queue_free()
+	if not is_instance_valid(ctrl):
+		return null
+	ctrl.remove_meta("bake_pending")
+	if img == null or img.is_empty():
+		return null  # bake failed: original cluster stays untouched
+	var rect: TextureRect = null
+	if ctrl.has_meta("baked_rect"):
+		rect = ctrl.get_meta("baked_rect") as TextureRect
+	if rect == null or not is_instance_valid(rect):
+		rect = TextureRect.new()
+		rect.name = "BakedStatic"
+		rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		rect.stretch_mode = TextureRect.STRETCH_SCALE
+		match rect_mode:
+			"child_behind":
+				rect.show_behind_parent = true
+				rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+				ctrl.add_child(rect)
+				ctrl.move_child(rect, 0)
+			"holder":
+				var holder := ctrl.get_child(0) as Control
+				holder.add_child(rect)
+				holder.move_child(rect, 0)
+			_:
+				var parent := ctrl.get_parent()
+				parent.add_child(rect)
+				parent.move_child(rect, ctrl.get_index())
+	rect.texture = ImageTexture.create_from_image(img)
+	ctrl.set_meta("baked_rect", rect)
+	ctrl.set_meta("baked_size", ctrl.size)
+	ctrl.set_meta("baked_static_meta", true)
+	if ctrl.get("baked_static") != null:
+		ctrl.set("baked_static", true)
+		ctrl.queue_redraw()
+	_bake_hide_static(ctrl, NodePath("."), dyn_paths)
+	if empty_stylebox:
+		if not ctrl.has_meta("bake_stylebox"):
+			ctrl.set_meta("bake_stylebox",
+				ctrl.get_theme_stylebox("panel"))
+		ctrl.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	if rect_mode == "sibling" and not ctrl.has_meta("bake_sync_connected"):
+		ctrl.set_meta("bake_sync_connected", true)
+		var c := ctrl
+		ctrl.visibility_changed.connect(func() -> void:
+			UiKit.sync_baked(c))
+		ctrl.resized.connect(func() -> void:
+			UiKit.sync_baked(c))
+	sync_baked(ctrl)
+	return rect
+
+
+## Keep a sibling baked rect glued to its cluster (position/size/
+## visibility/modulate). Call after manual layout moves too.
+static func sync_baked(ctrl: Control) -> void:
+	if ctrl == null or not is_instance_valid(ctrl) \
+			or not ctrl.has_meta("baked_rect"):
+		return
+	var rect := ctrl.get_meta("baked_rect") as TextureRect
+	if rect == null or not is_instance_valid(rect):
+		return
+	if rect.get_parent() == ctrl.get_parent():
+		rect.position = ctrl.position
+		rect.size = ctrl.size
+		rect.visible = ctrl.visible
+		rect.modulate = ctrl.modulate
+	elif rect.get_parent() != ctrl:
+		# Holder mode: rect fills the cluster rect inside the holder.
+		rect.position = Vector2.ZERO
+		rect.size = ctrl.size
+		rect.visible = true
+
+
+static func _bake_path_in(path: NodePath, dyn_paths: Array) -> bool:
+	# True if path is a dynamic root or inside one.
+	for dp in dyn_paths:
+		var d := str(dp)
+		if d == "." or str(path) == d \
+				or str(path).begins_with(d + "/"):
+			return true
+	return false
+
+
+static func _bake_dup_visibility(node: Node, path: NodePath,
+		dyn_paths: Array) -> void:
+	# In the duplicate: static art visible, dynamic subtrees hidden
+	# (their live originals draw on top of the baked texture).
+	for child in node.get_children():
+		var cp := NodePath(str(path) + "/" + child.name) \
+			if str(path) != "." else NodePath(child.name)
+		if child is CanvasItem:
+			(child as CanvasItem).visible = child.name != "BakedStatic" \
+				and not _bake_path_in(cp, dyn_paths)
+		_bake_dup_visibility(child, cp, dyn_paths)
+
+
+static func _bake_hide_static(node: Node, path: NodePath,
+		dyn_paths: Array) -> void:
+	# In the original: hide static descendants; keep dynamic roots,
+	# their subtrees, and their ancestors visible.
+	for child in node.get_children():
+		if child.name == "BakedStatic":
+			continue
+		var cp := NodePath(str(path) + "/" + child.name) \
+			if str(path) != "." else NodePath(child.name)
+		var keep := _bake_path_in(cp, dyn_paths)
+		if not keep:
+			for dp in dyn_paths:
+				if str(dp).begins_with(str(cp) + "/"):
+					keep = true
+					break
+		if child is CanvasItem and not keep:
+			(child as CanvasItem).visible = false
+		_bake_hide_static(child, cp, dyn_paths)
+
+
 class AutoQuality:
 	extends RefCounted
 	## Frame-time EMA tuner with hysteresis. Coordinator polls each frame:
@@ -3744,8 +3982,15 @@ class AutoQuality:
 		viewport.scaling_3d_scale = scale
 		# FSR1 upscales sharper than bilinear in Compatibility; at 1.0
 		# bilinear is a no-op and avoids FSR ringing on text-free 3D.
+		# FSR1 is Forward+-only; in Compatibility it errors and the
+		# mode is ignored, so use bilinear there (render_scale still
+		# applies). This game ships gl_compatibility.
+		var fsr_ok: bool = str(ProjectSettings.get_setting(
+			"rendering/renderer/rendering_method", "")) \
+			!= "gl_compatibility"
 		viewport.scaling_3d_mode = (Viewport.SCALING_3D_MODE_FSR
-			if scale < 0.999 else Viewport.SCALING_3D_MODE_BILINEAR) \
+			if scale < 0.999 and fsr_ok
+			else Viewport.SCALING_3D_MODE_BILINEAR) \
 			as Viewport.Scaling3DMode
 		viewport.fsr_sharpness = float(q.get("fsr_sharpness", 0.2))
 		viewport.texture_mipmap_bias = float(q.get("mip_bias", 0.0))

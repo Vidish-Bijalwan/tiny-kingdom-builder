@@ -83,7 +83,10 @@ static func scatter_layers(lod: int) -> Dictionary:
 			return {"trunk": true, "canopy": true, "rock": true,
 				"tuft": true, "flower": true, "detail": true}
 		1:
-			return {"trunk": true, "canopy": true, "rock": true,
+			# Ring-2 chunks sit 80-113 m out: rocks there are a few
+			# pixels and detail is range-culled anyway, so only the
+			# tree silhouette layers earn their draws.
+			return {"trunk": true, "canopy": true, "rock": false,
 				"tuft": false, "flower": false, "detail": true}
 		_:
 			return {"trunk": true, "canopy": true, "rock": false,
@@ -95,13 +98,13 @@ static func scatter_layers(lod: int) -> Dictionary:
 static func scatter_vis_range(layer: String) -> float:
 	match layer:
 		"tuft", "flower":
-			return 62.0
+			return 50.0
 		"rock":
-			return 105.0
+			return 82.0
 		"trunk":
-			return 175.0
+			return 158.0
 		"canopy":
-			return 190.0
+			return 172.0
 		_:
 			return 0.0
 

@@ -862,6 +862,7 @@ func build_hud(layer: CanvasLayer) -> void:
 	_sleep_overlay.color = Color(0.01, 0.01, 0.03, 0.0)
 	_sleep_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_sleep_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sleep_overlay.visible = false  # alpha-0 full-rect still draws
 	layer.add_child(_sleep_overlay)
 	_hud_root.visible = false
 	refresh_hud(100.0, 100.0)
@@ -911,6 +912,7 @@ func hud_visible() -> bool:
 func set_sleep_fade(alpha: float) -> void:
 	if _sleep_overlay:
 		_sleep_overlay.color.a = clampf(alpha, 0.0, 1.0)
+		_sleep_overlay.visible = _sleep_overlay.color.a > 0.001
 
 
 ## Cheap per-frame refresh; chips rebuild only when their signature

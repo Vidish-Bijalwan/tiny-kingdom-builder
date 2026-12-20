@@ -209,6 +209,8 @@ var _trap_nodes: Dictionary = {}     # trap_id -> {def, level, nodes, cd, phase}
 var _gate_bars: Node3D
 var _gate_open01 := 0.0
 var _flames: Array = []              # torch flame meshes (flicker)
+var _torch_lights: Array = []        # {light, level} distance-culled
+var merge_stats: Dictionary = {}     # level -> {from, into} static merge
 var _rng := RandomNumberGenerator.new()
 
 
@@ -443,6 +445,11 @@ func _label(parent: Node3D, pos: Vector3, text: String,
 	l.outline_modulate = Color(0, 0, 0, 0.8)
 	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	l.position = pos
+	# Interior labels are unreadable past ~30 m (and walls block them
+	# sooner); cull instead of drawing text+outline through the level.
+	l.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	l.visibility_range_end = 30.0
+	l.visibility_range_end_margin = 6.0
 	parent.add_child(l)
 	return l
 
@@ -556,6 +563,154 @@ func _build_level(level: int) -> void:
 		_build_return_crystal(root, def.return_crystal)
 	_label(root, Vector3(def.spawn.x, 3.6, def.spawn.y + 3.0),
 		str(def.short).to_upper(), Color(1.0, 0.9, 0.65), 72)
+	_merge_static(level, root)
+
+
+## Interior static merge: the whole dungeon opts out of WVBatcher
+## (merged cells there would outlive level visibility), so merge here
+## under the level root instead — visibility follows the level.
+## Groups are (32 m cell, material properties, cast flag): tight
+## custom_aabb gives frustum culling per cell, visibility_range_end
+## culls far rooms behind walls (no occlusion culling in
+## Compatibility). Animated/referenced subtrees (chest lids/gems,
+## whole key pedestals — hidden on pickup, door slabs, trap parts,
+## boss-gate bars, flames/crystal) and transparent glow slabs are
+## excluded; everything else is lossless (same mesh/material/xf).
+const MERGE_CELL := 32.0
+
+func _merge_mat_key(mat: Material) -> String:
+	if mat is StandardMaterial3D:
+		var m := mat as StandardMaterial3D
+		return "std|%s|%.2f|%.2f|%d|%s|%.2f|%d|%d" % [
+			m.albedo_color.to_html(), snappedf(m.roughness, 0.05),
+			snappedf(m.metallic_specular, 0.05),
+			1 if m.emission_enabled else 0, m.emission.to_html(),
+			snappedf(m.emission_energy_multiplier, 0.5),
+			m.shading_mode, m.transparency]
+	return "mat%d" % mat.get_instance_id()
+
+
+func _merge_static(level: int, root: Node3D) -> void:
+	var excluded := {}
+	var excl := func(n: Variant) -> void:
+		if n is Node:
+			excluded[(n as Node).get_instance_id()] = true
+	for chest_id in _chest_nodes:
+		var chest: Dictionary = _chest_nodes[chest_id]
+		if int(chest.level) == level:
+			excl.call(chest.lid)
+			excl.call(chest.gem)
+	for key_id in _key_nodes:
+		var key_entry: Dictionary = _key_nodes[key_id]
+		if int(key_entry.level) == level:
+			excl.call(key_entry.node)
+	for door_id in _door_nodes:
+		var door: Dictionary = _door_nodes[door_id]
+		if int(door.level) == level:
+			excl.call(door.slab)
+	for trap_id in _trap_nodes:
+		var trap: Dictionary = _trap_nodes[trap_id]
+		if int(trap.level) == level:
+			for part in trap.parts.values():
+				excl.call(part)
+	if level == 3:
+		excl.call(_gate_bars)
+	for flame_entry in _flames:
+		if int(flame_entry.level) == level:
+			excl.call(flame_entry.node)
+	var groups := {}
+	var from_count := 0
+	var stack: Array = []
+	for child in root.get_children():
+		stack.append(child)
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		if excluded.has(node.get_instance_id()):
+			continue
+		for child in node.get_children():
+			stack.append(child)
+		if not (node is MeshInstance3D):
+			continue
+		var mi := node as MeshInstance3D
+		if mi.mesh == null or mi.mesh.get_surface_count() != 1:
+			continue
+		var mat: Material = mi.material_override
+		if mat == null:
+			mat = mi.mesh.surface_get_material(0)
+		if mat == null:
+			continue
+		if mat is StandardMaterial3D and (mat as StandardMaterial3D) \
+				.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			continue  # glow slabs keep their own sorted draw
+		# Local transform chain up to the level root (global_transform
+		# errors and returns identity if built outside the tree).
+		var xf := mi.transform
+		var ancestor: Node = mi.get_parent()
+		while ancestor != null and ancestor != root:
+			if ancestor is Node3D:
+				xf = (ancestor as Node3D).transform * xf
+			ancestor = ancestor.get_parent()
+		if xf.basis.determinant() <= 0.0:
+			continue
+		var aabb := xf * mi.mesh.get_aabb()
+		var max_dim := maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z))
+		var cast := mi.cast_shadow \
+			!= GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if max_dim < 1.4:
+			cast = false  # rubble/barrels/crates: shadow blob invisible
+		if aabb.size.y < 0.55 and aabb.size.x * aabb.size.z > 18.0:
+			cast = false  # rugs/runners/wall stripes/trim bands
+		var centre := aabb.get_center()
+		var cell := Vector2i(floori(centre.x / MERGE_CELL),
+			floori(centre.z / MERGE_CELL))
+		var key := "%s|%s|%d" % [str(cell), _merge_mat_key(mat),
+			1 if cast else 0]
+		if not groups.has(key):
+			groups[key] = {"mat": mat, "cast": cast,
+				"centre": Vector3((cell.x + 0.5) * MERGE_CELL, 0,
+					(cell.y + 0.5) * MERGE_CELL),
+				"items": []}
+		(groups[key].items as Array).append(
+			{"node": mi, "mesh": mi.mesh, "xf": xf, "aabb": aabb})
+		from_count += 1
+	for key in groups:
+		var group: Dictionary = groups[key]
+		var centre: Vector3 = group.centre
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var merged_aabb := AABB()
+		var first := true
+		for item in group.items:
+			var rel := Transform3D(Basis.IDENTITY, -centre) \
+				* (item.xf as Transform3D)
+			st.append_from(item.mesh, 0, rel)
+			var local_aabb: AABB = Transform3D(Basis.IDENTITY, -centre) \
+				* (item.aabb as AABB)
+			merged_aabb = local_aabb if first \
+				else merged_aabb.merge(local_aabb)
+			first = false
+			var orig: Node3D = item.node
+			orig.visible = false
+			orig.queue_free()
+		var mesh := st.commit()
+		if mesh == null:
+			continue
+		mesh.surface_set_material(0, group.mat)
+		var merged := MeshInstance3D.new()
+		merged.name = "DungeonMerged"
+		merged.mesh = mesh
+		merged.position = centre
+		merged.custom_aabb = merged_aabb.grow(0.5)
+		merged.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
+			if group.cast else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# Longest real sightline is the 44 m gallery / arena diagonal;
+		# past 58 m from a cell centre its rooms are behind walls.
+		merged.visibility_range_end = 58.0
+		merged.visibility_range_end_margin = 10.0
+		root.add_child(merged, true)  # readable unique names (census/tests)
+	merge_stats[level] = {"from": from_count, "into": groups.size()}
+	print("[DungeonMerge] level ", level, ": ", from_count,
+		" static instances -> ", groups.size(), " cell groups")
 
 
 ## Walls from the walkable-cell union: every cell edge facing a
@@ -664,6 +819,8 @@ func _build_torches(level: int, root: Node3D, def: Dictionary) -> void:
 		var flame_c := _sphere(root, Vector3(spot.x, 3.3, spot.y), 0.24,
 			flame_mat)
 		flame_c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		flame_c.visibility_range_end = 42.0
+		flame_c.visibility_range_end_margin = 8.0
 		_flames.append({"node": flame_c, "level": level,
 			"phase": randf() * TAU})
 		if lights < 9:
@@ -674,6 +831,7 @@ func _build_torches(level: int, root: Node3D, def: Dictionary) -> void:
 			light_c.light_energy = 1.0
 			light_c.omni_range = 11.0
 			root.add_child(light_c)
+			_torch_lights.append({"light": light_c, "level": level})
 	for room in def.rooms:
 		var rect: Array = room.rect
 		var spots: Array = [
@@ -685,6 +843,8 @@ func _build_torches(level: int, root: Node3D, def: Dictionary) -> void:
 			var flame := _sphere(root, Vector3(spot.x, 3.15, spot.y),
 				0.22, flame_mat)
 			flame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			flame.visibility_range_end = 42.0
+			flame.visibility_range_end_margin = 8.0
 			_flames.append({"node": flame, "level": level,
 				"phase": randf() * TAU})
 			if lights < 11:
@@ -696,6 +856,7 @@ func _build_torches(level: int, root: Node3D, def: Dictionary) -> void:
 				light.omni_range = 13.0
 				light.shadow_enabled = false
 				root.add_child(light)
+				_torch_lights.append({"light": light, "level": level})
 
 
 func _build_props(level: int, root: Node3D, def: Dictionary,
@@ -1346,6 +1507,20 @@ func update(delta: float, player_world: Vector3) -> Array:
 	if not active:
 		return events
 	_elapsed += delta
+	# Torch omni lights: range is 11-13 m, so past 34 m they cannot
+	# light anything near the player — toggling them off drops their
+	# per-object light cost in far rooms (Compatibility has no
+	# light culling by distance). Chest/key/trap lights keep their
+	# state-driven visibility and are not touched here.
+	for entry in _torch_lights:
+		if int(entry.level) != current_level:
+			continue
+		var light: OmniLight3D = entry.light
+		if is_instance_valid(light):
+			var near := light.global_position.distance_squared_to(
+				player_world) < 34.0 * 34.0
+			if light.visible != near:
+				light.visible = near
 	var discovered := _reveal_at(player_world)
 	if discovered != "":
 		events.append({"type": "message",

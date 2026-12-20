@@ -942,6 +942,7 @@ func build_hud(layer: CanvasLayer) -> void:
 	_underwater.color = Color(0.08, 0.3, 0.45, 0.0)
 	_underwater.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_underwater.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_underwater.visible = false  # alpha-0 full-rect still draws
 	layer.add_child(_underwater)
 	_hud_panel = PanelContainer.new()
 	_hud_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
@@ -986,6 +987,7 @@ func set_hud(text: String, breath_frac: float = -1.0,
 		underwater_alpha: float = 0.0) -> void:
 	if _underwater:
 		_underwater.color.a = clampf(underwater_alpha, 0.0, 0.62)
+		_underwater.visible = _underwater.color.a > 0.001
 	if not _hud_panel:
 		return
 	_hud_panel.visible = text != ""

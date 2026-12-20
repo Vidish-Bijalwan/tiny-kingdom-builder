@@ -22,8 +22,8 @@ the procedural minimap fallback, +~475 draws at town).
 | Chunk section batching / meshing | Static batcher merges authored statics per (96 m cell, material) — cell was 320 m, which made frustum culling useless; scatter is one MultiMesh per layer per chunk | ✅ `world_visuals` Batcher `CELL=96` |
 | Texture atlas | Procedural materials already share one cached texture per surface type (`world_visuals._mat_cache`, `_tex_cache`); no per-block textures exist to atlas | ⚠️ N/A — dedup is the equivalent (below) |
 | Frustum culling | Explicit `custom_aabb` on chunk scatter MultiMeshes + merged cells; tight particle AABBs (rain 80×50×80 → 64×36×64) | ✅ |
-| Occlusion culling (cave culling) | Godot Compatibility has no occlusion culling. Substitute: visibility ranges per scatter layer (tuft/flower 62 m, rock 105 m, trunk 175 m, canopy 190 m), merged-cell ranges, actor part-LOD, label ranges | ⚠️ substitute |
-| LOD rings | Chunk LOD 0/1/2 by ring: full scatter+detail → trees/rocks+half detail → terrain+trunk/canopy only; terrain mesh 20/10/5 cells | ✅ `BBPerf.scatter_layers` |
+| Occlusion culling (cave culling) | Godot Compatibility has no occlusion culling. Substitute: visibility ranges per scatter layer (tuft/flower 50 m, rock 82 m, trunk 158 m, canopy 172 m), merged-cell ranges, actor part-LOD, label ranges (signs 28 m, nameplates 24 m), dungeon interior cell merge + range culling | ⚠️ substitute |
+| LOD rings | Chunk LOD 0/1/2 by ring: full scatter+detail → trees+detail (no tuft/flower/rock) → terrain+trunk/canopy only; terrain mesh 20/10/5 cells | ✅ `BBPerf.scatter_layers` |
 | Time-sliced / async chunk gen | Measured ms budget (`FrameBudget`, EMA of build cost): max 2 builds/frame, generation and LOD rebuild never stack in one frame, queue prioritised by distance + camera facing | ✅ |
 | Worker threads (chunk gen off-thread) | Chunk meshing touches RenderingServer resources + Terrain's shared height cache — not thread-safe in Compatibility, so it stays main-thread time-sliced. WorkerThreadPool is used where safe: save compression+IO, map-bake PNG cache encode/decode | ⚠️ partial, by design |
 | Entity activation range / tick throttling | Full rate near/aggro/boss/companion; 10 Hz to sim distance; 4 Hz to 1.8×; 1 Hz to 3×; asleep beyond. Scaled delta, phase-staggered by instance id. Enemies, animals, adventurers, villagers, guards, story NPCs (5 Hz) | ✅ `BBPerf.throttle_delta` |
@@ -40,7 +40,7 @@ the procedural minimap fallback, +~475 draws at town).
 | MP packet batching | Quantised sync packet (cm position, mrad yaw, anim only on change), idle heartbeat 1 Hz vs old 10 Hz full sync; old `_rpc_sync` kept for compat | ✅ `BBPerf.PacketBatcher` |
 | Map bake (Bladebound-specific) | 4096px world bake deferred to first map-open or 25 s idle, minimap layers first; SubViewport `UPDATE_ONCE` (was `UPDATE_ALWAYS` re-rendering 4096px every frame); world/mini disk-cached in `user://map_cache` (bump `BAKE_CACHE_VERSION` when terrain/cartography changes) | ✅ `map_canvas.gd` |
 | Block entities / redstone / fluids tick | No voxel simulation exists; nearest equivalents are ecosystem/elements/water updates, already distance-gated in their lanes | ⚠️ N/A |
-| Lighting engine / chunk light updates | Single directional sun, 2 shadow splits, 58 m shadow distance, lamp omnis distance-gated; no per-chunk light data | ⚠️ N/A |
+| Lighting engine / chunk light updates | Single directional sun, 2 shadow splits, 52 m shadow distance, lamp/torch omnis distance-gated; particles/labels/small props never cast; no per-chunk light data | ⚠️ N/A |
 | Greedy meshing | No voxel faces to merge; static batcher + MultiMesh scatter is the equivalent | ⚠️ N/A |
 
 ## Settings (Settings screen → Display & Quality)
@@ -129,3 +129,77 @@ Re-run: `xvfb-run -a -s "-screen 0 640x360x24"
   chunk build EMA is reported in `chunk_stats.gen_ms_ema`.
 - `user://map_cache` is not invalidated by terrain changes except via
   `BAKE_CACHE_VERSION`.
+
+## 3D draw-call cut (2026-12-20, second round)
+
+Same harness conditions as above (`--quick --frames=12 --warmup=5
+--census`, baked minimap, noon, shadows on, render_chunks=3).
+Before/after in one session; run-to-run variance ±~70 draws at town
+(actors/particles), so treat deltas under that as noise.
+
+| Spot | Draws before → after | Primitives before → after |
+|---|---:|---:|
+| Town plaza | 1,539 → **1,327** (−212) | 1.661M → 1.460M (−201k) |
+| Dungeon L1 | 1,281 → **741** (−540) | 84.8k → 79.7k |
+| Forest | 1,005 → **914** (−91) | 645.8k → 594.2k (−52k) |
+
+What changed (all LOD/culling/merge, no content removed):
+
+- **Dungeon interior merge** (`dungeon.gd`): the dungeon opted out
+  of WVBatcher entirely (merged cells would outlive level
+  visibility), so ~320-400 static meshes/level drew individually
+  and 339 cast shadows. Statics now merge under the level root per
+  (32 m cell, material properties, cast flag) — L1 320→49 groups,
+  L2 330→52, L3 399→84 — with tight `custom_aabb` + 58 m
+  visibility range (far rooms behind walls cull). Animated parts
+  (chest lids/gems, key pedestals, door slabs, trap parts, gate
+  bars, flames) and transparent glow slabs are excluded. Labels
+  cull at 30 m, flames at 42 m, torch omnis toggle at 34 m.
+  Dungeon mesh census: 387 visible / 339 casters → 116 / 69.
+- **Particles never cast** (GeometryInstance3D defaults cast ON;
+  census found 43/48 visible emitters casting at town). Ambient
+  emitters also get a camera-distance range (CPU 54 m / GPU 64 m,
+  on top of the player-distance emitting toggle tightened to
+  46/56 m) and a ~64-particle amount ceiling (GPU `amount_ratio`,
+  CPU `amount` — CPUParticles3D has no `amount_ratio` in 4.3).
+- **Guards join actor tuning**: they were missing from the batcher's
+  actor/excluded registries, so every KayKit part cast shadows and
+  no part-LOD/label range applied. Actor part-LOD tightened
+  (small parts hide past 20 m, <0.8 m parts past 45 m, body cast
+  only <28 m, part range 112 m); label ranges 36/32 m → 28/24 m.
+- **Scatter LOD**: ring-2 chunks drop the rock layer; layer ranges
+  tuft/flower 62→50 m, rock 105→82 m, trunk 175→158 m, canopy
+  190→172 m; chunk trunk and fallen-log MultiMeshes cast off
+  (canopy carries the shadow). Batcher caps small-detail
+  MultiMesh ranges (≤44 m under 1 m tall, ≤68 m under 2.6 m) even
+  when builders set loose ranges (chunk detail shipped 105 m, env
+  sites 170 m) — spread guard keeps island-wide batches untouched.
+- **Merged cells**: colour quantisation 1/12→1/10 and
+  roughness/specular snap 0.05→0.1 (366→356 groups at town);
+  visibility ranges interior 95→72 m, small 120→88 m, general
+  215→182 m; unmerged statics 48/75/155 m → 42/64/132 m; shadow
+  max distance 58→52 m. Merged cells now get readable unique names
+  (`add_child(mi, true)`) — duplicates previously became
+  `@MeshInstance3D@N`, so name-based census/attribution silently
+  missed every merged cell but the first.
+- Harness gained `--census` (visible-in-tree buckets: merged/other/
+  dungeon meshes, casters, MultiMesh prims, particles, labels).
+
+Screenshots before/after at all three spots eyeballed: no visual
+regression beyond NPC/particle/trap-phase movement between runs
+(mean |diff| 4.6-6.4/255, dominated by moving actors/clock).
+`tests/draw_cut_test.gd` (225 checks, headless) covers dungeon
+merge counts, animated-part survival, key/door state, particle
+caps and scatter ranges.
+
+A later same-day run including a concurrent HUD lane's edits
+(ui_kit/main, not this round) measured town 1,102 / dungeon 531 /
+forest 695 draws with zero SCRIPT ERRORs — the ~210-225 draw gap
+vs the table above is that lane's HUD work, prims unchanged.
+
+Still not <800 at town/forest: HUD canvas (~497) is now the single
+biggest block at town, then shadow pass. Biggest primitive lever
+left: external Quaternius species trees are ~6k tris each
+(~600k prims + a second ~600k in the shadow pass at town);
+`scatter_nature(unique_mix=…)` exists but swapping species mix is
+a visual change, not done here.

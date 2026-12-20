@@ -1342,7 +1342,8 @@ static func _scatter_undergrowth(parent: Node, centre: Vector3, radius: float,
 		lx.append(Transform3D(basis.scaled(Vector3(s, s, s)),
 			pos + Vector3(0, 0.30 * s, 0)))
 		colliders.append({"pos": pos, "radius": 0.9 * s})
-	_add_multimesh(parent, log_mesh, lx, [], true, radius + 150.0)
+	# Fallen logs lie flat under canopy: cast off (shadow blob invisible).
+	_add_multimesh(parent, log_mesh, lx, [], false, radius + 150.0)
 	# Mushroom clusters at tree feet.
 	var mush := _tinted_mesh("res://assets/floor2/kenney-nature-kit/mushroom_redTall.glb")
 	if mush:
@@ -3514,7 +3515,7 @@ class Batcher:
 		if sun:
 			sun.directional_shadow_mode = \
 				DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-			sun.directional_shadow_max_distance = 58.0
+			sun.directional_shadow_max_distance = 52.0  # was 58: shadow casters past 52 m culled
 			sun.directional_shadow_split_1 = 0.25
 			sun.directional_shadow_fade_start = 0.92
 			sun.shadow_bias = 0.08
@@ -3545,7 +3546,7 @@ class Batcher:
 		if horse is Dictionary and not horse.is_empty():
 			add.call(horse.get("node"))
 		for key in ["enemies", "animals", "villagers", "adventurers",
-				"dragons", "loot", "xp_orbs", "projectiles", "effects",
+				"guards", "dragons", "loot", "xp_orbs", "projectiles", "effects",
 				"player_projectiles", "enemy_projectiles"]:
 			var arr: Variant = host.get(key)
 			if arr is Array:
@@ -3577,7 +3578,10 @@ class Batcher:
 
 	func _actor_roots() -> Array:
 		var out: Array = []
-		for key in ["enemies", "animals", "villagers", "adventurers"]:
+		# Guards included: they were missing, so every KayKit part
+		# cast shadows and no part-LOD/label range applied to them.
+		for key in ["enemies", "animals", "villagers", "adventurers",
+				"guards"]:
 			var arr: Variant = host.get(key)
 			if arr is Array:
 				for entry in arr:
@@ -3829,7 +3833,7 @@ class Batcher:
 			elif node is MultiMeshInstance3D:
 				_tune_multimesh(node as MultiMeshInstance3D)
 			elif node is Label3D:
-				_tune_label(node as Label3D, 36.0)
+				_tune_label(node as Label3D, 28.0)
 		var merged_before := _merged_total
 		_flush_groups()
 		if _merged_total == merged_before:
@@ -3849,6 +3853,30 @@ class Batcher:
 		label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if label.visibility_range_end <= 0.0:
 			label.visibility_range_end = vis_end
+
+	# Ambient particle caps (once per emitter): camera-distance range
+	# so culling does not wait for the scan timer, and an amount-ratio
+	# ceiling so one emitter cannot exceed ~64 live particles.
+	# One-shot/combat emitters and weather never reach here.
+	func _tune_particle(node: GeometryInstance3D, range_m: float) -> void:
+		if node.has_meta("wv_particle_tuned"):
+			return
+		node.set_meta("wv_particle_tuned", true)
+		if node.visibility_range_end <= 0.0 \
+				or node.visibility_range_end > range_m:
+			node.visibility_range_end = range_m
+			node.visibility_range_end_margin = 8.0
+		var amount := int(node.get("amount"))
+		if amount <= 64:
+			return
+		if node is GPUParticles3D:
+			# amount_ratio exists on GPU particles only in 4.3;
+			# CPUParticles3D.get("amount_ratio") returns null.
+			var gp := node as GPUParticles3D
+			if gp.amount_ratio >= 0.999:
+				gp.amount_ratio = 64.0 / float(amount)
+		elif node is CPUParticles3D:
+			(node as CPUParticles3D).amount = 64
 
 	func _tune_multimesh(mmi: MultiMeshInstance3D) -> void:
 		if mmi.has_meta("wv_tuned") or mmi.multimesh == null:
@@ -3883,13 +3911,20 @@ class Batcher:
 		# shadow blobs are invisible, shadow-pass draws are not.
 		elif inst_h < 3.4 and mesh_size.x * avg_scale < 4.2:
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		if mmi.visibility_range_end <= 0.0 and spread < 62.0:
-			if inst_h < 1.0:
-				mmi.visibility_range_end = 48.0
-			elif inst_h < 2.6:
-				mmi.visibility_range_end = 78.0
-			else:
-				mmi.visibility_range_end = 100.0
+		# Small detail caps even when the builder set a loose range
+		# (chunk detail shipped 105 m, env sites 170 m): pebbles,
+		# clumps, tufts and flowers are subpixel past ~44 m, rocks
+		# past ~68 m. Spread guard keeps island-wide batches (origin
+		# at world centre, range would cull near instances) untouched;
+		# tall batches (trees/landmarks) keep their builder range.
+		if spread < 62.0 and inst_h < 2.6:
+			var cap := 44.0 if inst_h < 1.0 else 68.0
+			if mmi.visibility_range_end <= 0.0 \
+					or mmi.visibility_range_end > cap:
+				mmi.visibility_range_end = cap
+				mmi.visibility_range_end_margin = 10.0
+		elif mmi.visibility_range_end <= 0.0 and spread < 62.0:
+			mmi.visibility_range_end = 100.0
 
 	func _tune_actors() -> void:
 		var player: Node3D = host.get("player")
@@ -3909,9 +3944,9 @@ class Batcher:
 						var mi := n as MeshInstance3D
 						parts.append(mi)
 						if mi.visibility_range_end <= 0.0:
-							mi.visibility_range_end = 135.0
+							mi.visibility_range_end = 112.0
 					elif n is Label3D:
-						_tune_label(n as Label3D, 32.0)
+						_tune_label(n as Label3D, 24.0)
 				# Shadow-pass trim: a KayKit actor is 10-20 meshes, each
 				# drawn again in both shadow splits. Keep casting on the
 				# single largest part (body) only; the silhouette shadow
@@ -3938,8 +3973,8 @@ class Batcher:
 							maxf(sz2.y, sz2.z)), mi == biggest])
 				root.set_meta("wv_lod_parts", lod_parts)
 			# Part LOD: small accessories/face bits are subpixel past
-			# 30 m; hide them (restore when near). Body cast shadow
-			# only inside 35 m (blob shadow carries beyond that).
+			# 20 m; hide them (restore when near). Body cast shadow
+			# only inside 28 m (blob shadow carries beyond that).
 			if player and root.has_meta("wv_lod_parts"):
 				var adist := root.global_position.distance_to(
 					player.global_position)
@@ -3948,15 +3983,15 @@ class Batcher:
 					if not is_instance_valid(pmi):
 						continue
 					var pdim := float(part[1])
-					var show := adist < 26.0 or pdim >= 0.45
-					if adist >= 58.0 and pdim < 0.8:
+					var show := adist < 20.0 or pdim >= 0.45
+					if adist >= 45.0 and pdim < 0.8:
 						show = false
 					if pmi.visible != show:
 						pmi.visible = show
 					if bool(part[2]):
 						var want_cast := \
 							GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
-							if adist < 35.0 else \
+							if adist < 28.0 else \
 							GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 						if pmi.cast_shadow != want_cast:
 							pmi.cast_shadow = want_cast
@@ -4009,18 +4044,25 @@ class Batcher:
 				continue
 			if node is GPUParticles3D:
 				var gp := node as GPUParticles3D
+				# Particles never cast: GeometryInstance3D defaults to
+				# cast ON, so ambient emitters were paying shadow-pass
+				# draws for smoke/pollen blobs nobody can see.
+				gp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				if not gp.one_shot and gp.amount <= 256 \
 						and gp.name != "WeatherRain":
+					_tune_particle(gp, 64.0)
 					var near_g := gp.global_position.distance_squared_to(ppos) \
-						< 70.0 * 70.0
+						< 56.0 * 56.0
 					if gp.visible != near_g:
 						gp.visible = near_g
 						gp.emitting = near_g
 			elif node is CPUParticles3D:
 				var p := node as CPUParticles3D
+				p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				if not p.one_shot and p.amount <= 96:
+					_tune_particle(p, 54.0)
 					var near := p.global_position.distance_squared_to(ppos) \
-						< 60.0 * 60.0
+						< 46.0 * 46.0
 					if p.visible != near:
 						p.visible = near
 						p.emitting = near
@@ -4033,10 +4075,10 @@ class Batcher:
 						light.visible = near
 
 	func _qcol(c: Color) -> String:
-		# Quantise to 1/12 steps so near-identical flat colours share one
-		# merged group (first item's material wins; shift <= ~0.04).
-		return Color(snappedf(c.r, 0.0833), snappedf(c.g, 0.0833),
-			snappedf(c.b, 0.0833), snappedf(c.a, 0.0833)).to_html()
+		# Quantise to 1/10 steps so near-identical flat colours share one
+		# merged group (first item's material wins; shift <= ~0.05).
+		return Color(snappedf(c.r, 0.1), snappedf(c.g, 0.1),
+			snappedf(c.b, 0.1), snappedf(c.a, 0.1)).to_html()
 
 	func _mat_key(mat: Material) -> String:
 		if mat is StandardMaterial3D:
@@ -4047,8 +4089,8 @@ class Batcher:
 				# Roughness/specular MUST split groups: first material
 				# wins, so a glossy disc merged into a matte group (or
 				# vice versa) changed sheen = white patches (B2).
-				snappedf(m.roughness, 0.05),
-				snappedf(m.metallic_specular, 0.05),
+				snappedf(m.roughness, 0.1),
+				snappedf(m.metallic_specular, 0.1),
 				1 if m.emission_enabled else 0,
 				_qcol(m.emission), snappedf(m.emission_energy_multiplier, 0.5),
 				m.shading_mode, m.transparency, m.alpha_scissor_threshold,
@@ -4082,8 +4124,8 @@ class Batcher:
 			return
 		if max_dim < 3.5:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var want := 48.0 if max_dim < 1.0 else (75.0 if max_dim < 3.0 \
-			else 155.0)
+		var want := 42.0 if max_dim < 1.0 else (64.0 if max_dim < 3.0 \
+			else 132.0)
 		if mi.visibility_range_end <= 0.0 \
 				or mi.visibility_range_end > want:
 			mi.visibility_range_end = want
@@ -4258,7 +4300,10 @@ class Batcher:
 		if mi == null or not is_instance_valid(mi):
 			mi = MeshInstance3D.new()
 			mi.name = "MergedCell"
-			_merged_root.add_child(mi)
+			# force_readable_name: duplicates otherwise become
+			# @MeshInstance3D@N and name-based census/attribution
+			# silently misses every merged cell but the first.
+			_merged_root.add_child(mi, true)
 			group.mi = mi
 		mi.mesh = mesh
 		mi.position = centre
@@ -4268,9 +4313,9 @@ class Batcher:
 		if group.big:
 			mi.visibility_range_end = 0.0
 		elif group.interior:
-			mi.visibility_range_end = 95.0
+			mi.visibility_range_end = 72.0
 		elif not group.cast and float(group.max_dim) < 2.0:
-			mi.visibility_range_end = 120.0
+			mi.visibility_range_end = 88.0
 		else:
-			mi.visibility_range_end = 215.0
+			mi.visibility_range_end = 182.0
 		mi.visibility_range_end_margin = 12.0

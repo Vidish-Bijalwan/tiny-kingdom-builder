@@ -352,6 +352,8 @@ class ClockDial:
 	var time_frac := 0.35
 	var weather := "clear"
 	var season_tint := Color(0.62, 0.85, 0.50)
+	var baked_static := false  # ring/ticks/day-arc in baked texture
+	var bake_capture := false  # duplicate being rendered into texture
 
 	func _init() -> void:
 		custom_minimum_size = Vector2(66, 66)
@@ -361,24 +363,20 @@ class ClockDial:
 	func set_state(frac: float, weather_state: String, tint: Color) -> void:
 		time_frac = frac
 		weather = weather_state
+		if baked_static and absf(tint.r - season_tint.r) + absf(tint.g - season_tint.g) + absf(tint.b - season_tint.b) > 0.24 \
+				and has_meta("bake_refresh"):
+			season_tint = tint
+			(get_meta("bake_refresh") as Callable).call()
 		season_tint = tint
 		queue_redraw()
 
 	func _draw() -> void:
 		var c := size * 0.5
 		var r := minf(size.x, size.y) * 0.46
-		draw_circle(c, r, Color(0.10, 0.09, 0.07, 0.92))
-		draw_arc(c, r, 0, TAU, 48, UiKitRef.BRONZE, 3.0, true)
-		draw_arc(c, r * 0.82, 0, TAU, 48, Color(UiKitRef.GOLD, 0.45),
-			1.4, true)
-		for i in 12:
-			var a := TAU * float(i) / 12.0
-			var inner := c + Vector2(cos(a), sin(a)) * r * 0.82
-			var outer := c + Vector2(cos(a), sin(a)) * r * 0.94
-			draw_line(inner, outer, UiKitRef.GOLD_DIM, 1.6, true)
-		# Day arc (sunrise..sunset approximated 06:00..18:00) in season tint.
-		draw_arc(c, r * 0.90, -PI * 0.5, PI * 0.5, 32,
-			Color(season_tint, 0.55), 3.0, true)
+		if not baked_static:
+			_draw_static(c, r)
+		if bake_capture:
+			return
 		# Sun/moon marker: midnight at bottom, noon at top.
 		var ang := -PI * 0.5 + (time_frac - 0.5) * TAU
 		var marker := c + Vector2(cos(ang), sin(ang)) * r * 0.90
@@ -391,6 +389,20 @@ class ClockDial:
 			draw_circle(marker + Vector2(2.4, -1.6), 4.6,
 				Color(0.10, 0.09, 0.07, 0.92))
 		_draw_weather(c, r * 0.52)
+
+	func _draw_static(c: Vector2, r: float) -> void:
+		draw_circle(c, r, Color(0.10, 0.09, 0.07, 0.92))
+		draw_arc(c, r, 0, TAU, 48, UiKitRef.BRONZE, 3.0, true)
+		draw_arc(c, r * 0.82, 0, TAU, 48, Color(UiKitRef.GOLD, 0.45),
+			1.4, true)
+		for i in 12:
+			var a := TAU * float(i) / 12.0
+			var inner := c + Vector2(cos(a), sin(a)) * r * 0.82
+			var outer := c + Vector2(cos(a), sin(a)) * r * 0.94
+			draw_line(inner, outer, UiKitRef.GOLD_DIM, 1.6, true)
+		# Day arc (sunrise..sunset approximated 06:00..18:00) in season tint.
+		draw_arc(c, r * 0.90, -PI * 0.5, PI * 0.5, 32,
+			Color(season_tint, 0.55), 3.0, true)
 
 	func _draw_weather(c: Vector2, r: float) -> void:
 		match weather:

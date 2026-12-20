@@ -353,6 +353,10 @@ var weather
 var achievements
 var combo_tracker = CombatFXRef.ComboTracker.new()
 var auto_quality = UiKitRef.AutoQuality.new(2, 60.0)
+# AutoQuality shadow gate: _update_day_night ANDs this with sun
+# elevation every frame, so Low (shadow_enabled=false) actually
+# disables the shadow pass in daytime instead of being overridden.
+var _quality_shadow_allowed := true
 var ui_layer: CanvasLayer
 var fps_widget: Control
 var pause_screen: Control
@@ -692,6 +696,7 @@ func _init_swarm_systems() -> void:
 	_chat_system("Survival: eat [6] · elixir [N] · cure [7] · heal crystal [8] · teleport crystal [9] · repair [0] · bedroll [Z] · status [P] · cook [E] at campfires · sleep [E] at the Tavern bed")
 	_init_pvp()  # Lane U2 (after hud/ui layers + adventurers exist)
 	_init_party()  # Lane V2 party/raid/Switch
+	call_deferred("_bake_hud_statics")  # perf: static HUD -> textures
 
 
 func _mod(key: String) -> float:
@@ -1967,8 +1972,10 @@ func _generate_chunk(coord: Vector2i) -> void:
 	trunk_mesh.height = 2.2
 	trunk_mesh.radial_segments = 6
 	trunk_mesh.material = WV.bark_material()
+	# Trunk cast off: canopy blob carries the tree shadow, the thin
+	# trunk line costs a shadow draw per near chunk for ~nothing.
 	_multimesh(scatter_root, trunk_mesh, trunk_tf,
-		PerfRef.scatter_vis_range("trunk"), lod == 0, true)
+		PerfRef.scatter_vis_range("trunk"), false, true)
 	var canopy_mesh := SphereMesh.new()
 	canopy_mesh.radius = 1.55
 	canopy_mesh.height = 3.1
@@ -4638,7 +4645,10 @@ func _build_minimap(layer: CanvasLayer) -> void:
 	var click_area := Button.new()
 	click_area.position = Vector2(1114, 14)
 	click_area.size = Vector2(150, 150)
-	click_area.modulate.a = 0.0
+	# Invisible but clickable: empty styleboxes draw nothing, unlike
+	# modulate.a=0 which still submits the button stylebox every frame.
+	for state in ["normal", "hover", "pressed", "focus", "disabled"]:
+		click_area.add_theme_stylebox_override(state, StyleBoxEmpty.new())
 	click_area.tooltip_text = "Open world map [M]"
 	click_area.pressed.connect(func() -> void:
 		if game_state == "playing" and not map_open:
@@ -8576,6 +8586,7 @@ func _build_hud() -> void:
 	add_child(layer)
 	hurt_flash = ColorRect.new()
 	hurt_flash.color = Color(0.9, 0.1, 0.08, 0.0)
+	hurt_flash.visible = false  # alpha-0 full-rect still costs a draw
 	hurt_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hurt_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(hurt_flash)
@@ -8659,9 +8670,8 @@ func _build_hud() -> void:
 	power_label.size = Vector2(460, 20)
 	power_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	power_label.add_theme_color_override("font_color", Color(1, 0.97, 0.88, 0.98))
-	power_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
-	power_label.add_theme_constant_override("shadow_offset_x", 1)
-	power_label.add_theme_constant_override("shadow_offset_y", 1)
+	# No font shadow: outline_size below already separates the text
+	# (shadow+outline = two extra glyph passes per label).
 	power_label.add_theme_constant_override("outline_size", 5)
 	power_label.add_theme_color_override("font_outline_color", Color(0.05, 0.03, 0.01, 0.9))
 	power_label.text = "Hold RMB: aim sword skill · pull LMB: charge · release: launch"
@@ -8674,6 +8684,8 @@ func _build_hud() -> void:
 	message_label = _label(layer, Vector2(440, 587), 15)
 	message_label.size = Vector2(400, 24)
 	message_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	message_panel.visible = false  # shown by _show_message
+	message_label.visible = false
 	# Interact prompt: kit wood/bronze plaque, label centred inside it
 	# (container insets it; _layout_hud only places the plaque).
 	interact_panel = UiKitRef.make_ancient_panel("wood", 0.94)
@@ -8911,6 +8923,129 @@ func _layout_hud() -> void:
 		var arrival_w := minf(800.0, v.x - m * 2.0)
 		arrival_banner.position = Vector2((v.x - arrival_w) * 0.5, 120)
 		arrival_banner.size = Vector2(arrival_w, 110)
+	_sync_hud_bakes()
+
+
+## Perf: bake static HUD ornament clusters to textures (quest
+## filigree alone was ~172 canvas draws; see UiKit.bake_static).
+## Dynamic parts (bars, labels, buttons, needles) stay live.
+var _hud_bake_running := false
+var _baked_hud_clusters: Array = []
+
+
+func _sync_hud_bakes() -> void:
+	var need_rebake := false
+	for ctrl in _baked_hud_clusters:
+		if is_instance_valid(ctrl):
+			UiKitRef.sync_baked(ctrl)
+			if ctrl.has_meta("baked_size") \
+					and (ctrl.get_meta("baked_size") as Vector2) \
+						.distance_to(ctrl.size) > 1.5:
+				need_rebake = true
+	if need_rebake and not _hud_bake_running:
+		call_deferred("_bake_hud_statics")
+
+
+func _bake_hud_statics() -> void:
+	if _hud_bake_running or not hud_layer:
+		return
+	if OS.get_cmdline_user_args().has("--no-hud-bake"):
+		return  # perf A/B: measure/screenshot the unbaked HUD
+	_hud_bake_running = true
+	# Let containers settle sizes before capturing.
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_baked_hud_clusters.clear()
+	if quest_tracker_ui:
+		var rows := quest_tracker_ui.find_child("Rows", true, false)
+		await UiKitRef.bake_static(quest_tracker_ui, [rows])
+		_baked_hud_clusters.append(quest_tracker_ui)
+	if compass_panel_ui:
+		await UiKitRef.bake_static(compass_panel_ui, [],
+			Callable(), "sibling", true)
+		_baked_hud_clusters.append(compass_panel_ui)
+	if interact_panel:
+		await UiKitRef.bake_static(interact_panel, [interact_label],
+			Callable(), "sibling", true)
+		_baked_hud_clusters.append(interact_panel)
+	if hotbar_tray_ui:
+		var slots: Array = hotbar_tray_ui.get_meta("slots")
+		var dyn: Array = []
+		for slot in slots:
+			dyn.append(slot)
+			dyn.append(slot.get("_cd_label"))
+		var prep := func(dup: Control) -> void:
+			for dslot in dup.get_meta("slots"):
+				dslot.set("baked_static", false)
+				dslot.set("count", -1)
+				dslot.set("selected", false)
+				dslot.set("cooldown_frac", 0.0)
+				for state in ["normal", "hover", "pressed", "focus",
+						"disabled"]:
+					dslot.add_theme_stylebox_override(state,
+						StyleBoxEmpty.new())
+		await UiKitRef.bake_static(hotbar_tray_ui, dyn, prep,
+			"sibling", true)
+		for slot in slots:
+			slot.set("baked_static", true)
+			slot.queue_redraw()
+		_baked_hud_clusters.append(hotbar_tray_ui)
+	if player_frame_ui:
+		var medallion = player_frame_ui.get("medallion")
+		var dyn2: Array = [player_frame_ui.get("name_label"),
+			player_frame_ui.get("hp_bar"), player_frame_ui.get("mp_bar"),
+			player_frame_ui.get("stamina_bar"),
+			player_frame_ui.get("xp_bar"), medallion]
+		var prep2 := func(dup: Control) -> void:
+			var dmed = dup.get("medallion")
+			if dmed:
+				dmed.set("baked_static", false)
+				dmed.set("hp_arc", -1.0)
+		await UiKitRef.bake_static(player_frame_ui, dyn2, prep2,
+			"holder")
+		if medallion:
+			medallion.set("baked_static", true)
+			medallion.queue_redraw()
+		player_frame_ui.set_meta("bake_refresh",
+			func() -> void: call_deferred("_bake_hud_statics"))
+		_baked_hud_clusters.append(player_frame_ui)
+		for bar in [player_frame_ui.get("hp_bar"),
+				player_frame_ui.get("mp_bar"),
+				player_frame_ui.get("stamina_bar"),
+				player_frame_ui.get("xp_bar")]:
+			if bar:
+				await UiKitRef.bake_static(bar, [bar],
+					func(dup: Control) -> void:
+						dup.set("bake_capture", true)
+						dup.set("frac", 0.0)
+						dup.set("ghost_frac", 0.0)
+						dup.set("bar_text", ""),
+					"child_behind")
+				_baked_hud_clusters.append(bar)
+	if minimap_frame_ui:
+		await UiKitRef.bake_static(minimap_frame_ui, [minimap_frame_ui],
+			func(dup: Control) -> void: dup.set("bake_capture", true))
+		_baked_hud_clusters.append(minimap_frame_ui)
+	if clock_hud:
+		var dial = clock_hud.get("_dial")
+		if dial:
+			await UiKitRef.bake_static(dial, [dial],
+				func(dup: Control) -> void:
+					dup.set("bake_capture", true),
+				"child_behind")
+			dial.set_meta("bake_refresh",
+				func() -> void: call_deferred("_bake_hud_statics"))
+			_baked_hud_clusters.append(dial)
+	if survival:
+		var root = survival.get("_hud_root")
+		if root:
+			var dyn3: Array = [survival.get("_food_fill"),
+				survival.get("_rest_fill"), survival.get("_dur_label"),
+				survival.get("_chip_row")]
+			await UiKitRef.bake_static(root, dyn3)
+			_baked_hud_clusters.append(root)
+	_sync_hud_bakes()
+	_hud_bake_running = false
 
 
 func _update_hotbar() -> void:
@@ -9261,6 +9396,7 @@ func _process(delta: float) -> void:
 			low_hp = 0.16 + sin(elapsed * 6.0) * 0.09
 		var flash_a := maxf(hurt_flash_alpha, low_hp)
 		hurt_flash.color.a = a11y.capped_flash_alpha(flash_a) if a11y else flash_a
+		hurt_flash.visible = hurt_flash.color.a > 0.001
 	for di in range(damage_numbers.size() - 1, -1, -1):
 		var entry: Dictionary = damage_numbers[di]
 		entry.ttl -= delta
@@ -9400,23 +9536,34 @@ func _process(delta: float) -> void:
 	_update_camera(delta)
 
 
+## Apply current AutoQuality level everywhere. Called on auto
+## level change AND on manual preset change (set_preset disables
+## sampling, so sample() never fires for manual Low/Medium/High —
+## without this, a manual preset applied nothing at all).
+func _apply_quality_settings() -> void:
+	if not auto_quality:
+		return
+	var q: Dictionary = auto_quality.settings()
+	auto_quality.apply_to_viewport(get_viewport())
+	_quality_shadow_allowed = bool(q.get("shadow_enabled", true))
+	if sun_light:
+		sun_light.shadow_enabled = _quality_shadow_allowed \
+			and sin((time_of_day - 0.25) * TAU) > 0.09
+		# Cap at 64 m: stretching the 2-split map to 125 m doubles
+		# texel size and brings back the dusk moire striping.
+		sun_light.directional_shadow_max_distance = minf(float(q.get("view_distance", 140.0)), 64.0)
+	CombatFXRef.quality_scale = float(q.get("particle_scale", 1.0))
+	if not _perf_manual:
+		render_chunks = clampi(int(q.get("chunk_radius",
+			render_chunks)), 2, 5)
+		sim_distance = float(q.get("sim_distance", sim_distance))
+		WV.set_leaves_fast(bool(q.get("leaves_fast", false)))
+		particle_density = float(q.get("particle_scale", 1.0))
+
+
 func _update_swarm(delta: float) -> void:
 	if auto_quality and auto_quality.sample(delta):
-		var q: Dictionary = auto_quality.settings()
-		auto_quality.apply_to_viewport(get_viewport())
-		if sun_light:
-			sun_light.shadow_enabled = bool(q.get("shadow_enabled", true)) \
-				and sin((time_of_day - 0.25) * TAU) > 0.09
-			# Cap at 64 m: stretching the 2-split map to 125 m doubles
-			# texel size and brings back the dusk moire striping.
-			sun_light.directional_shadow_max_distance = minf(float(q.get("view_distance", 140.0)), 64.0)
-		CombatFXRef.quality_scale = float(q.get("particle_scale", 1.0))
-		if not _perf_manual:
-			render_chunks = clampi(int(q.get("chunk_radius",
-				render_chunks)), 2, 5)
-			sim_distance = float(q.get("sim_distance", sim_distance))
-			WV.set_leaves_fast(bool(q.get("leaves_fast", false)))
-			particle_density = float(q.get("particle_scale", 1.0))
+		_apply_quality_settings()
 	if dodge_timer > 0.0:
 		dodge_timer = maxf(0.0, dodge_timer - delta)
 		if player and game_state == "playing":
@@ -11270,7 +11417,9 @@ func _on_setting_changed(id: String, value: Variant) -> void:
 		"ui": audio.set_bus_volume_linear("UI", float(value))
 		"audio_preset": audio.set_mixer_preset(
 			str(value).to_lower().replace(" ", "_"))
-		"quality": auto_quality.set_preset(str(value).to_lower())
+		"quality":
+			auto_quality.set_preset(str(value).to_lower())
+			_apply_quality_settings()
 		# B3 perf settings: applied live + persisted to user://perf.cfg.
 		"render_chunks":
 			render_chunks = clampi(int(round(float(value))), 2, 5)
@@ -11704,7 +11853,8 @@ func _update_day_night(delta: float) -> void:
 		var dusk_col := Color(1.0, 0.58, 0.34)
 		sun_light.light_color = noon_col.lerp(morning_col, morning_f * 0.8) \
 			.lerp(dusk_col, dusk_f * 0.85)
-		sun_light.shadow_enabled = elevation > 0.09
+		sun_light.shadow_enabled = _quality_shadow_allowed \
+			and elevation > 0.09
 		sun_light.shadow_opacity = 0.85 * smoothstep(0.09, 0.32, elevation)  # fade acne-prone grazing shadows
 	if moon_light:
 		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
