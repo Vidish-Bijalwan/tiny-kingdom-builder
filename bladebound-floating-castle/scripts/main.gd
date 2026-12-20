@@ -374,7 +374,8 @@ var moon_node: Node3D
 var time_of_day := 0.35  # 0=midnight 0.25=sunrise 0.5=noon 0.75=sunset
 var colliders: Array = []  # {pos: Vector3, radius: float}
 var cam_pos := Vector3.ZERO
-var _player_fade := -1.0  # priority fix: close-camera character fade
+var _player_fade := -1.0  # priority fix: close-camera character hide state
+var _armour_shell: Node3D  # sibling of player_model: must hide with it
 var elapsed := 0.0
 
 var game_state := "creator"  # creator -> dive -> playing
@@ -4066,6 +4067,7 @@ func _w2_refresh() -> void:
 		if player_model:
 			shell.scale = player_model.scale
 		player.add_child(shell)
+		_armour_shell = shell
 	_apply_character_stats()
 	_w2_refresh_hud()
 
@@ -11657,18 +11659,23 @@ func _update_camera(delta: float = 0.016) -> void:
 	# so a lagging camera sat inside the model while it stayed visible
 	# = giant glitching character filling the screen).
 	if player_model:
+		# Hard hide, NO transparency fade: transparent-queue sorting
+		# showed the model's internal structure through its front
+		# faces whenever the camera was close. Hysteresis stops flicker.
 		var actual := cam_pos.distance_to(target)
-		var fade := 0.0
-		if game_state == "playing":
-			fade = clampf((3.4 - actual) / 1.2, 0.0, 1.0)  # full hide by 2.2 m
-		player_model.visible = fade < 0.97 and fpp_blend < 0.25
-		if absf(fade - _player_fade) > 0.02:
-			_player_fade = fade
-			for mi in _player_meshes():
-				if is_instance_valid(mi):
-					(mi as GeometryInstance3D).transparency = fade
+		var hide := _player_fade > 0.5
+		if game_state != "playing":
+			hide = false
+		elif actual < 2.9:
+			hide = true
+		elif actual > 3.2:
+			hide = false
+		_player_fade = 1.0 if hide else 0.0
+		player_model.visible = not hide and fpp_blend < 0.05
+		if _armour_shell and is_instance_valid(_armour_shell):
+			_armour_shell.visible = player_model.visible
 	if cape_node and is_instance_valid(cape_node):
-		cape_node.visible = fpp_blend < 0.55 and _player_fade < 0.97
+		cape_node.visible = fpp_blend < 0.55 and _player_fade < 0.5
 	# FPP: blend orbit camera into the eye position (smooth in/out).
 	# Eye sits slightly forward of the head and above ground, so aiming
 	# up at the sky or down at loot never clips through floor/walls.
