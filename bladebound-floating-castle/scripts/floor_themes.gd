@@ -27,7 +27,10 @@ extends RefCounted
 ## Caldera is LIVE (promoted from the preview: full 6-quest chain,
 ## Cinderwatch Camp + Ventkeeper's Rest, Vorath mini-boss, Pyrax
 ## Floor Boss, telegraphed lava hazard with basalt safe paths in
-## floor_zones.gd, return portal to Floor 4).
+## floor_zones.gd, return portal to Floor 4). Floor 6 Skyreef
+## Isles is a PREVIEW (Galehaven Roost + Windkeeper Nia, 3-quest
+## preview chain, Vey mini-boss, Aureth boss preview in
+## floor_zones.gd, return portal to Floor 5).
 ## All names are original to Bladebound.
 
 ## Top rail height. Player jump apex is 0.96 m (scale_config JUMP_VEL 6.5 at
@@ -233,10 +236,49 @@ const THEMES: Dictionary = {
 			"caldera arena quakes"],
 		"ambience": "amb_wind (hot) / distant eruption rumble",
 	},
+	6: {
+		"floor": 6, "name": "Skyreef Isles", "status": "preview",
+		"epithet": "Floating islets and sky-coral in a turning wind (preview)",
+		"biome": "skyreef_isles",
+		"palette": {
+			"ground": Color(0.42, 0.72, 0.58), "tree": Color(0.20, 0.72, 0.72),
+			"rock": Color(0.62, 0.66, 0.64), "water": Color(0.25, 0.78, 0.85),
+			"path": Color(0.62, 0.66, 0.64), "accent": Color(0.55, 0.95, 1.0),
+			"sky_horizon": Color(0.70, 0.90, 0.98),
+			"fog": Color(0.78, 0.90, 0.96)},
+		"flora": ["sky-coral tree", "anemone tuft", "sky flower",
+			"cloud pine", "pool lily"],
+		"fauna": [
+			{"name": "Gale Hound", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(18, 22),
+				"habitat": "sky-pool shore"},
+			{"name": "Cloudback Boar", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(17, 21),
+				"habitat": "windward grass"},
+			{"name": "Mist Hare", "kind": "beast",
+				"temperament": "passive", "level_band": Vector2i(16, 17),
+				"habitat": "roost drifts"},
+			{"name": "Coralback Tortoise", "kind": "beast",
+				"temperament": "neutral", "level_band": Vector2i(18, 21),
+				"habitat": "sky-coral shade"},
+			{"name": "Skyreef Kite", "kind": "bird",
+				"temperament": "passive", "level_band": Vector2i(17, 17),
+				"habitat": "isle updrafts"}],
+		"climate": {"temp_c": Vector2(12.0, 24.0), "humidity": 0.62,
+			"rainfall": "sea-mist showers", "wind_ms": Vector2(6.0, 18.0),
+			"notes": "Preview floor: the wind turns without warning; banners stream east."},
+		"settlements": ["Galehaven Roost"],
+		"landmarks": ["Labyrinth Tower (skyreef head)", "The Sky-Pool",
+			"Gale Spires", "Windward Lookout",
+			"Aureth's Arena (Preview)"],
+		"hazards": ["world-edge fall", "gale hounds",
+			"gale bursts (telegraphed)", "preview boss cyclone"],
+		"ambience": "amb_wind (high) / distant kite cries",
+	},
 }
 
 
-## Theme dict for a floor. Floors above 5 reuse the Floor 3 shape with a
+## Theme dict for a floor. Floors above 6 reuse the Floor 3 shape with a
 ## shifted palette so the coordinator never gets an empty dict; their
 ## "status" stays "preview" until a real theme is authored.
 static func theme_for_floor(floor_num: int) -> Dictionary:

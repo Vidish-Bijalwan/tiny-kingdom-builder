@@ -559,6 +559,14 @@ func _batch_ring(batch: Dictionary, centre: Vector2, radius: float,
 		prev_out = vo
 
 
+## Meshes handed to draw_mesh must stay alive until the next redraw:
+## the canvas item keeps only the RID, so a local ArrayMesh is freed
+## when _draw returns and the renderer then spams "Parameter mesh is
+## null" every frame (QA sweep 2026-12-20, 2/frame from minimap
+## batches; marks also never rendered). Cleared at _draw start.
+var _live_batch_meshes: Array = []
+
+
 func _flush_batch(batch: Dictionary, tex: Texture2D) -> void:
 	if (batch.index as PackedInt32Array).is_empty():
 		return
@@ -570,6 +578,7 @@ func _flush_batch(batch: Dictionary, tex: Texture2D) -> void:
 	arrays[Mesh.ARRAY_INDEX] = batch.index
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	_live_batch_meshes.append(mesh)
 	draw_mesh(mesh, tex)
 
 
@@ -906,6 +915,7 @@ func _draw_curved_text(ci: CanvasItem, txt: String, centre: Vector2, font_size: 
 
 
 func _draw() -> void:
+	_live_batch_meshes.clear()
 	_view_size = size
 	_pos_scale = map_scale
 	_bake_mode = false

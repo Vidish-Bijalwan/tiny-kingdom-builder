@@ -35,12 +35,22 @@ extends RefCounted
 ## LAVA_HAZARDS / lava_step below), with authored basalt
 ## stepping-stone safe paths across the lake and both channels.
 ##
+## Floor 6 "Skyreef Isles" is a PREVIEW zone (until-stop round):
+## Galehaven Roost settlement + Windkeeper Nia, a 3-quest preview
+## chain (ids kept on promotion, like floors 3-5), restockable
+## skyreef fauna, Vey the Gale Warden (mini-boss, authored
+## telegraph profile below) and Aureth, the Skyreef Sovereign, as
+## boss preview at the gate arena — her death opens the gate
+## onward, return portal steps to Floor 5. Floating islets, wind
+## ribbons and sky-coral spires dress the pad; no new hazard.
+##
 ## Data-first like content_pack.gd: quests merge into BBQuests via
 ## quests.gd; main.gd owns spawning/colliders/portal state and calls
 ## build_dressing() from _build_floor_zone() for floors 2-5.
 ## All names are original to Bladebound. Centres follow main's
 ## FLOOR_OFFSET (700 m per floor on +X): Floor 2 = (700,0,0),
-## Floor 3 = (1400,0,0), Floor 4 = (2100,0,0), Floor 5 = (2800,0,0).
+## Floor 3 = (1400,0,0), Floor 4 = (2100,0,0), Floor 5 = (2800,0,0),
+## Floor 6 = (3500,0,0).
 ## Zone radius 62 = guard-rail ring.
 
 const ContentPack = preload("res://scripts/content_pack.gd")
@@ -50,6 +60,7 @@ const FLOOR2_CENTRE := Vector3(700, 0, 0)
 const FLOOR3_CENTRE := Vector3(1400, 0, 0)
 const FLOOR4_CENTRE := Vector3(2100, 0, 0)
 const FLOOR5_CENTRE := Vector3(2800, 0, 0)
+const FLOOR6_CENTRE := Vector3(3500, 0, 0)
 const ZONE_RADIUS := 62.0
 ## Skeletons main.gd spawns per floor-zone entry; validate() budgets
 ## quest kill totals against this + fauna plan counts (one visit).
@@ -90,6 +101,10 @@ const NPCS: Array = [
 		"floor": 5, "model": "Rogue_Hooded", "tint": Color(0.42, 0.34, 0.18),
 		"accent": Color(0.98, 0.82, 0.30), "pos": Vector3(2832, 0, 26),
 		"yaw": -0.9},
+	{"id": "nia", "name": "Windkeeper Nia", "title": "Galehaven Roost",
+		"floor": 6, "model": "Mage", "tint": Color(0.22, 0.52, 0.58),
+		"accent": Color(0.55, 0.95, 1.0), "pos": Vector3(3478, 0, 20),
+		"yaw": 0.8},
 ]
 
 ## Named floor bosses (villain-shaped for main._spawn_villain; main tags
@@ -125,6 +140,15 @@ const BOSSES := {
 			"telegraph_sec": 1.15, "cooldown_sec": 4.8,
 			"radius_m": 9.5, "damage_mult": 1.0, "adds": 0},
 		"lore": "Pyrax forged his crown in the caldera's throat and has worn the mountain's temper ever since. The ash kneels; the gate does not."},
+	6: {"id": "aureth_skyreef_sovereign", "name": "Aureth",
+		"title": "the Skyreef Sovereign, Floor 6 Boss (Preview)",
+		"model": "Mage", "scale": 1.52, "hp": 2700.0,
+		"damage": 48.0, "xp": 1350, "tint": Color(0.30, 0.55, 0.62),
+		"accent": Color(0.55, 0.95, 1.0),
+		"ability": {"id": "gale_cyclone", "pattern": "ground_slam",
+			"telegraph_sec": 1.2, "cooldown_sec": 5.0,
+			"radius_m": 10.0, "damage_mult": 1.0, "adds": 0},
+		"lore": "Aureth holds court where the wind changes its mind. Every banner on the Skyreef bows to her — the ones that did not are somewhere over Floor 5 by now."},
 }
 
 ## Floor 4/5 mini-bosses (villain-shaped; main spawns via mini_boss_plan()
@@ -156,6 +180,18 @@ const MINI_BOSSES: Array = [
 			"radius_m": 9.0, "damage_mult": 0.9, "adds": 0},
 		"loot": {"skyiron_ore": 2, "elixir_might": 1},
 		"lore": "Vorath announces every eruption a breath before it happens. Nobody has yet thanked him for the warning."},
+	{"id": "vey_gale_warden", "name": "Vey",
+		"title": "the Gale Warden", "kind": "mini_boss",
+		"model": "Rogue_Hooded", "scale": 1.46, "hp": 1380.0,
+		"damage": 42.0, "xp": 740, "tint": Color(0.20, 0.46, 0.50),
+		"accent": Color(0.55, 0.95, 1.0), "floor": 6,
+		"spawn_pos": Vector3(3466, 0, -24), "arena_radius": 20.0,
+		"quest_id": "f6_gale_warden", "enrage_at": 0.3,
+		"ability": {"id": "gale_burst", "pattern": "ground_slam",
+			"telegraph_sec": 1.1, "cooldown_sec": 4.6,
+			"radius_m": 9.0, "damage_mult": 0.9, "adds": 0},
+		"loot": {"skyiron_ore": 2, "elixir_swift": 1},
+		"lore": "Vey tolls the Gale Spires in weather: one gust for climbers, two for the ones who argue. The ring on the ground is the second gust clearing its throat."},
 ]
 
 ## Floor 3 fauna (animal-shaped for main._spawn_animal, stable ids for
@@ -257,8 +293,42 @@ const FLOOR5_FAUNA: Array = [
 			Vector3(26, 0, -36), Vector3(-44, 0, 16)]},
 ]
 
+## Floor 6 fauna (animal-shaped, stable ids for quest kills/loot).
+const FLOOR6_FAUNA: Array = [
+	{"id": "gale_hound", "species": "Gale Hound", "hp": 195.0,
+		"xp": 92, "hostile": true, "speed": 6.3,
+		"body": Color(0.42, 0.62, 0.68), "scale": 0.62,
+		"temperament": "hostile", "level_band": Vector2i(18, 22),
+		"offsets": [Vector3(-36, 0, 2), Vector3(-18, 0, -18),
+			Vector3(30, 0, -20), Vector3(38, 0, 22), Vector3(-42, 0, -28),
+			Vector3(16, 0, -34)]},
+	{"id": "cloudback_boar", "species": "Cloudback Boar", "hp": 215.0,
+		"xp": 90, "hostile": true, "speed": 5.5,
+		"body": Color(0.72, 0.76, 0.80), "scale": 0.80,
+		"temperament": "hostile", "level_band": Vector2i(17, 21),
+		"offsets": [Vector3(-28, 0, -32), Vector3(24, 0, -8),
+			Vector3(-14, 0, 34), Vector3(42, 0, -30)]},
+	{"id": "mist_hare", "species": "Mist Hare", "hp": 32.0,
+		"xp": 28, "hostile": false, "speed": 6.6,
+		"body": Color(0.88, 0.92, 0.95), "scale": 0.26,
+		"temperament": "passive", "level_band": Vector2i(16, 17),
+		"offsets": [Vector3(-12, 0, 28), Vector3(14, 0, 30),
+			Vector3(-38, 0, 30), Vector3(36, 0, 34)]},
+	{"id": "coralback_tortoise", "species": "Coralback Tortoise",
+		"hp": 260.0, "xp": 68, "hostile": false, "speed": 1.2,
+		"body": Color(0.85, 0.55, 0.48), "scale": 0.76,
+		"temperament": "neutral", "level_band": Vector2i(18, 21),
+		"offsets": [Vector3(-18, 0, -2), Vector3(20, 0, -28)]},
+	{"id": "skyreef_kite", "species": "Skyreef Kite", "hp": 46.0,
+		"xp": 58, "hostile": false, "speed": 7.8,
+		"body": Color(0.35, 0.75, 0.80), "scale": 0.38,
+		"temperament": "passive", "level_band": Vector2i(17, 17),
+		"bird": true, "offsets": [Vector3(-22, 0, -38),
+			Vector3(26, 0, -36), Vector3(-44, 0, 16)]},
+]
+
 ## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 chain (6)
-## + Floor 5 chain (6).
+## + Floor 5 chain (6) + Floor 6 preview chain (3).
 ## Kill/visit only — every
 ## objective is fed by systems main already runs (animal/villain/boss
 ## kills, check_visit). First quest has no prereq: a climber who rushed
@@ -673,6 +743,58 @@ const QUESTS: Array = [
 		"dialogue": {"offer": ["North, at the gate. When the magma rings the ground, jump the quake. Come back breathing."],
 			"progress": ["His quake is telegraphed in orange. The caldera warns its own."],
 			"complete": ["The crown is cold and the gate stands open. Whatever floor is next, it just felt the mountain shrug."]}},
+	{"id": "f6_first_wind", "kind": "side", "village": "aurelion",
+		"category": "floor6", "floor": 6,
+		"title": "First Wind", "giver": "Windkeeper Nia",
+		"giver_pos": Vector3(3478, 0, 20), "prereq": "",
+		"story": "The Skyreef Isles do not greet climbers; the wind interviews them. Windkeeper Nia of Galehaven Roost wants the sky-pool checked and the gale hounds on its shore thinned before the gate road is trusted. (Floor 6 preview.)",
+		"objectives": [
+			{"type": "visit", "target": "sky_pool", "count": 1,
+				"radius": 16.0, "label": "Check the sky-pool west of the gate road",
+				"pos": Vector3(3474, 0, -8)},
+			{"type": "kill", "target": "gale_hound", "count": 2,
+				"label": "Thin gale hounds around the sky-pool",
+				"pos": Vector3(3464, 0, 2)}],
+		"rewards": {"gold": 760, "xp": 1040, "items": {"hp_potion": 2,
+				"elixir_swift": 1}, "reputation": {"aurelion": 20}},
+		"dialogue": {"offer": ["Welcome to the Skyreef Isles, climber. Mind the edge — the wind minds you back. Pool west, hounds on the pale shore."],
+			"progress": ["If your cloak snaps sideways, you are close. The hounds hunt by gust, not by scent."],
+			"complete": ["Pool checked, shore quiet. The isles approve of you. Provisionally. Next, the Gale Spires north-west — something tolls the weather there."]}},
+	{"id": "f6_gale_warden", "kind": "side", "village": "aurelion",
+		"category": "floor6", "floor": 6,
+		"title": "The Gale Warden", "giver": "Windkeeper Nia",
+		"giver_pos": Vector3(3478, 0, 20), "prereq": "f6_first_wind",
+		"story": "Vey, the Gale Warden, holds the Gale Spires in the north-west and bursts the wind outward under anything that walks his sky-coral. Nia wants the spires surveyed and their warden retired.",
+		"objectives": [
+			{"type": "visit", "target": "gale_spires", "count": 1,
+				"radius": 16.0, "label": "Survey the Gale Spires in the north-west",
+				"pos": Vector3(3464, 0, -30)},
+			{"type": "kill", "target": "vey_gale_warden", "count": 1,
+				"label": "Defeat Vey, the Gale Warden, at the spires",
+				"pos": Vector3(3466, 0, -24)}],
+		"rewards": {"gold": 1000, "xp": 1300, "items": {"rune_crystal": 1,
+				"elixir_swift": 1}, "reputation": {"aurelion": 30}},
+		"dialogue": {"offer": ["Spires, north-west. Vey paints a cyan ring before the burst — when you see it, move or jump."],
+			"progress": ["Watch the ground, not the warden. The ring is the honest part; the wind lies for fun."],
+			"complete": ["Warden retired, spires surveyed. One name left on this floor, and she holds the gate. Aureth. Say it quietly — the wind carries."]}},
+	{"id": "f6_aureth_preview", "kind": "side", "village": "aurelion",
+		"category": "floor6", "floor": 6,
+		"title": "Aureth, the Skyreef Sovereign (Preview)",
+		"giver": "Windkeeper Nia",
+		"giver_pos": Vector3(3478, 0, 20), "prereq": "f6_gale_warden",
+		"story": "Aureth holds the Floor 6 gate arena where the wind changes its mind. This is a preview of her court: end the sovereign's watch and the gate onward opens, though the floor beyond is not yet charted.",
+		"objectives": [
+			{"type": "kill", "target": "aureth_skyreef_sovereign", "count": 1,
+				"label": "Defeat Aureth, the Skyreef Sovereign, at the gate arena (preview)",
+				"pos": Vector3(3500, 0, -42)},
+			{"type": "visit", "target": "floor6_gate", "count": 1,
+				"radius": 14.0, "label": "Stand at the open gate beyond the Skyreef Isles",
+				"pos": Vector3(3500, 0, -50)}],
+		"rewards": {"gold": 1700, "xp": 2300, "items": {"rune_crystal": 2,
+				"healing_crystal": 1}, "reputation": {"aurelion": 60}},
+		"dialogue": {"offer": ["North, at the gate. When the cyan ring closes on the ground, jump the cyclone. Come back breathing."],
+			"progress": ["Her cyclone is telegraphed in cyan. The Skyreef warns its own — mostly."],
+			"complete": ["The banners bow the other way now and the gate stands open. Whatever floor is next, it just felt the wind turn."]}},
 ]
 
 
@@ -694,14 +816,15 @@ static func quest_ids_for_floor(floor_num: int) -> Array:
 
 ## Fauna spawn plan [{data, pos}] for a floor, resolved against centre.
 ## Floor 2 delegates to the content-pack plan (single source); floors
-## 3/4/5 use their FLOORn_FAUNA tables. Other floors: no authored fauna.
+## 3-6 use their FLOORn_FAUNA tables. Other floors: no authored fauna.
 static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 	if floor_num == 2:
 		return ContentPack.fauna_spawn_plan(centre)
-	if floor_num not in [3, 4, 5]:
+	if floor_num not in [3, 4, 5, 6]:
 		return []
 	var table: Array = FLOOR3_FAUNA if floor_num == 3 else \
-		(FLOOR4_FAUNA if floor_num == 4 else FLOOR5_FAUNA)
+		(FLOOR4_FAUNA if floor_num == 4 else \
+		(FLOOR5_FAUNA if floor_num == 5 else FLOOR6_FAUNA))
 	var plan: Array = []
 	for fauna in table:
 		for offset in fauna.offsets:
@@ -712,7 +835,8 @@ static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 
 
 ## Mini-boss spawn plan [{data, pos, floor}] for a floor (Floor 4:
-## Orun; Floor 5: Vorath). main re-crowns a fallen mini-boss on floor entry.
+## Orun; Floor 5: Vorath; Floor 6: Vey). main re-crowns a fallen
+## mini-boss on floor entry.
 static func mini_boss_plan(floor_num: int) -> Array:
 	var plan: Array = []
 	for boss in MINI_BOSSES:
@@ -1084,7 +1208,7 @@ static func _signpost(parent: Node3D, pos: Vector3, lines: Array) -> void:
 		Color(1.0, 0.93, 0.76), 0.0085)
 
 
-## Build the authored dressing for floors 2-5 under `parent` (main's
+## Build the authored dressing for floors 2-6 under `parent` (main's
 ## zone root, already at centre; all positions here are zone-local).
 ## Returns {root, colliders} with main-format circle colliders in world
 ## space. Other floors return an empty root (generic pad).
@@ -1102,6 +1226,8 @@ static func build_dressing(parent: Node3D, floor_num: int,
 		_build_verdant_ruins(root, centre, colliders)
 	elif floor_num == 5:
 		_build_emberfall_caldera(root, centre, colliders)
+	elif floor_num == 6:
+		_build_skyreef_isles(root, centre, colliders)
 	for def in NPCS:
 		if int(def.floor) == floor_num:
 			_npc_figure(root, def, centre)
@@ -1214,7 +1340,7 @@ static func _build_amber_wilds(root: Node3D, centre: Vector3,
 	var tuft_mesh := CylinderMesh.new()
 	tuft_mesh.top_radius = 0.03
 	tuft_mesh.bottom_radius = 0.22
-	tuft_mesh.height = 0.85
+	tuft_mesh.height = 0.62
 	tuft_mesh.radial_segments = 5
 	tuft_mesh.material = _mat(Color(0.62, 0.52, 0.24))
 	_multimesh(root, tuft_mesh, tuft_tf)
@@ -1863,7 +1989,7 @@ static func _build_emberfall_caldera(root: Node3D, centre: Vector3,
 	var tuft_mesh := CylinderMesh.new()
 	tuft_mesh.top_radius = 0.03
 	tuft_mesh.bottom_radius = 0.22
-	tuft_mesh.height = 0.85
+	tuft_mesh.height = 0.62
 	tuft_mesh.radial_segments = 5
 	tuft_mesh.material = _mat(Color(0.45, 0.40, 0.36))
 	_multimesh(root, tuft_mesh, tuft_tf)
@@ -1946,6 +2072,272 @@ static func _build_emberfall_caldera(root: Node3D, centre: Vector3,
 		["← Cinderwatch Camp", "Ventkeeper's Rest →",
 			"Gate · Pyrax ↑"])
 
+## Floor 6 preview dressing: floating skyreef isles. Galehaven
+## Roost (W, sole settlement, Nia + windmill), sky-pool (W), Gale
+## Spires (NW, Vey), Windward Lookout (NE), sky-coral trees,
+## satellite floating islets with waterfalls beyond the rail, wind
+## ribbons, boss arena at the gate. Preview: no new hazard.
+static func _build_skyreef_isles(root: Node3D, centre: Vector3,
+		colliders: Array) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 6107
+	var stone := Color(0.62, 0.66, 0.64)
+	var stone_dark := Color(0.42, 0.50, 0.52)
+	var coral := Color(0.92, 0.55, 0.52)
+	var teal := Color(0.20, 0.72, 0.72)
+	var disc := _cyl(root, Vector3(0, 0.0, 0), ZONE_RADIUS + 3.0,
+		ZONE_RADIUS + 4.0, 0.10, Color(0.27, 0.58, 0.45), 48)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Island underside: inverted rock cone under the pad, so the
+	# floor reads as a floating isle from the rail / return portal.
+	var under := _cyl(root, Vector3(0, -6.4, 0), ZONE_RADIUS + 2.0,
+		3.0, 12.6, Color(0.36, 0.40, 0.42), 36)
+	under.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Pale stone gate-road slabs + camp path.
+	for i in 15:
+		var slab := _box(root, Vector3(rng.randf_range(-0.4, 0.4), 0.07,
+			34.0 - float(i) * 6.0), Vector3(5.2, 0.08, 5.4),
+			stone if i % 2 == 0 else stone_dark,
+			rng.randf_range(-0.04, 0.04))
+		slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(-12, 0.06, 20), Vector3(24, 0.05, 3.2),
+		Color(0.55, 0.60, 0.55), 0.05).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_label(root, "SKYREEF ISLES (PREVIEW)", Vector3(0, 14.5, -56),
+		Color(0.65, 0.98, 1.0), 0.015)
+	# Satellite floating islets beyond the rail: grass cap, inverted
+	# rock cone, sky-coral tree, waterfall sheet on some.
+	for spec in [[-78.0, 6.0, -30.0, 9.0], [76.0, 9.0, -38.0, 11.0],
+			[-84.0, 11.0, 22.0, 8.0], [82.0, 5.0, 28.0, 9.5],
+			[-40.0, 14.0, -78.0, 10.0], [44.0, 12.0, -80.0, 8.5],
+			[0.0, 16.0, -92.0, 12.0]]:
+		var ip := Vector3(spec[0], spec[1], spec[2])
+		var ir: float = spec[3]
+		_cyl(root, ip, ir, ir * 0.92, 0.8, Color(0.27, 0.58, 0.45), 20)
+		var cone := _cyl(root, ip + Vector3(0, -ir * 0.62, 0),
+			ir * 0.92, 0.6, ir * 1.25, Color(0.40, 0.44, 0.46), 16)
+		cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_cyl(root, ip + Vector3(0, 1.6, 0), 0.22, 0.42, 3.2,
+			Color(0.45, 0.38, 0.32), 7)
+		_sphere(root, ip + Vector3(0, 4.1, 0), 2.4,
+			coral if int(spec[0]) % 2 == 0 else teal,
+			Vector3(1.25, 0.62, 1.25))
+		_sphere(root, ip + Vector3(1.6, 4.8, -0.8), 1.5,
+			Color(0.98, 0.72, 0.62), Vector3(1.2, 0.6, 1.2))
+		if ir > 9.0:
+			var fall := _box(root, ip + Vector3(ir * 0.55, -5.5, 0),
+				Vector3(1.6, 11.0, 0.18), Color.WHITE)
+			fall.mesh.material = _alpha(Color(0.55, 0.90, 1.0, 0.35))
+			fall.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Sky-pool west: cyan water, coral rim, reeds, label.
+	_cyl(root, Vector3(-26, 0.06, -8), 10.6, 11.2, 0.12,
+		Color(0.55, 0.68, 0.60), 32).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var pool := _cyl(root, Vector3(-26, 0.13, -8), 9.0, 9.4, 0.14,
+		Color.WHITE, 32)
+	pool.mesh.material = _mat(Color(0.25, 0.78, 0.85), 0.22)
+	pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 14:
+		var a := TAU * float(i) / 14.0
+		var cp := Vector3(-26, 0, -8) + Vector3(cos(a), 0, sin(a)) * 10.2
+		_sphere(root, cp + Vector3(0, 0.42, 0),
+			rng.randf_range(0.55, 0.95),
+			coral if i % 2 == 0 else teal, Vector3(1, 0.75, 1))
+	for i in 10:
+		var a := rng.randf() * TAU
+		var lp := Vector3(-26, 0.22, -8) + Vector3(cos(a), 0, sin(a)) \
+			* rng.randf_range(1.5, 7.5)
+		_cyl(root, lp, 0.55, 0.55, 0.07, Color(0.30, 0.72, 0.52),
+			10).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if i % 3 == 0:
+			_sphere(root, lp + Vector3(0, 0.2, 0), 0.2,
+				Color(0.98, 0.80, 0.88), Vector3(1, 0.7, 1))
+	_label(root, "THE SKY-POOL", Vector3(-26, 5.6, -8),
+		Color(0.70, 0.98, 1.0), 0.012)
+	# Gale Spires NW: tilted sky-coral cones around Vey.
+	for spire in [Vector3(-44, 0, -36), Vector3(-38, 0, -38),
+			Vector3(-46, 0, -26), Vector3(-30, 0, -36),
+			Vector3(-42, 0, -18), Vector3(-28, 0, -28)]:
+		var h := rng.randf_range(5.0, 9.5)
+		var cone2 := _cyl(root, spire + Vector3(0, h * 0.5, 0), 0.10,
+			rng.randf_range(1.1, 1.7), h,
+			coral if int(spire.x) % 2 == 0 else teal, 7)
+		cone2.rotation.z = rng.randf_range(-0.18, 0.18)
+		cone2.rotation.x = rng.randf_range(-0.12, 0.12)
+		var tip := _sphere(root, spire + Vector3(0, h + 0.25, 0), 0.30,
+			Color.WHITE)
+		tip.mesh.material = _emissive(Color(0.55, 0.95, 1.0), 1.8)
+		colliders.append({"pos": centre + spire, "radius": 1.5})
+	_label(root, "GALE SPIRES", Vector3(-38, 11.5, -32),
+		Color(0.70, 0.98, 1.0), 0.013)
+	# Windward Lookout NE: raised plank platform, posts, banner,
+	# spyglass tube aimed at the gate.
+	var look := Vector3(40, 0, -28)
+	for sx in [-3.2, 3.2]:
+		for sz in [-3.2, 3.2]:
+			_cyl(root, look + Vector3(sx, 1.6, sz), 0.22, 0.30, 3.2,
+				Color(0.45, 0.36, 0.26), 7)
+	_box(root, look + Vector3(0, 3.35, 0), Vector3(8.4, 0.35, 8.4),
+		Color(0.58, 0.46, 0.32), 0.08)
+	for i in 5:
+		_box(root, look + Vector3(-3.4 + float(i) * 1.7, 4.1, -3.9),
+			Vector3(0.18, 1.3, 0.18), Color(0.45, 0.36, 0.26))
+	_box(root, look + Vector3(0, 4.75, -3.9), Vector3(8.0, 0.18, 0.18),
+		Color(0.45, 0.36, 0.26))
+	var scope := _cyl(root, look + Vector3(-1.5, 4.6, -2.6), 0.16, 0.24,
+		2.2, Color(0.72, 0.58, 0.30), 8)
+	scope.rotation = Vector3(1.15, 0, 0.35)
+	colliders.append({"pos": centre + look, "radius": 4.4})
+	_label(root, "WINDWARD LOOKOUT", look + Vector3(0, 7.6, 0),
+		Color(0.85, 0.98, 1.0), 0.012)
+	# Sky-coral trees: pale trunks, coral/teal layered crowns.
+	var trees := [Vector2(-14, 38), Vector2(16, 36), Vector2(-48, 20),
+		Vector2(48, 26), Vector2(-52, -6), Vector2(52, -16),
+		Vector2(-10, -36), Vector2(12, -38), Vector2(-8, 12),
+		Vector2(10, -16), Vector2(34, 42), Vector2(-36, 42)]
+	for p in trees:
+		var sc := rng.randf_range(0.9, 1.35)
+		var trunk := _cyl(root, Vector3(p.x, 2.0 * sc, p.y), 0.20 * sc,
+			0.42 * sc, 4.0 * sc, Color(0.52, 0.46, 0.40), 7)
+		trunk.rotation.z = rng.randf_range(-0.12, 0.12)
+		_sphere(root, Vector3(p.x, 4.9 * sc, p.y), 2.7 * sc,
+			coral if int(p.x) % 3 == 0 else teal, Vector3(1.3, 0.55, 1.3))
+		_sphere(root, Vector3(p.x + 1.7 * sc, 5.7 * sc, p.y - 0.8 * sc),
+			1.8 * sc, Color(0.98, 0.72, 0.62), Vector3(1.25, 0.5, 1.25))
+		colliders.append({"pos": centre + Vector3(p.x, 0, p.y),
+			"radius": 0.6})
+	# Anemone tufts + sky flowers (multimesh) + drifting motes.
+	var tuft_tf: Array[Transform3D] = []
+	for i in 420:
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * 58.0
+		var p := Vector3(cos(a) * r, 0, sin(a) * r)
+		if absf(p.x) < 4.2 or p.distance_to(Vector3(-26, 0, -8)) < 11.5:
+			continue
+		var sc := rng.randf_range(0.55, 1.05)
+		tuft_tf.append(Transform3D(
+			Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sc, sc, sc)),
+			p + Vector3(0, 0.42 * sc, 0)))
+	var tuft_mesh := CylinderMesh.new()
+	tuft_mesh.top_radius = 0.16
+	tuft_mesh.bottom_radius = 0.05
+	tuft_mesh.height = 0.62
+	tuft_mesh.radial_segments = 6
+	tuft_mesh.material = _mat(Color(0.16, 0.52, 0.50))
+	_multimesh(root, tuft_mesh, tuft_tf)
+	var flower_tf: Array[Transform3D] = []
+	for i in 130:
+		var a := rng.randf() * TAU
+		var p := Vector3(cos(a), 0, sin(a)) * sqrt(rng.randf()) * 55.0
+		if absf(p.x) < 4.2:
+			continue
+		flower_tf.append(Transform3D(Basis.IDENTITY,
+			p + Vector3(0, rng.randf_range(0.35, 0.7), 0)))
+	var flower_mesh := SphereMesh.new()
+	flower_mesh.radius = 0.16
+	flower_mesh.height = 0.32
+	flower_mesh.radial_segments = 7
+	flower_mesh.rings = 4
+	flower_mesh.material = _emissive(Color(0.98, 0.65, 0.80), 0.9)
+	_multimesh(root, flower_mesh, flower_tf)
+	for i in 30:
+		var a := rng.randf() * TAU
+		var mote := _sphere(root, Vector3(cos(a), 0, sin(a))
+			* rng.randf_range(8.0, 52.0)
+			+ Vector3(0, rng.randf_range(1.6, 6.0), 0), 0.13, Color.WHITE)
+		mote.mesh.material = _emissive(Color(0.65, 0.98, 1.0), 2.0)
+		mote.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Cloud puffs hugging the rim + wind ribbons streaming overhead.
+	for i in 16:
+		var a := TAU * float(i) / 16.0 + rng.randf_range(-0.12, 0.12)
+		var cp := Vector3(cos(a), 0, sin(a)) * rng.randf_range(58.0, 66.0)
+		var puff := _sphere(root, cp + Vector3(0, rng.randf_range(0.4, 2.4), 0),
+			rng.randf_range(2.6, 4.4), Color.WHITE, Vector3(1.5, 0.45, 1.1))
+		puff.mesh.material = _alpha(Color(0.96, 0.99, 1.0, 0.55))
+		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for ribbon in 3:
+		var ry := 8.0 + float(ribbon) * 3.0
+		for seg in 9:
+			var t := float(seg) / 8.0
+			var rp := Vector3(lerpf(-52.0, 52.0, t),
+				ry + sin(t * PI * 2.0 + float(ribbon)) * 1.6,
+				-34.0 + float(ribbon) * 26.0 + cos(t * PI) * 6.0)
+			var strip := _box(root, rp, Vector3(11.0, 0.10, 1.1),
+				Color.WHITE, cos(t * PI * 2.0) * 0.22)
+			strip.mesh.material = _alpha(Color(0.60, 0.95, 1.0, 0.20))
+			strip.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Galehaven Roost (W, sole settlement): windmill, tents, fire,
+	# crates, streaming banners. Nia stands at (-22, 20).
+	var mill := Vector3(-33, 0, 27)
+	_cyl(root, mill + Vector3(0, 3.6, 0), 1.9, 2.7, 7.2,
+		Color(0.78, 0.72, 0.62), 12)
+	_cyl(root, mill + Vector3(0, 8.3, 0), 0.15, 2.5, 2.4, teal, 12)
+	_box(root, mill + Vector3(0, 1.5, 2.45), Vector3(1.3, 2.6, 0.25),
+		Color(0.42, 0.32, 0.22))
+	var hub := mill + Vector3(0, 6.9, 2.75)
+	_sphere(root, hub, 0.42, Color(0.45, 0.36, 0.26))
+	for sail in 4:
+		var sa := PI * 0.25 + float(sail) * PI * 0.5
+		var blade := _box(root, hub + Vector3(cos(sa) * 2.9,
+			sin(sa) * 2.9, 0), Vector3(1.15, 5.4, 0.10),
+			Color(0.94, 0.90, 0.80))
+		blade.rotation.z = sa - PI * 0.5
+	colliders.append({"pos": centre + mill, "radius": 3.0})
+	_tent(root, Vector3(-28, 0, 24), 0.8, Color(0.55, 0.78, 0.78))
+	_tent(root, Vector3(-17, 0, 25), -0.5, Color(0.88, 0.70, 0.60))
+	_tent(root, Vector3(-29, 0, 14), 1.9, Color(0.62, 0.82, 0.72))
+	_campfire(root, Vector3(-23, 0, 19))
+	_label(root, "GALEHAVEN ROOST", Vector3(-23, 6.4, 19),
+		Color(0.75, 0.98, 1.0), 0.015)
+	for i in 4:
+		var cp := Vector3(-23, 0.4, 19) + Vector3(
+			rng.randf_range(-4.5, 4.5), 0, rng.randf_range(-4.5, 4.5))
+		_box(root, cp, Vector3(0.85, 0.8, 0.85),
+			Color(0.55, 0.46, 0.34), rng.randf() * TAU)
+		colliders.append({"pos": centre + cp, "radius": 0.6})
+	_cyl(root, Vector3(-19.4, 0.55, 21.5), 0.42, 0.48, 1.1,
+		Color(0.50, 0.40, 0.28), 10)
+	for pole in [Vector3(-26.8, 0, 21.8), Vector3(-18.5, 0, 15.5)]:
+		_cyl(root, pole + Vector3(0, 2.6, 0), 0.07, 0.09, 5.2,
+			Color(0.42, 0.34, 0.24), 6)
+		var banner := _box(root, pole + Vector3(1.35, 4.5, 0),
+			Vector3(2.7, 0.85, 0.07), teal)
+		banner.rotation.z = 0.10
+		var tail := _box(root, pole + Vector3(3.1, 4.35, 0),
+			Vector3(1.1, 0.45, 0.07), coral)
+		tail.rotation.z = 0.28
+	# Plank walkway east from the roost toward the road.
+	for i in 7:
+		_box(root, Vector3(-15.5 + float(i) * 1.55, 0.32, 20.5),
+			Vector3(1.35, 0.12, 2.4), Color(0.58, 0.46, 0.32),
+			rng.randf_range(-0.05, 0.05))
+	# Boss arena at the gate: hovering stone ring, cyan braziers.
+	for i in 12:
+		var a := TAU * float(i) / 12.0
+		if absf(wrapf(a - PI * 0.5, -PI, PI)) < 0.30:
+			continue  # south entrance gap
+		var p := Vector3(0, 0, -42) + Vector3(cos(a), 0, sin(a)) * 10.5
+		var post := _box(root, p + Vector3(0, 1.7, 0),
+			Vector3(1.1, 2.6, 0.9), stone_dark, -a)
+		post.rotation.z = cos(a) * 0.30
+		post.rotation.x = -sin(a) * 0.30
+		var tip2 := _sphere(root, p + Vector3(0, 3.35, 0), 0.30,
+			Color.WHITE)
+		tip2.mesh.material = _emissive(Color(0.55, 0.95, 1.0), 2.0)
+		colliders.append({"pos": centre + p, "radius": 0.85})
+	for sx in [-6.5, 6.5]:
+		_cyl(root, Vector3(sx, 0.7, -36), 0.55, 0.8, 1.4, stone_dark, 9)
+		var flame := _sphere(root, Vector3(sx, 1.9, -36), 0.5, Color.WHITE,
+			Vector3(0.85, 1.4, 0.85))
+		flame.mesh.material = _emissive(Color(0.45, 0.92, 1.0), 2.8)
+	_label(root, "AURETH'S ARENA (PREVIEW)", Vector3(0, 7.8, -42),
+		Color(0.70, 0.98, 1.0), 0.014)
+	_signpost(root, Vector3(4.5, 0, 30),
+		["← Galehaven Roost", "Windward Lookout →",
+			"Gate · Aureth (Preview) ↑"])
+
 ## Self-check used by tests: quests/bosses/fauna/NPC anchors consistent.
 static func validate(known_quest_ids: Array = []) -> Array[String]:
 	var errors: Array[String] = []
@@ -1974,8 +2366,9 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			var local: Vector3 = obj.pos - centre_for_floor(int(def.floor))
 			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
 				errors.append("quest %s objective outside zone" % def.id)
-	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6}  # all live floors: 6
-	for floor_num in [2, 3, 4, 5]:
+	# Live floors 2-5: full 6-quest chains. Floor 6 preview: 3.
+	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6, 6: 3}
+	for floor_num in [2, 3, 4, 5, 6]:
 		if quest_ids_for_floor(floor_num).size() < int(min_quests[floor_num]):
 			errors.append("floor %d quest chain too short (%d)"
 				% [floor_num, quest_ids_for_floor(floor_num).size()])
@@ -2008,7 +2401,7 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 		if not ids.has(boss.quest_id):
 			errors.append("mini-boss %s quest_id %s unknown"
 				% [boss.id, boss.quest_id])
-	for floor_num in [2, 3, 4, 5]:
+	for floor_num in [2, 3, 4, 5, 6]:
 		if not ContentPack.has_loot_table(str(boss_def(floor_num).id)):
 			errors.append("floor %d boss has no loot table" % floor_num)
 		killable[boss_def(floor_num).id] = true
@@ -2023,7 +2416,7 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 	# (fauna restocks only on entry) — summed kill counts per target may
 	# not exceed that target's per-entry spawn count. Bosses/mini-bosses
 	# spawn once; skeletons use main's per-entry budget.
-	for floor_num in [2, 3, 4, 5]:
+	for floor_num in [2, 3, 4, 5, 6]:
 		var budget: Dictionary = fauna_targets(floor_num)
 		budget["skeleton"] = SKELETON_SPAWNS_PER_ENTRY
 		budget[str(boss_def(floor_num).id)] = 1

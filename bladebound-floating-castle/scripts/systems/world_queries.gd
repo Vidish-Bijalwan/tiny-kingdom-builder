@@ -49,13 +49,13 @@ static func biome_at(world_pos: Vector3) -> Dictionary:
 		"name": "grass"}
 
 
-## Authored floor pads (floors 2-5 at x = 700..2800) keep chunk
+## Authored floor pads (floors 2-6 at x = 700..3500) keep chunk
 ## scatter/detail/wild spawns out so each floor's theme owns the
 ## ground. (Was fx 1..2 from the Floor 2/3 round: floors 4/5 got
 ## green grass-biome trees over the ruins/caldera.)
 static func in_floor_zone(pos: Vector3, radius := 74.0) -> bool:
 	var fx := roundf(pos.x / Cfg.FLOOR_OFFSET)
-	if fx < 1.0 or fx > 4.0:
+	if fx < 1.0 or fx > 5.0:
 		return false
 	return Vector2(pos.x - fx * Cfg.FLOOR_OFFSET, pos.z).length() < radius
 
@@ -67,6 +67,7 @@ static func floor_palette(n: int) -> Dictionary:
 		{"ground": Color(0.88, 0.91, 0.96), "tree": Color(0.16, 0.34, 0.30), "name": "Frostreach"},
 		{"ground": Color(0.16, 0.34, 0.18), "tree": Color(0.12, 0.42, 0.22), "name": "Verdant Ruins"},
 		{"ground": Color(0.24, 0.20, 0.19), "tree": Color(0.10, 0.09, 0.09), "name": "Emberfall Caldera"},
+		{"ground": Color(0.42, 0.72, 0.58), "tree": Color(0.20, 0.72, 0.72), "name": "Skyreef Isles"},
 	]
 	return palettes[(n - 1) % palettes.size()]
 

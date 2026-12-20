@@ -2013,9 +2013,9 @@ func _build_floor_zone(n: int) -> Dictionary:
 	add_child(root)
 	# Terrain pad at floor offset is flat y=0.
 	_box(root, Vector3(0, 0.03, -8), Vector3(5, 0.06, 92), Color(0.42, 0.34, 0.23))
-	# Lane W1: floors 2-5 get authored dressing (floor_zones.gd) instead
+	# Lane W1: floors 2-6 get authored dressing (floor_zones.gd) instead
 	# of the generic tree/crystal scatter below.
-	var authored := n in [2, 3, 4, 5]
+	var authored := n in [2, 3, 4, 5, 6]
 	# Trees / rocks / crystals dressing.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 9000 + n * 777
@@ -2058,7 +2058,8 @@ func _build_floor_zone(n: int) -> Dictionary:
 	var house_names := {2: ["Canyon Rest Lodge", "Acacia Rest House"],
 		3: ["Lookout Cabin", "Frostreach Shelter"],
 		4: ["Fernshade Lodge", "Vinebridge Rest House"],
-		5: ["Cinderwatch Lodge", "Caldera Rest House"]}
+		5: ["Cinderwatch Lodge", "Caldera Rest House"],
+		6: ["Galehaven Lodge", "Skyreef Rest House"]}
 	var hn: Array = house_names.get(n, ["House", "Rest House"])
 	_build_house(hn[0], centre + Vector3(-18, 0, 26), 0.6,
 		Color(0.78, 0.68, 0.54), palette.tree.darkened(0.25))
@@ -2081,7 +2082,7 @@ func _build_floor_zone(n: int) -> Dictionary:
 		BaseMaterial3D.SHADING_MODE_UNSHADED
 	var sign_node := Label3D.new()
 	sign_node.text = ("GATE TO FLOOR %d\nDefeat %s to open" % [n + 1,
-		FloorZonesRef.boss_def(n).name]) if n in [2, 3, 4, 5] else \
+		FloorZonesRef.boss_def(n).name]) if n in [2, 3, 4, 5, 6] else \
 		"GATE TO FLOOR %d\nDefeat the Floor Boss to open" % (n + 1)
 	sign_node.font_size = 64
 	sign_node.pixel_size = 0.01
@@ -2168,10 +2169,10 @@ func _enter_floor(n: int) -> void:
 	else:
 		portal_pos = zone.portal_pos
 		_set_portal_visual(zone.portal_node, portal_open)
-		# Lane W1 fauna restock per species (floors 2-5): animals despawn
+		# Lane W1 fauna restock per species (floors 2-6): animals despawn
 		# >150 m and quest kills thin the herds, so top each species back
 		# up to its plan count on entry — never duplicate a full herd.
-		if n in [2, 3, 4, 5]:
+		if n in [2, 3, 4, 5, 6]:
 			var live_counts := {}
 			for animal in animals:
 				var sid := str(animal.data.get("id", ""))
@@ -2204,7 +2205,8 @@ func _enter_floor(n: int) -> void:
 				break
 		if not live:
 			_spawn_villain(spec.data, spec.pos)
-	# Floor-zone mini-bosses (Floor 4: Orun; Floor 5: Vorath) — re-crown
+	# Floor-zone mini-bosses (Floor 4: Orun; Floor 5: Vorath;
+	# Floor 6 preview: Vey) — re-crown
 	# rule as content-pack mini-bosses, no duplicates while live.
 	for spec in FloorZonesRef.mini_boss_plan(n):
 		var live2 := false
@@ -2216,7 +2218,7 @@ func _enter_floor(n: int) -> void:
 			_spawn_villain(spec.data, spec.pos)
 	if not portal_open:
 		var boss_pos: Vector3 = Vector3(0, 0, -60) if n == 1 else zone.center + Vector3(0, 0, -42)
-		if n in [2, 3, 4, 5]:
+		if n in [2, 3, 4, 5, 6]:
 			# Named Floor Boss (villain-shaped, tagged floor_boss so its
 			# death opens the portal — see _kill_enemy).
 			var fboss := _spawn_villain(FloorZonesRef.boss_def(n), boss_pos)
@@ -2313,9 +2315,9 @@ func _update_objective() -> void:
 		_objective_text = "Enter the gate to Floor %d [E]" % (floor_num + 1)
 		_objective_pos = portal_pos
 		return
-	# Lane W1: on floors 2-5 the floor quest chain is the objective —
+	# Lane W1: on floors 2-6 the floor quest chain is the objective —
 	# never point the tracker back at a Floor 1 quest 700 m away.
-	if floor_num in [2, 3, 4, 5] and quests:
+	if floor_num in [2, 3, 4, 5, 6] and quests:
 		for qid in FloorZonesRef.quest_ids_for_floor(floor_num):
 			var qstate: String = quests.state_of(qid)
 			if qstate in ["available", "active", "complete"]:
@@ -3129,7 +3131,7 @@ func _interact() -> void:
 				_enter_floor(floor_num + 1)
 			else:
 				_show_message("The gate is sealed. Defeat %s to open it." % (
-				FloorZonesRef.boss_def(floor_num).name if floor_num in [2, 3, 4, 5]
+				FloorZonesRef.boss_def(floor_num).name if floor_num in [2, 3, 4, 5, 6]
 				else "the Floor %d Boss" % floor_num))
 		"return":
 			_play_sfx("levelup", 0.65)
@@ -5167,6 +5169,43 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			if dist < 9.5 and grounded:
 				_hurt_player(enemy.damage, to_player)
 			_show_message("Pyrax slams the caldera's throat — jump the quake!")
+		"vey_gale_warden":
+			# Gale burst: telegraphed wind slam (ring = 9.0 m).
+			_play_anim(enemy.anim, "Spellcast_Raise", 1.25)
+			_play_sfx("dash_slash", 0.9)
+			shake = minf(shake + 0.65, 1.0)
+			_burst(pos + Vector3(0, 0.8, 0), data.accent)
+			for i in 8:
+				var ag := i * TAU / 8.0
+				var gust := _box(self, pos + Vector3(cos(ag) * 5.0, 0.9,
+					sin(ag) * 5.0), Vector3(0.30, 1.6, 0.30),
+					Color(0.55, 0.92, 0.95))
+				gust.rotation.z = cos(ag) * 0.5
+				gust.rotation.x = -sin(ag) * 0.5
+			if dist < 9.0 and grounded:
+				_hurt_player(enemy.damage * 0.9, to_player)
+			_show_message("Vey bursts the gale outward — jump the ring!")
+		"aureth_skyreef_sovereign":
+			# Gale cyclone: telegraphed spin (ring = 10.0 m).
+			_play_anim(enemy.anim, "2H_Melee_Attack_Spin", 1.3)
+			_play_sfx("dash_slash", 0.85)
+			shake = minf(shake + 0.85, 1.0)
+			_burst(pos + Vector3(0, 0.8, 0), data.accent)
+			var ring3 := MeshInstance3D.new()
+			var torus3 := TorusMesh.new()
+			torus3.inner_radius = 0.93
+			torus3.outer_radius = 1.0
+			torus3.rings = 40
+			torus3.ring_segments = 8
+			torus3.material = _emissive(Color(0.45, 0.92, 1.0), 2.6)
+			ring3.mesh = torus3
+			ring3.position = pos + Vector3(0, 0.6, 0)
+			add_child(ring3)
+			effects.append({"node": ring3, "ttl": 0.8, "max_ttl": 0.8,
+				"grow": 12.0})
+			if dist < 10.0 and grounded:
+				_hurt_player(enemy.damage, to_player)
+			_show_message("Aureth spins the cyclone — jump the ring!")
 		"lava_knight":
 			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.2)
 			_play_sfx("fireball_cast", 0.8)

@@ -690,6 +690,11 @@ func _build_lightning() -> void:
 	_bolt_mat.albedo_texture = null
 	_bolt = MeshInstance3D.new()
 	_bolt.name = "LightningBolt"
+	# Real mesh up front: a meshless (or zero-surface) MeshInstance3D
+	# in the tree makes the GLES3 renderer spam "Parameter mesh is
+	# null" every frame (QA sweep 2026-12-20: 903 errors in
+	# floors_test). Hidden until strike_now() swaps in a fresh bolt.
+	_bolt.mesh = _build_bolt_mesh(Vector3.ZERO)
 	_bolt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_bolt.visible = false
 	add_child(_bolt)
