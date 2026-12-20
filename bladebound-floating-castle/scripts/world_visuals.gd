@@ -28,6 +28,7 @@ extends RefCounted
 ##    belongs (water, smoke, fireflies, leaf cards with alpha-scissor).
 
 const UT = preload("res://scripts/unique_trees.gd")
+const ReelB = preload("res://scripts/reel_b.gd")
 
 ## Sun shadow budget (perf round 3): ONE place owns mode/distance/bias
 ## so apply_environment, the batcher and main's quality path cannot
@@ -50,7 +51,7 @@ static func configure_sun_shadow(sun: DirectionalLight3D) -> void:
 		return
 	sun.shadow_bias = 0.08
 	sun.shadow_normal_bias = 1.2
-	sun.shadow_blur = 1.5
+	sun.shadow_blur = 2.3  # reelB soft shadows (PCF blur, no atlas cost)
 	sun.directional_shadow_mode = \
 		DirectionalLight3D.SHADOW_ORTHOGONAL
 	sun.directional_shadow_max_distance = SHADOW_MAX_DIST
@@ -443,15 +444,28 @@ static func _paint_wood(size: int) -> Image:
 		for x in size:
 			var p := mini(int(x / float(pw)), planks - 1)
 			var i := y * size + x
-			# Long grain: sine rings warped by noise, running down the plank.
-			var ring := sin((float(x) * 0.55 + float(grain[i]) * 0.09)) * 0.5 + 0.5
-			var t := clampf(ring * 0.45 + float(fine[i]) / 255.0 * 0.55, 0.0, 1.0)
-			var col := _lerp3(Color(0.30, 0.19, 0.10), Color(0.48, 0.32, 0.18),
-				Color(0.62, 0.44, 0.26), t) * float(tones[p])
-			if x % pw < 3:
-				col = Color(0.14, 0.09, 0.05)          # gap shadow
-			elif x % pw < 6:
-				col = col.lightened(0.10)               # worn arris
+			# Procedural grain (reelB): 3 ring octaves warped by noise,
+			# dark latewood lines, pore speckle, running down the plank.
+			var warp := float(grain[i]) * 0.09 + float(fine[i]) * 0.012
+			var ring := sin(float(x) * 0.55 + warp) * 0.5 + 0.5
+			var ring2 := sin(float(x) * 1.7 + warp * 2.3) * 0.5 + 0.5
+			var ring3 := sin(float(x) * 4.6 + warp * 4.0) * 0.5 + 0.5
+			var late := smoothstep(0.78, 0.97, ring)  # latewood band
+			var t := clampf(ring * 0.34 + ring2 * 0.18 + ring3 * 0.10
+				+ float(fine[i]) / 255.0 * 0.42 - late * 0.30, 0.0, 1.0)
+			var col := _lerp3(Color(0.26, 0.16, 0.085), Color(0.48, 0.32, 0.18),
+				Color(0.66, 0.47, 0.28), t) * float(tones[p])
+			# AO in the plank gap, feathered; pale edge wear on both
+			# arrises (foot/hand-polished), strongest mid-plank height.
+			var edge := mini(x % pw, pw - 1 - (x % pw))
+			if edge < 2:
+				col = col.lerp(Color(0.10, 0.065, 0.035), 0.88)  # gap AO
+			elif edge < 5:
+				col = col.lerp(Color(0.16, 0.10, 0.055), 0.45)
+			elif edge < 9:
+				col = col.lerp(Color(0.78, 0.62, 0.42), 0.30)  # edge wear
+			elif edge < 13:
+				col = col.lerp(Color(0.72, 0.56, 0.38), 0.12)
 			data[i * 3] = int(col.r * 255.0)
 			data[i * 3 + 1] = int(col.g * 255.0)
 			data[i * 3 + 2] = int(col.b * 255.0)
@@ -465,6 +479,23 @@ static func _paint_wood(size: int) -> Image:
 				if d < 5.0:
 					_blend_px(data, size, x + dx, y + dy,
 						Color(0.22, 0.13, 0.07).lightened(d * 0.06), 0.85)
+	# AO cracks (reelB): thin dark checks wandering with the grain.
+	for k in 26:
+		var cx := rng.randi_range(6, size - 7)
+		var cy := rng.randi_range(0, size - 1)
+		var clen := rng.randi_range(40, 180)
+		for j in clen:
+			cx += rng.randi_range(-1, 1)
+			_blend_px(data, size, cx, cy + j, Color(0.13, 0.08, 0.04), 0.75)
+			_blend_px(data, size, cx + 1, cy + j,
+				Color(0.70, 0.54, 0.36), 0.28)  # worn crack lip
+	# Scuffed edge-wear patches (pale, low alpha) on plank faces.
+	for k in 90:
+		var sx := rng.randi_range(4, size - 5)
+		var sy := rng.randi_range(4, size - 5)
+		for j in rng.randi_range(6, 26):
+			_blend_px(data, size, sx + rng.randi_range(-1, 1), sy + j,
+				Color(0.76, 0.60, 0.40), 0.16)
 	for p in planks:
 		for yy in [14, size - 14]:
 			_put(data, size, p * pw + int(pw / 2.0), yy, Color(0.12, 0.11, 0.11))
@@ -643,6 +674,7 @@ static func _paint_bark(size: int) -> Image:
 			# Vertical fissures: ridged sine warped sideways by noise.
 			var fiss := absf(sin((float(x) + float(warp[i]) * 0.22) * 0.32))
 			var t := clampf(pow(fiss, 0.6) * 0.75 + float(fine[i]) / 255.0 * 0.4 - 0.1, 0.0, 1.0)
+			t *= 0.45 + 0.55 * smoothstep(0.0, 0.38, fiss)  # reelB AO crack cores
 			var col := _lerp3(Color(0.10, 0.07, 0.045), Color(0.30, 0.20, 0.12),
 				Color(0.48, 0.36, 0.24), t)
 			data[i * 3] = int(col.r * 255.0)
@@ -675,10 +707,22 @@ static func _paint_leaves(size: int, alpha_cards: bool) -> Image:
 				for dx in range(-rx - 2, rx + 3):
 					var lx := cos(ang) * dx + sin(ang) * dy
 					var ly := -sin(ang) * dx + cos(ang) * dy
-					if (lx * lx) / float(rx * rx) + (ly * ly) / float(ry * ry) <= 1.0:
+					var ell := (lx * lx) / float(rx * rx) + (ly * ly) / float(ry * ry)
+					if ell <= 1.0:
+						# Alpha-mask leaf slits (reelB): narrow cuts
+						# between leaflets + centre vein gap, so cards
+						# read as fronds, not solid blobs, against sky.
+						var slit := absf(fposmod(lx * 0.42 + 0.5, 1.0) - 0.5)
+						if slit < 0.07 and ell > 0.18:
+							continue
+						if absf(ly) < 0.35 and lx > 0.0:
+							continue
 						var px := ((cx + dx) % size + size) % size
 						var py := ((cy + dy) % size + size) % size
-						img.set_pixel(px, py, Color(col.r, col.g, col.b, 1.0))
+						# Sunlit tip / shaded base gradient per leaflet.
+						var shade := 0.78 + 0.34 * clampf(lx / float(rx) * 0.5 + 0.5, 0.0, 1.0)
+						img.set_pixel(px, py, Color(col.r * shade,
+							col.g * shade, col.b * shade, 1.0))
 		return img
 	var data := PackedByteArray()
 	data.resize(size * size * 3)
@@ -701,8 +745,11 @@ static func _paint_leaves(size: int, alpha_cards: bool) -> Image:
 				var ly := -sin(ang) * dx + cos(ang) * dy
 				var e := (lx * lx) / float(rx * rx) + (ly * ly) / float(ry * ry)
 				if e <= 1.0:
-					_blend_px(data, size, cx + dx, cy + dy,
-						col.darkened(e * 0.35), 0.92)
+					var slit2 := absf(fposmod(lx * 0.42 + 0.5, 1.0) - 0.5)
+					var cc := col.darkened(e * 0.35)
+					if slit2 < 0.08 and e > 0.15:
+						cc = cc.darkened(0.55)  # reelB slit AO between leaflets
+					_blend_px(data, size, cx + dx, cy + dy, cc, 0.92)
 	return _img_from(data, size)
 
 
@@ -913,7 +960,11 @@ static func thatch_material(tint: Color = Color.WHITE, uv_scale: float = 2.0) ->
 
 ## Opaque leaf canopy (bushes / hero-tree crowns). Never see-through.
 static func leaf_material(tint: Color = Color.WHITE, uv_scale: float = 2.4) -> StandardMaterial3D:
-	return _make_mat("leaf_%s_%f" % [tint.to_html(), uv_scale], "leaves", tint, uv_scale, 0.95, 0.6)
+	var m := _make_mat("leaf_%s_%f" % [tint.to_html(), uv_scale], "leaves", tint, uv_scale, 0.95, 0.6)
+	# Subsurface fake (reelB): backlight wrap = sun through leaves.
+	m.backlight_enabled = true
+	m.backlight = Color(0.30, 0.48, 0.14)
+	return m
 
 
 ## Alpha-scissor leaf cards (ferns / reed fronds). Scissor = no sorting
@@ -932,6 +983,9 @@ static func leaf_card_material(tint: Color = Color.WHITE) -> StandardMaterial3D:
 		else BaseMaterial3D.CULL_DISABLED
 	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	# Subsurface fake (reelB): backlit fronds glow yellow-green.
+	m.backlight_enabled = true
+	m.backlight = Color(0.36, 0.55, 0.16)
 	_mat_cache[key] = m
 	return m
 
@@ -1005,17 +1059,28 @@ static func cloud_material() -> StandardMaterial3D:
 ## shadows sized for UHD. Call once after creating env + sun; day/night
 ## code can keep driving sun energy/colour afterwards.
 static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void:
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.78, 0.83, 0.90)
-	env.ambient_light_energy = 0.34
+	# GI bounce fake (reelB): sky-hemisphere ambient (cool sky above,
+	# warm ground horizon below via ProceduralSkyMaterial) instead of
+	# flat colour; day/night still drives energy/colour tint.
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_BG
+	env.ambient_light_sky_contribution = 0.85
+	env.ambient_light_color = Color(0.78, 0.85, 0.88)
+	env.ambient_light_energy = 0.42
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.66, 0.74, 0.86)
-	env.fog_light_energy = 0.9
-	env.fog_sun_scatter = 0.2
-	env.fog_density = 0.0021
-	env.fog_height = 26.0
-	env.fog_height_density = 0.0012  # was milking the ground white
+	# Reel3 aerial perspective: bluer fog, exponential curve keeps the
+	# near field sharp (~1% at 50 m) while distant islands melt blue
+	# (~40% at 300 m, ~65% at 450 m). Sky only partly fogged so the
+	# horizon stays luminous instead of washing to fog colour.
+	env.fog_light_color = Color(0.54, 0.67, 0.88)
+	env.fog_light_energy = 0.95
+	env.fog_sun_scatter = 0.35
+	env.fog_density = 0.0024
+	env.fog_sky_affect = 0.55
+	# Reel3 height fog: density pools BELOW the island rim (y=-8), so
+	# the cloud sea under the pads thickens without milking the ground.
+	env.fog_height = -8.0
+	env.fog_height_density = 0.012
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.tonemap_exposure = 0.92  # 1.02 washed noon white
 	env.tonemap_white = 1.0
@@ -1033,16 +1098,16 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 		psm.sky_top_color = Color(0.10, 0.27, 0.56)
 		psm.sky_horizon_color = Color(0.72, 0.80, 0.90)
 		psm.sky_curve = 0.09
-		psm.ground_bottom_color = Color(0.14, 0.17, 0.20)
+		psm.ground_bottom_color = Color(0.42, 0.52, 0.68)  # Reel3 cloud-sea haze, not black
 		psm.ground_horizon_color = Color(0.62, 0.70, 0.82)
 		psm.sun_angle_max = 14.0
 		psm.sun_curve = 0.06
 	if sun:
 		sun.light_color = Color(1.0, 0.90, 0.75)
 		sun.light_energy = 1.08
-		sun.light_angular_distance = 0.85
+		sun.light_angular_distance = 1.35  # reelB softer shadow penumbra
 		sun.shadow_enabled = true
-		sun.shadow_opacity = 0.85
+		sun.shadow_opacity = 0.82
 		configure_sun_shadow(sun)
 
 
@@ -1345,30 +1410,47 @@ static func _scatter_undergrowth(parent: Node, centre: Vector3, radius: float,
 	var bx: Array = []
 	var bc: Array = []
 	var bush_n := clampi(int(radius * radius * 0.035 * density), 0, 240)
-	for i in bush_n:
-		var pos := _disc_point(rng, centre, radius, tree_pos)
-		if _avoided(pos, avoid):
-			continue
+	# Poisson-disk bushes (reelB): blue-noise spacing, no clump copies;
+	# per-instance non-uniform scale + hue drift so none repeat.
+	var bush_pts := ReelB.poisson_disc(centre, radius, 2.6, bush_n, rng, avoid)
+	var ao_pos: Array = []
+	var ao_rad: Array = []
+	for pos in bush_pts:
 		var s := rng.randf_range(0.55, 1.5)
 		bx.append(_xf(pos + Vector3(0, 0.42 * s, 0), rng.randf() * TAU,
-			Vector3(s, s * rng.randf_range(0.55, 0.8), s)))
+			Vector3(s * rng.randf_range(0.8, 1.25),
+				s * rng.randf_range(0.5, 0.85),
+				s * rng.randf_range(0.8, 1.25))))
 		bc.append(_tree_tint(rng).lightened(rng.randf_range(0.0, 0.12)))
-	# Bushes sit under the canopy: their shadow blobs are invisible,
-	# their shadow-pass draws are not. Cast off, cull at 115 m.
-	_add_multimesh(parent, _vertex_color_mesh(bush_mesh), bx, bc, false,
-		radius + 115.0)
-	# Ferns: crossed alpha-scissor leaf cards.
+		ao_pos.append(pos)
+		ao_rad.append(1.15 * s)
+	# Ferns/plants (reelB): Poisson-disk placement (min 1.7 m, blue
+	# noise) split over 3 frond variants, each instance unique scale/
+	# squash/yaw/tint — no stamped copies. +2 draws total.
 	var fern_n := clampi(int(radius * radius * 0.05 * density), 0, 320)
-	var fx: Array = []
-	var fc: Array = []
-	for i in fern_n:
-		var pos := _disc_point(rng, centre, radius, tree_pos)
-		if _avoided(pos, avoid):
-			continue
-		var s := rng.randf_range(0.7, 1.5)
-		fx.append(_xf(pos, rng.randf() * TAU, Vector3(s, s, s)))
-		fc.append(Color(0.8, 1.0, 0.8) * rng.randf_range(0.7, 1.05))
-	_add_multimesh(parent, _fern_mesh(), fx, fc, false, radius + 72.0)
+	var fern_pts := ReelB.poisson_disc(centre, radius, 1.7, fern_n, rng, avoid)
+	var fx: Array = [[], [], []]
+	var fc: Array = [[], [], []]
+	for pos in fern_pts:
+		# Bias a share toward trunks is lost with pure Poisson; keep
+		# blue noise (clearings read natural) and vary everything else.
+		var s := rng.randf_range(0.65, 1.6)
+		var v := rng.randi_range(0, 2)
+		fx[v].append(_xf(pos, rng.randf() * TAU,
+			Vector3(s * rng.randf_range(0.75, 1.3),
+				s * rng.randf_range(0.7, 1.25),
+				s * rng.randf_range(0.75, 1.3))))
+		var warm := rng.randf_range(-0.10, 0.16)
+		fc[v].append(Color(0.78 + warm, 1.0, 0.76 - warm * 0.5)
+			* rng.randf_range(0.62, 1.08))
+	for v in 3:
+		_add_multimesh(parent, _fern_mesh(v), fx[v], fc[v], false,
+			radius + 72.0)
+	# Contact AO (reelB): soft discs under bushes + tree bases, 1 draw.
+	for tp in tree_pos:
+		ao_pos.append(tp)
+		ao_rad.append(rng.randf_range(1.5, 2.3))
+	ReelB.contact_ao(parent, ao_pos, ao_rad, 0.40)
 	# Fallen logs (bark cylinders lying down) + colliders.
 	var log_mesh := CylinderMesh.new()
 	log_mesh.top_radius = 0.30
@@ -1435,18 +1517,23 @@ static func _vertex_color_mesh(src: Mesh) -> Mesh:
 
 
 ## Crossed-quad fern (3 planes at 60°) with leaf-card texture.
-static func _fern_mesh() -> Mesh:
-	if _mesh_cache.has("fern"):
-		return _mesh_cache["fern"]
+static func _fern_mesh(variant: int = 0) -> Mesh:
+	var key := "fern_%d" % variant
+	if _mesh_cache.has(key):
+		return _mesh_cache[key]
+	# 3 frond variants (reelB): plane count / width / height / droop.
+	var planes: int = [3, 4, 5][variant]
+	var w: float = [0.62, 0.50, 0.74][variant]
+	var h: float = [0.85, 1.05, 0.68][variant]
+	var droop: float = [0.0, 0.10, 0.20][variant]
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for k in 3:
-		var ang := float(k) * PI / 3.0
+	for k in planes:
+		var ang := float(k) * PI / float(planes) + float(variant) * 0.37
 		var dir := Vector3(cos(ang), 0, sin(ang))
-		var w := 0.62
-		var h := 0.85
-		var corners := [dir * -w, dir * w, dir * w + Vector3(0, h, 0),
-			dir * -w + Vector3(0, h, 0)]
+		var corners := [dir * -w, dir * w,
+			dir * (w + droop) + Vector3(0, h, 0),
+			dir * (-w - droop) + Vector3(0, h, 0)]
 		var uvs := [Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0)]
 		for idx in [0, 1, 2, 0, 2, 3]:
 			st.set_uv(uvs[idx])
@@ -1454,7 +1541,7 @@ static func _fern_mesh() -> Mesh:
 			st.add_vertex(corners[idx])
 	var mesh := st.commit()
 	mesh.surface_set_material(0, _vertex_color_mat(leaf_card_material()))
-	_mesh_cache["fern"] = mesh
+	_mesh_cache[key] = mesh
 	return mesh
 
 
@@ -2408,6 +2495,205 @@ static func cloud_bank(parent: Node, count: int = 22, radius: float = 240.0,
 		if mmi:
 			out.append(mmi)
 	return out
+
+
+# ------------------------------------------- Reel3 floating kingdom -----
+## 1) Displacement island underside: faceted tapered rock cone under a
+## floor pad — noise-displaced rings, strata banding, crevice AO baked
+## into vertex colour, flat per-face normals (normal detail). 1 draw.
+static func rugged_underside(parent: Node, pos: Vector3, radius: float,
+		depth: float, seed_v: int) -> MeshInstance3D:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var noise := FastNoiseLite.new()
+	noise.seed = seed_v
+	noise.frequency = 1.0
+	var rings := 11
+	var segs := 30
+	var grid: Array = []  # grid[ring][seg] = [Vector3, Color]
+	var tip_off := Vector3(rng.randf_range(-0.14, 0.14) * radius, 0.0,
+		rng.randf_range(-0.14, 0.14) * radius)
+	for ri in rings + 1:
+		var t := float(ri) / float(rings)
+		var prof := pow(1.0 - t, 0.55)
+		var row: Array = []
+		for si in segs:
+			var a := TAU * float(si) / float(segs)
+			var dir := Vector3(cos(a), 0.0, sin(a))
+			# Displacement: big lobes + finer crags, zero at rim and tip.
+			var amp := sin(PI * minf(t * 1.12, 1.0))
+			var disp := noise.get_noise_2d(dir.x * 2.3 + seed_v, dir.z * 2.3 + t * 3.1) * 0.27 \
+				+ noise.get_noise_2d(dir.x * 5.7 - seed_v, dir.z * 5.7 - t * 6.0) * 0.11
+			# Strata ledges: alternate rings jut / tuck.
+			var strata := (0.06 if ri % 2 == 0 else -0.06) * (1.0 - t)
+			var r := maxf(radius * prof * (1.0 + disp * amp) + radius * strata, 0.12)
+			var y := -depth * pow(t, 1.12) + noise.get_noise_2d(a * 3.0, seed_v + t * 4.0) * depth * 0.03 * amp
+			var p := dir * r + Vector3(0.0, y, 0.0) + tip_off * t * t
+			# Colour: mossy rim -> warm rock -> blue-shadow tip, banded,
+			# crevices (negative displacement) darkened = baked AO.
+			var col := Color(0.22, 0.20, 0.15).lerp(Color(0.28, 0.25, 0.22), clampf(t * 2.2, 0.0, 1.0))
+			col = col.lerp(Color(0.15, 0.19, 0.29), clampf((t - 0.45) * 1.6, 0.0, 1.0))
+			var shade := (0.90 if ri % 2 == 1 else 1.0) * clampf(0.86 + disp * 1.1, 0.68, 1.10)
+			row.append([p, Color(col.r * shade, col.g * shade, col.b * shade)])
+		grid.append(row)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for ri in rings:
+		for si in segs:
+			var sj := (si + 1) % segs
+			var p00: Vector3 = grid[ri][si][0]
+			var p01: Vector3 = grid[ri][sj][0]
+			var p10: Vector3 = grid[ri + 1][si][0]
+			var p11: Vector3 = grid[ri + 1][sj][0]
+			var quad := [[p00, grid[ri][si][1]], [p01, grid[ri][sj][1]],
+				[p10, grid[ri + 1][si][1]], [p01, grid[ri][sj][1]],
+				[p11, grid[ri + 1][sj][1]], [p10, grid[ri + 1][si][1]]]
+			var n: Vector3 = (quad[1][0] - quad[0][0]).cross(quad[2][0] - quad[0][0]).normalized()
+			for v in quad:
+				st.set_normal(n)  # flat facet normal = rugged read
+				st.set_color(v[1])
+				st.add_vertex(v[0])
+	var mesh := st.commit()
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 1.0
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mesh.surface_set_material(0, mat)
+	var mi := MeshInstance3D.new()
+	mi.name = "RuggedUnderside"
+	mi.mesh = mesh
+	mi.position = pos
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.set_meta("reel3_tris", rings * segs * 2)
+	parent.add_child(mi)
+	return mi
+
+
+## 3) Height-fog cloud sea beneath the islands: 3 layered translucent
+## noise planes (slow drift, radial edge fade) + 1 MultiMesh of flattened
+## puffs ringing the rim. 4 draws total, Compatibility-safe shader.
+static func height_fog_layer(parent: Node) -> Array:
+	var out: Array = []
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode unshaded, depth_draw_never, cull_disabled;
+uniform vec4 tint : source_color = vec4(0.84, 0.89, 0.97, 1.0);
+uniform float alpha_max = 0.55;
+uniform float noise_scale = 20.0;
+uniform float drift = 0.006;
+uniform float seed_off = 0.0;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+		mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0; float a = 0.55;
+	for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.13 + 17.3; a *= 0.5; }
+	return v;
+}
+void fragment() {
+	vec2 p = UV * noise_scale + seed_off + vec2(TIME * drift, TIME * drift * 0.37);
+	float cover = smoothstep(0.24, 0.66, fbm(p));
+	float radial = smoothstep(0.50, 0.20, length(UV - 0.5));
+	ALBEDO = tint.rgb;
+	ALPHA = cover * radial * alpha_max;
+}
+"""
+	var layers := [[-16.0, 0.72, 24.0, 0.0, Color(0.88, 0.91, 0.98)],
+		[-25.0, 0.86, 16.0, 31.7, Color(0.83, 0.88, 0.97)],
+		[-36.0, 0.96, 11.0, 73.1, Color(0.78, 0.85, 0.95)]]
+	for li in layers.size():
+		var L: Array = layers[li]
+		var plane := PlaneMesh.new()
+		plane.size = Vector2(1500.0, 1500.0)
+		var m := ShaderMaterial.new()
+		m.shader = shader
+		m.render_priority = -3 + li
+		m.set_shader_parameter("tint", L[4])
+		m.set_shader_parameter("alpha_max", L[1])
+		m.set_shader_parameter("noise_scale", L[2])
+		m.set_shader_parameter("seed_off", L[3])
+		plane.material = m
+		var mi := MeshInstance3D.new()
+		mi.name = "HeightFogPlane%d" % li
+		mi.mesh = plane
+		mi.position = Vector3(0.0, L[0], 0.0)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		parent.add_child(mi)
+		out.append(mi)
+	# Rim puffs: flattened spheres, one MultiMesh draw.
+	var puff := SphereMesh.new()
+	puff.radius = 1.0
+	puff.height = 2.0
+	puff.radial_segments = 12
+	puff.rings = 6
+	var pm := StandardMaterial3D.new()
+	pm.albedo_color = Color(0.90, 0.93, 0.99, 0.24)
+	pm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	pm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	pm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	pm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	puff.material = pm
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4242
+	var xf: Array = []
+	for i in 56:
+		var a := rng.randf() * TAU
+		var r := rng.randf_range(110.0, 430.0)
+		xf.append(_xf(Vector3(cos(a) * r, rng.randf_range(-30.0, -13.0), sin(a) * r),
+			rng.randf() * TAU,
+			Vector3(rng.randf_range(12.0, 28.0), rng.randf_range(4.0, 7.0), rng.randf_range(9.0, 19.0))))
+	var mmi := _add_multimesh(parent, puff, xf, [], false)
+	if mmi:
+		mmi.name = "HeightFogPuffs"
+		mmi.set_meta("reel3_puffs", xf.size())
+		out.append(mmi)
+	return out
+
+
+## 4) Fake volumetric sun shafts: additive fresnel-softened cones,
+## tilted along the sun, one MultiMesh draw for every shaft.
+## specs: Array of [centre Vector3, height float, radius float].
+static func sun_shafts(parent: Node, specs: Array) -> MultiMeshInstance3D:
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.32
+	cone.bottom_radius = 1.0
+	cone.height = 1.0
+	cone.radial_segments = 20
+	cone.rings = 4
+	cone.cap_top = false
+	cone.cap_bottom = false
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode unshaded, depth_draw_never, cull_disabled, blend_add, fog_disabled;
+uniform vec4 tint : source_color = vec4(1.0, 0.82, 0.54, 1.0);
+uniform float strength = 0.27;
+void fragment() {
+	float vert = smoothstep(0.0, 0.28, UV.y) * smoothstep(1.0, 0.52, UV.y);
+	float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));
+	float soft = pow(facing, 1.25);
+	float streak = 0.78 + 0.22 * sin(UV.x * 44.0 + TIME * 0.12);
+	ALBEDO = tint.rgb;
+	ALPHA = strength * vert * soft * streak;
+}
+"""
+	var m := ShaderMaterial.new()
+	m.shader = shader
+	m.render_priority = 2
+	cone.material = m
+	var tilt := Basis.from_euler(Vector3(0.46, 0.0, 0.33))
+	var xf: Array = []
+	for spec in specs:
+		xf.append(Transform3D(tilt.scaled(Vector3(spec[2], spec[1], spec[2])), spec[0]))
+	var mmi := _add_multimesh(parent, cone, xf, [], false)
+	if mmi:
+		mmi.name = "SunShafts"
+		mmi.set_meta("reel3_shafts", specs.size())
+	return mmi
 
 
 # -------------------------------------------------------------- particles --

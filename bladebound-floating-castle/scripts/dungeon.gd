@@ -937,7 +937,7 @@ func _build_chest(level: int, root: Node3D, def: Dictionary,
 	_add_collider(level, to_world(level, pos), 0.95)
 	_chest_nodes[str(def.id)] = {"node": node, "lid": lid_pivot,
 		"gem": gem, "light": light, "def": def, "level": level,
-		"open01": 0.0}
+		"open01": 0.0, "juice_t": -1.0, "slammed": false, "fx": {}}
 
 
 func _build_key(level: int, root: Node3D, def: Dictionary,
@@ -1435,6 +1435,7 @@ func interact(world: Vector3) -> Dictionary:
 				return {"ok": false, "action": action,
 					"msg": "The boss chest is sealed. Defeat the boss first."}
 			opened_chests[id] = true
+			_start_chest_juice(id)
 			var loot := roll_loot(str(chest_def.get("tier", "common")),
 				_rng, _floor_scale())
 			chest_opened.emit(id, loot)
@@ -1594,6 +1595,9 @@ func update(delta: float, player_world: Vector3) -> Array:
 			_gate_bars.position.y = 4.7 * _gate_open01
 	for chest_id in _chest_nodes:
 		var chest: Dictionary = _chest_nodes[chest_id]
+		if float(chest.get("juice_t", -1.0)) >= 0.0:
+			_update_chest_juice(str(chest_id), chest, delta, events)
+			continue
 		var want := 1.0 if opened_chests.has(chest_id) else 0.0
 		if float(chest.open01) != want:
 			chest.open01 = move_toward(float(chest.open01), want, delta * 2.2)
@@ -1622,6 +1626,336 @@ func update(delta: float, player_world: Vector3) -> Array:
 	return events
 
 
+# ---- Juicy chest open -------------------------------------------------------
+# 7-step sequence on interact (boss chests run 1.5x amp):
+#  1 wobble+squash anticipation (0-.45s, lid rattles, gem pulses)
+#  2 stretch spring bounce (.45-.78s, elastic overshoot, hop, lid flies)
+#  3 slam lid at .78s -> "chest_slam" event (main: hit-stop freeze +
+#    camera shake), body lands in a squash wobble
+#  4 inner gold light + slow rotating rays from the cavity
+#  5 shockwave ring expanding across the floor
+#  6 big stars pop, rise and spin out
+#  7 magic dust: floating gold sparks drifting up, then a soft
+#    residual treasure glow stays in the opened chest.
+# Driven on UNSCALED time so the hit-stop freezes the world, not the chest.
+
+const JUICE_SLAM_T := 0.78
+const JUICE_END_T := 3.6
+
+
+static func _ease_out_back(p: float, c := 1.70158) -> float:
+	var q := clampf(p, 0.0, 1.0) - 1.0
+	return 1.0 + (c + 1.0) * q * q * q + c * q * q
+
+
+static func _additive_mat(color: Color, alpha: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(color.r, color.g, color.b, alpha)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+func _build_chest_fx(chest: Dictionary) -> Dictionary:
+	if not (chest.fx as Dictionary).is_empty():
+		return chest.fx
+	var node: Node3D = chest.node
+	var boss := str((chest.def as Dictionary).get("tier", "")) == "boss"
+	var gold := Color(1.0, 0.78, 0.28)
+	var fx_root := Node3D.new()
+	fx_root.name = "ChestJuiceFX"
+	node.add_child(fx_root)
+	# Treasure pile + glowing cavity slab (revealed at the slam).
+	var treasure := Node3D.new()
+	treasure.visible = false
+	fx_root.add_child(treasure)
+	var slab := _box(treasure, Vector3(0, 0.80, 0),
+		Vector3(1.28, 0.20, 0.78), _emissive(gold, 2.4))
+	slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var coin_mat := _mat(Color(0.95, 0.74, 0.30), 0.3)
+	for i in 11:
+		var coin := _sphere(treasure, Vector3(
+			_rng.randf_range(-0.52, 0.52), 0.90 + _rng.randf() * 0.10,
+			_rng.randf_range(-0.28, 0.28)), _rng.randf_range(0.09, 0.15),
+			coin_mat if i % 3 else _emissive(gold, 1.8))
+		coin.scale.y = 0.55
+		coin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# 4: inner gold light.
+	var inner := OmniLight3D.new()
+	inner.position = Vector3(0, 1.35, 0)
+	inner.light_color = gold
+	inner.light_energy = 0.0
+	inner.omni_range = 8.0
+	inner.visible = false
+	fx_root.add_child(inner)
+	# 4b: slow rotating rays fanning out of the cavity.
+	var rays := Node3D.new()
+	rays.position = Vector3(0, 0.92, 0)
+	rays.visible = false
+	fx_root.add_child(rays)
+	var ray_mat := _additive_mat(gold, 0.0)
+	for i in 8:
+		var pivot := Node3D.new()
+		pivot.rotation.y = float(i) * TAU / 8.0
+		rays.add_child(pivot)
+		var ray := _box(pivot, Vector3(0, 1.25, 0.52),
+			Vector3(0.17, 2.7, 0.02), ray_mat)
+		ray.rotation.x = 0.40
+		ray.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# 5: shockwave ring.
+	var ring_mat := _additive_mat(Color(1.0, 0.85, 0.40), 0.0)
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.84
+	torus.outer_radius = 1.0
+	torus.rings = 40
+	torus.ring_segments = 8
+	torus.material = ring_mat
+	ring.mesh = torus
+	ring.position = Vector3(0, 0.14, 0)
+	ring.scale = Vector3(0.6, 0.35, 0.6)
+	ring.visible = false
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fx_root.add_child(ring)
+	# 6: big pop stars (crossed sparkle blades + hot core).
+	var stars: Array = []
+	var star_gold := _emissive(gold, 3.2)
+	var star_white := _emissive(Color(1.0, 0.97, 0.85), 3.6)
+	for i in (13 if boss else 9):
+		var star := Node3D.new()
+		var ang := _rng.randf() * TAU
+		var rad := _rng.randf_range(0.35, 1.35)
+		var base := Vector3(cos(ang) * rad,
+			_rng.randf_range(1.25, 2.35), sin(ang) * rad)
+		star.position = base
+		star.scale = Vector3.ZERO
+		star.visible = false
+		fx_root.add_child(star)
+		var mat: Material = star_white if i % 3 == 0 else star_gold
+		var blade_v := _box(star, Vector3.ZERO,
+			Vector3(0.10, 0.72, 0.10), mat)
+		var blade_h := _box(star, Vector3.ZERO,
+			Vector3(0.72, 0.10, 0.10), mat)
+		var core := _sphere(star, Vector3.ZERO, 0.11, star_white)
+		for part in [blade_v, blade_h, core]:
+			(part as MeshInstance3D).cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		stars.append({"node": star, "base": base,
+			"delay": _rng.randf_range(0.0, 0.12),
+			"size": _rng.randf_range(0.55, 1.05),
+			"spin": _rng.randf_range(2.2, 4.6)
+				* (1.0 if i % 2 == 0 else -1.0)})
+	# 7: magic dust — floating sparks drifting up out of the chest.
+	var dust := CPUParticles3D.new()
+	dust.position = Vector3(0, 1.0, 0)
+	dust.amount = 64 if boss else 48
+	dust.lifetime = 2.4
+	dust.explosiveness = 0.12
+	dust.randomness = 0.7
+	dust.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	dust.emission_sphere_radius = 0.55
+	dust.direction = Vector3(0, 1, 0)
+	dust.spread = 30.0
+	dust.gravity = Vector3(0, 0.42, 0)
+	dust.initial_velocity_min = 0.35
+	dust.initial_velocity_max = 0.9
+	dust.damping_min = 0.35
+	dust.damping_max = 0.85
+	dust.scale_amount_min = 0.6
+	dust.scale_amount_max = 1.5
+	dust.color = Color(1.0, 0.84, 0.38, 0.95)
+	var spark := SphereMesh.new()
+	spark.radius = 0.058
+	spark.height = 0.116
+	spark.radial_segments = 6
+	spark.rings = 4
+	spark.material = _emissive(gold, 3.0)
+	dust.mesh = spark
+	dust.emitting = false
+	fx_root.add_child(dust)
+	var fx := {"root": fx_root, "treasure": treasure, "inner": inner,
+		"rays": rays, "ray_mat": ray_mat, "ring": ring,
+		"ring_mat": ring_mat, "stars": stars, "dust": dust,
+		"amp": 1.5 if boss else 1.0}
+	chest.fx = fx
+	return fx
+
+
+func _start_chest_juice(chest_id: String) -> void:
+	var chest: Dictionary = _chest_nodes.get(chest_id, {})
+	if chest.is_empty():
+		return
+	_build_chest_fx(chest)
+	chest.juice_t = 0.0
+	chest.slammed = false
+
+
+func _update_chest_juice(chest_id: String, chest: Dictionary,
+		delta: float, events: Array) -> void:
+	var fx: Dictionary = _build_chest_fx(chest)
+	var amp := float(fx.amp)
+	var raw := delta / maxf(Engine.time_scale, 0.01)
+	chest.juice_t = float(chest.juice_t) + minf(raw, 0.1)
+	var t := float(chest.juice_t)
+	var node: Node3D = chest.node
+	var lid: Node3D = chest.lid
+	if t < 0.45:
+		# 1: wobble + squash anticipation, lid rattling against the latch.
+		var p := t / 0.45
+		var squash := 0.17 * sin(p * PI * 0.5) * amp
+		node.scale = Vector3(1.0 + squash * 0.7, 1.0 - squash,
+			1.0 + squash * 0.7)
+		node.rotation.z = sin(t * 40.0) * 0.055 * p * amp
+		node.position.y = 0.0
+		lid.rotation.x = -0.07 * absf(sin(t * 34.0)) * p
+		var gem := chest.gem as MeshInstance3D
+		var gs := 1.0 + sin(t * 30.0) * 0.22 * p
+		gem.scale = Vector3(gs, gs, gs)
+	elif t < JUICE_SLAM_T:
+		# 2: stretch spring bounce — elastic overshoot, hop, lid flies open.
+		var p := (t - 0.45) / (JUICE_SLAM_T - 0.45)
+		var sy := 1.0 + 0.22 * amp * sin(p * PI * 0.85) \
+			- 0.17 * amp * (1.0 - p) * (1.0 - p)
+		node.scale = Vector3(1.0 - (sy - 1.0) * 0.55, sy,
+			1.0 - (sy - 1.0) * 0.55)
+		node.rotation.z = sin(t * 40.0) * 0.04 * (1.0 - p)
+		node.position.y = sin(p * PI) * 0.22 * amp
+		lid.rotation.x = -1.90 * _ease_out_back(p, 1.2)
+		(chest.gem as MeshInstance3D).visible = false
+		(chest.light as OmniLight3D).visible = false
+	else:
+		# 3: slam — lid hits the open stop, body lands, world freezes.
+		if not bool(chest.slammed):
+			chest.slammed = true
+			(fx.treasure as Node3D).visible = true
+			(fx.inner as OmniLight3D).visible = true
+			(fx.rays as Node3D).visible = true
+			(fx.ring as MeshInstance3D).visible = true
+			(fx.dust as CPUParticles3D).emitting = true
+			for star in fx.stars:
+				(star.node as Node3D).visible = true
+			events.append({"type": "chest_slam", "id": chest_id,
+				"hitstop": 0.09 * amp, "shake": 0.55 * amp,
+				"pos": node.global_position})
+		var s := t - JUICE_SLAM_T
+		var decay := exp(-s * 6.0)
+		lid.rotation.x = -1.85 - 0.15 * sin(s * 15.0) * decay
+		var sy := 1.0 - 0.20 * amp * decay * cos(s * 17.0)
+		node.scale = Vector3(1.0 + (1.0 - sy) * 0.6, sy,
+			1.0 + (1.0 - sy) * 0.6)
+		node.rotation.z = sin(s * 22.0) * 0.03 * decay
+		node.position.y = 0.0
+		# 4: inner gold light ramps, pulses, settles to a residual glow.
+		var inner := fx.inner as OmniLight3D
+		if s < 0.35:
+			inner.light_energy = lerpf(0.0, 2.8 * amp, s / 0.35)
+		elif t < 2.8:
+			inner.light_energy = 1.9 * amp + sin(t * 5.0) * 0.3
+		else:
+			inner.light_energy = maxf(0.9,
+				inner.light_energy - raw * 1.6)
+		# 4b: rays rotate slowly, fade in then out.
+		var rays := fx.rays as Node3D
+		rays.rotation.y += raw * 0.45
+		var ray_a := 0.34 * clampf(s / 0.35, 0.0, 1.0) \
+			* clampf((3.4 - t) / 0.8, 0.0, 1.0)
+		(fx.ray_mat as StandardMaterial3D).albedo_color.a = ray_a
+		var rp := 1.0 + sin(t * 3.2) * 0.06
+		rays.scale = Vector3(rp, rp, rp)
+		rays.visible = ray_a > 0.004
+		# 5: shockwave ring.
+		var ring := fx.ring as MeshInstance3D
+		var ring_p := s / 0.7
+		if ring_p < 1.0:
+			var e := 1.0 - pow(1.0 - ring_p, 3.0)
+			var rs := 0.6 + e * 4.8 * amp
+			ring.scale = Vector3(rs, 0.35, rs)
+			(fx.ring_mat as StandardMaterial3D).albedo_color.a = \
+				0.85 * (1.0 - ring_p)
+			ring.visible = true
+		else:
+			ring.visible = false
+		# 6: big stars pop, rise, spin, shrink out.
+		for star in fx.stars:
+			var sp := (s - float(star.delay)) / 0.95
+			var snode := star.node as Node3D
+			if sp <= 0.0 or sp >= 1.0:
+				snode.scale = Vector3.ZERO
+				snode.visible = sp < 1.0
+				continue
+			snode.visible = true
+			var pop := _ease_out_back(clampf(sp * 2.4, 0.0, 1.0), 2.6)
+			var shrink := 1.0 - smoothstep(0.68, 1.0, sp)
+			var sc := float(star.size) * pop * shrink
+			snode.scale = Vector3(sc, sc, sc)
+			snode.position = (star.base as Vector3) \
+				+ Vector3(0, sp * 1.0, 0)
+			snode.rotation.y += raw * float(star.spin)
+			snode.rotation.z += raw * float(star.spin) * 0.6
+		# 7: magic dust floats up, then stops spawning.
+		(fx.dust as CPUParticles3D).emitting = t < 2.7
+	if t >= JUICE_END_T:
+		chest.juice_t = -1.0
+		chest.open01 = 1.0
+		node.scale = Vector3.ONE
+		node.rotation.z = 0.0
+		node.position.y = 0.0
+		lid.rotation.x = -1.85
+		(fx.rays as Node3D).visible = false
+		(fx.ring as MeshInstance3D).visible = false
+		(fx.dust as CPUParticles3D).emitting = false
+		(fx.inner as OmniLight3D).light_energy = 0.9
+		for star in fx.stars:
+			(star.node as Node3D).visible = false
+
+
+## Test/QA snapshot of one chest's juice sequence.
+func chest_juice_state(chest_id: String) -> Dictionary:
+	var chest: Dictionary = _chest_nodes.get(chest_id, {})
+	if chest.is_empty():
+		return {}
+	var t := float(chest.get("juice_t", -1.0))
+	var phase := "idle"
+	if t >= 0.0 and t < 0.45:
+		phase = "anticipation"
+	elif t >= 0.45 and t < JUICE_SLAM_T:
+		phase = "stretch"
+	elif t >= JUICE_SLAM_T:
+		phase = "slam_fx"
+	elif opened_chests.has(chest_id):
+		phase = "open"
+	var out := {"phase": phase, "t": t,
+		"lid_rot": (chest.lid as Node3D).rotation.x,
+		"scale_y": (chest.node as Node3D).scale.y,
+		"rot_z": (chest.node as Node3D).rotation.z,
+		"slammed": bool(chest.get("slammed", false)),
+		"ring_visible": false, "ring_scale": 0.0,
+		"rays_visible": false, "rays_rot_y": 0.0, "ray_alpha": 0.0,
+		"stars_popped": 0, "dust_emitting": false,
+		"inner_energy": 0.0, "treasure_visible": false}
+	var fx: Dictionary = chest.get("fx", {})
+	if not fx.is_empty():
+		out.ring_visible = (fx.ring as MeshInstance3D).visible
+		out.ring_scale = (fx.ring as MeshInstance3D).scale.x
+		out.rays_visible = (fx.rays as Node3D).visible
+		out.rays_rot_y = (fx.rays as Node3D).rotation.y
+		out.ray_alpha = (fx.ray_mat as StandardMaterial3D) \
+			.albedo_color.a
+		out.dust_emitting = (fx.dust as CPUParticles3D).emitting
+		out.inner_energy = (fx.inner as OmniLight3D).light_energy
+		out.treasure_visible = (fx.treasure as Node3D).visible
+		var popped := 0
+		for star in fx.stars:
+			if (star.node as Node3D).visible \
+					and (star.node as Node3D).scale.x > 0.05:
+				popped += 1
+		out.stars_popped = popped
+	return out
+
+
 func _refresh_state_visuals() -> void:
 	for key_id in _key_nodes:
 		(_key_nodes[key_id].node as Node3D).visible = not keys.has(key_id)
@@ -1639,11 +1973,29 @@ func _refresh_state_visuals() -> void:
 	for chest_id in _chest_nodes:
 		var chest: Dictionary = _chest_nodes[chest_id]
 		chest.open01 = 1.0 if opened_chests.has(chest_id) else 0.0
+		chest.juice_t = -1.0
+		chest.slammed = opened_chests.has(chest_id)
+		(chest.node as Node3D).scale = Vector3.ONE
+		(chest.node as Node3D).rotation.z = 0.0
+		(chest.node as Node3D).position.y = 0.0
 		(chest.lid as Node3D).rotation.x = -1.85 * float(chest.open01)
 		(chest.gem as MeshInstance3D).visible = \
 			not opened_chests.has(chest_id)
+		(chest.gem as MeshInstance3D).scale = Vector3.ONE
 		(chest.light as OmniLight3D).visible = \
 			not opened_chests.has(chest_id)
+		var fx: Dictionary = chest.get("fx", {})
+		if not fx.is_empty():
+			(fx.treasure as Node3D).visible = \
+				opened_chests.has(chest_id)
+			(fx.inner as OmniLight3D).visible = \
+				opened_chests.has(chest_id)
+			(fx.inner as OmniLight3D).light_energy = 0.9
+			(fx.rays as Node3D).visible = false
+			(fx.ring as MeshInstance3D).visible = false
+			(fx.dust as CPUParticles3D).emitting = false
+			for star in fx.stars:
+				(star.node as Node3D).visible = false
 
 
 # ---- Save state -------------------------------------------------------------------

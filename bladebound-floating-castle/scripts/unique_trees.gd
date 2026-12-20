@@ -647,6 +647,14 @@ static func _broadleaf(b: Builder, rng: RandomNumberGenerator, bark: Color,
 		var r := blob_r * rng.randf_range(0.8, 1.25)
 		b.blob(centre, Vector3(r, r * rng.randf_range(0.72, 0.95), r),
 			leaf, float(i), rng)
+		# Fractal canopy (reelB): 2 satellite sub-blobs per main blob
+		# (subdiv 0 = 20 tris) break the smooth lollipop silhouette.
+		for sat in 2:
+			var sa := rng.randf() * TAU
+			var sr := r * rng.randf_range(0.38, 0.55)
+			var sc := centre + Vector3(cos(sa) * r * 0.78,
+				rng.randf_range(-0.35, 0.55) * r, sin(sa) * r * 0.78)
+			b.blob(sc, Vector3(sr, sr * 0.8, sr), leaf, float(i), rng, 0)
 
 
 static func _willow(b: Builder, rng: RandomNumberGenerator, bark: Color,
@@ -691,6 +699,12 @@ static func _ancient(b: Builder, rng: RandomNumberGenerator, bark: Color,
 				0.0, float(i))
 		var r := 0.165 * rng.randf_range(0.85, 1.3)
 		b.blob(centre, Vector3(r, r * 0.68, r), leaf, float(i), rng)
+		for sat in 2:  # reelB fractal sub-canopy
+			var sa := rng.randf() * TAU
+			var sr := r * rng.randf_range(0.36, 0.52)
+			b.blob(centre + Vector3(cos(sa) * r * 0.82,
+				rng.randf_range(-0.3, 0.5) * r, sin(sa) * r * 0.82),
+				Vector3(sr, sr * 0.75, sr), leaf, float(i), rng, 0)
 	# Moss curtains hanging from the big limbs.
 	var moss_col := Color(0.32, 0.46, 0.26)
 	for i in 8:
@@ -833,10 +847,18 @@ void fragment() {
 			hash1(seed * 97.3 + blob * 5.57) * 0.6);
 		albedo = mix(albedo, autumn, turn);
 		albedo *= COLOR.rgb * 1.06;
-		// Leaf speckle so flat blobs read as foliage, not candy.
-		float sp = hash1(floor(v_local.x * 55.0) + floor(v_local.y * 55.0) * 57.0
-			+ floor(v_local.z * 55.0) * 131.0);
-		albedo *= 0.93 + sp * 0.14;
+		// Fractal leaf speckle (reelB): 3 octaves of cell hash so
+		// blobs read as layered foliage at every distance.
+		float sp = 0.0;
+		sp += hash1(floor(v_local.x * 22.0) + floor(v_local.y * 22.0) * 57.0
+			+ floor(v_local.z * 22.0) * 131.0) * 0.5;
+		sp += hash1(floor(v_local.x * 55.0) + floor(v_local.y * 55.0) * 57.0
+			+ floor(v_local.z * 55.0) * 131.0) * 0.32;
+		sp += hash1(floor(v_local.x * 130.0) + floor(v_local.y * 130.0) * 57.0
+			+ floor(v_local.z * 130.0) * 131.0) * 0.18;
+		albedo *= 0.80 + sp * 0.42;
+		// Inner-canopy AO: lower / inward faces darker (contact shade).
+		albedo *= 0.82 + 0.18 * clamp(v_wnormal.y * 0.5 + 0.5, 0.0, 1.0);
 	} else if (part > 0.25) {
 		// Vines / moss curtains: greener where the tree is mossy.
 		albedo = mix(vec3(0.16, 0.13, 0.08), vec3(0.10, 0.28, 0.09),
@@ -848,6 +870,10 @@ void fragment() {
 		float streak = hash1(floor(ang * 7.0) * 13.7
 			+ floor(v_local.y * 26.0) * 3.1);
 		albedo *= 0.82 + streak * 0.36;
+		// AO cracks (reelB): dark fissure cores between bark plates.
+		float fiss = smoothstep(0.16, 0.02, abs(fract(ang * 2.2
+			+ streak * 0.8) - 0.5));
+		albedo *= 1.0 - fiss * 0.45;
 		// Pale bark (birch) gets dark horizontal lenticel bands.
 		float lum = dot(COLOR.rgb, vec3(0.333));
 		if (lum > 0.55) {
@@ -875,5 +901,18 @@ void fragment() {
 	albedo = mix(albedo, vec3(0.92, 0.94, 0.97), clamp(snow, 0.0, 0.92));
 	ALBEDO = albedo;
 	ROUGHNESS = 0.96;
+}
+
+// Subsurface fake (reelB): sun behind canopy -> leaves transmit warm
+// green light (wrap/backlight term), bark gets none.
+void light() {
+	float ndotl = dot(NORMAL, LIGHT);
+	float wrap = clamp((ndotl + 0.65) / 1.65, 0.0, 1.0);
+	vec3 diffuse = ALBEDO * wrap;
+	if (v_part.x > 0.75) {
+		float back = pow(clamp(dot(-LIGHT, NORMAL) * 0.5 + 0.5, 0.0, 1.0), 3.0);
+		diffuse += ALBEDO * vec3(0.55, 0.85, 0.30) * back * 0.85;
+	}
+	DIFFUSE_LIGHT += diffuse * LIGHT_COLOR * ATTENUATION;
 }
 """

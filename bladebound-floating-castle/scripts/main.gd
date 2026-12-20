@@ -25,6 +25,7 @@ extends Node3D
 ##        infinite), enterable houses, boss -> portal -> next floor (repeatable).
 
 const WV = preload("res://scripts/world_visuals.gd")
+const ReelB = preload("res://scripts/reel_b.gd")
 const CombatFXRef = preload("res://scripts/combat_fx.gd")
 const AudioDirectorRef = preload("res://scripts/audio_director.gd")
 const BBQuestsRef = preload("res://scripts/quests.gd")
@@ -51,6 +52,7 @@ const EcosystemRef = preload("res://scripts/ecosystem.gd")
 const EnvRound2Ref = preload("res://scripts/env_round2.gd")  # Lane R1
 const EnvRound3Ref = preload("res://scripts/env_round3.gd")  # Lane S1
 const EnvRound4Ref = preload("res://scripts/env_round4.gd")  # Lane T1
+const WinterAtmosphereRef = preload("res://scripts/winter_atmosphere.gd")  # Reel2b
 const ContentPackRef = preload("res://scripts/content_pack.gd")  # Lane N2
 const AccessibilityRef = preload("res://scripts/accessibility.gd")  # Lane N3
 const BBHousingRef = preload("res://scripts/housing.gd")  # Lane R3
@@ -66,6 +68,7 @@ const BBMenuEquipmentRef = preload("res://scripts/menu_equipment.gd")  # Lane U3
 const BBPartyRef = preload("res://scripts/party_raid.gd")  # Lane V2 party/raid/Switch
 const BBWeaponsArmourRef = preload("res://scripts/weapons_armour.gd")  # Lane W2
 const FloorZonesRef = preload("res://scripts/floor_zones.gd")  # Lane W1 floors 2-3
+const WinterVillageRef = preload("res://scripts/winter_village.gd")  # Reel2a winter village
 const PerfRef = preload("res://scripts/perf_core.gd")  # B3 optimization core
 const BBConfigRef = preload("res://scripts/systems/game_config.gd")  # structure round
 const BBContentRef = preload("res://scripts/systems/content_data.gd")  # structure round
@@ -136,6 +139,8 @@ var env_round3
 var env_round3_counts: Dictionary = {}
 var env_round4
 var env_round4_counts: Dictionary = {}
+var winter_atmo
+var winter_atmo_counts: Dictionary = {}
 # Lane S1: E1 partial APIs consumed live (see _refresh_env_terrain).
 var env_terrain_snapshot: Dictionary = {}
 var _env_footing_factor := 1.0
@@ -1149,6 +1154,7 @@ func _build_world() -> void:
 	sun_light.directional_shadow_max_distance = 100.0
 	add_child(sun_light)
 	WV.apply_environment(env, sun_light)
+	ReelB.hemisphere_bounce(self)  # reelB fake GI ground bounce
 	moon_light = DirectionalLight3D.new()
 	moon_light.light_color = Color(0.55, 0.65, 0.9)
 	moon_light.light_energy = 0.0
@@ -1282,6 +1288,12 @@ func _build_world() -> void:
 	_defer_step("floor_edge",
 		Callable(self, "_build_floor_edge_and_tower"), 2)
 	clouds = WV.cloud_bank(self)
+	# Reel3: height-fog cloud sea beneath the islands + fake volumetric
+	# sun shafts over the castle gate (0,-78) and waterfall (424,-314).
+	WV.height_fog_layer(self)
+	WV.sun_shafts(self, [[Vector3(-7, 17, -86), 36.0, 5.5],
+		[Vector3(5, 16, -72), 34.0, 4.2], [Vector3(13, 18, -90), 38.0, 6.5],
+		[Vector3(424, 15, -314), 32.0, 4.8], [Vector3(434, 13, -307), 27.0, 3.6]])
 	WV.hero_tree(self, Vector3(-38, 0, 34), 1.3, 5)
 	WV.hero_tree(self, Vector3(40, 0, -30), 1.1, 9)
 	WV.fireflies(self, Vector3(0, 1.2, 0), 60.0, 60)
@@ -1350,6 +1362,25 @@ func _build_undergrowth() -> void:
 	colliders.append({"pos": twisted_pos, "radius": 1.1})
 	WV.scatter_meadow_flowers(self, Vector3.ZERO, WORLD_RADIUS - 6.0,
 		500, 11, _forest_avoid)
+	# Volumetric god rays fake (reelB): additive shafts through canopy
+	# gaps at the forest edge / path, aligned to the noon sun azimuth.
+	var ray_rng := RandomNumberGenerator.new()
+	ray_rng.seed = 717
+	var anchors: Array = []
+	for i in 16:
+		var ra := ray_rng.randf() * TAU
+		var rr := ray_rng.randf_range(26.0, 62.0)
+		var rp := Vector3(cos(ra) * rr, 0, sin(ra) * rr)
+		if absf(rp.x) < 9.0 and rp.z > -70.0 and rp.z < 34.0:
+			rp.x = signf(rp.x + 0.01) * 11.0  # keep shafts off the path
+		rp.y = Terrain.height(rp.x, rp.z) + ray_rng.randf_range(9.0, 13.0)
+		anchors.append(rp)
+	ReelB.god_rays(self, anchors, Vector3(0.42, -1.0, 0.30))
+	# Edge-wear plank walkway + rope fence along the plaza path (reelB).
+	var rope_mat := WV.wood_material(Color(1.25, 1.08, 0.78), 6.0)
+	ReelB.plank_rope_dressing(self, WV.wood_material(), rope_mat,
+		Vector3(4.6, Terrain.height(4.6, 28.0), 28.0),
+		Vector3(4.6, Terrain.height(4.6, 6.0), 6.0))
 	colliders.append_array(WV.scatter_rocks(self, Vector3.ZERO,
 		WORLD_RADIUS - 6.0, 26, 13))
 
@@ -1384,6 +1415,16 @@ func _build_env_round_part(round_i: int, part: int) -> void:
 				env_round3_counts = node.summary()
 			4:
 				env_round4_counts = node.summary()
+
+
+## Reel2b winter atmosphere: one feature per deferred step.
+func _build_winter_part(part: int) -> void:
+	if not winter_atmo:
+		winter_atmo = WinterAtmosphereRef.new()
+		add_child(winter_atmo)
+	winter_atmo.build_part(part)
+	if part == WinterAtmosphereRef.BUILD_PARTS - 1:
+		winter_atmo_counts = winter_atmo.summary()
 
 
 func _populate_ecosystem_biomes() -> void:
@@ -1574,6 +1615,9 @@ func _build_env_lanes(avoid: Array, height_fn: Callable) -> void:
 	for part in EnvRound4Ref.BUILD_PARTS:
 		_defer_step("env_round4_%d" % part,
 			Callable(self, "_build_env_round_part").bind(4, part), 3)
+	for part in WinterAtmosphereRef.BUILD_PARTS:
+		_defer_step("winter_atmo_%d" % part,
+			Callable(self, "_build_winter_part").bind(part), 3)
 
 
 ## Lane S1: consume the 12 E1 partial data APIs at the player (2 Hz).
@@ -1740,6 +1784,11 @@ func _update_env_context(step: float, force: bool,
 				if calendar else 18.0,
 			"lightning_flash": _env_lightning_flash,
 			"focus": player.position if player else Vector3.ZERO})
+	if winter_atmo:
+		winter_atmo.set_context({"season": season,
+			"weather_state": state, "time_of_day": time_of_day,
+			"floor_num": floor_num,
+			"focus": player.position if player else Vector3.ZERO})
 	if force:
 		_env_timer = 0.0
 
@@ -1838,7 +1887,13 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 	var house := {"name": house_name, "pos": pos, "rot_y": rot_y, "root": root,
 		"door_open": 0.0, "door_target": 0.0, "roof_mats": []}
 	var bm: Dictionary = WV.building_materials()
-	var wall_mat: Material = bm.plaster_warm if wall_color.r > 0.7 else bm.plaster
+	# Reel2a: Emberfall town + Frostreach houses get knotted-pine walls,
+	# snow-accumulation roofs, interior-mapped/stained windows, lanterns.
+	var winter: int = WinterVillageRef.is_winter(house_name, pos)
+	house["winter"] = winter
+	var wall_mat: Material = WinterVillageRef.wall_material(winter) \
+		if winter != WinterVillageRef.KIND_NONE \
+		else (bm.plaster_warm if wall_color.r > 0.7 else bm.plaster)
 	var stone_mat: Material = bm.stone
 	var timber_mat: Material = bm.timber
 	# Stone foundation + wooden interior floor.
@@ -1869,11 +1924,15 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 	for beam_y in [0.55, 3.85]:
 		var beam := _box(root, Vector3(0, beam_y, 4.22), Vector3(9.2, 0.3, 0.18), Color.WHITE)
 		beam.material_override = timber_mat
-	# Windows: warm emissive panes with timber frames (front + sides).
+	# Windows: winter houses get interior-mapped front panes + stained
+	# gable; others keep warm emissive panes with timber frames.
+	if winter != WinterVillageRef.KIND_NONE:
+		WinterVillageRef.build_windows(root, timber_mat)
 	var win_mat: Material = WV.window_material(true)
-	for win in [[Vector3(-2.7, 2.3, 4.2), 0.0], [Vector3(2.7, 2.3, 4.2), 0.0],
+	for win in ([] if winter != WinterVillageRef.KIND_NONE else
+			[[Vector3(-2.7, 2.3, 4.2), 0.0], [Vector3(2.7, 2.3, 4.2), 0.0],
 			[Vector3(-4.72, 2.3, 0), PI / 2.0], [Vector3(4.72, 2.3, 0), PI / 2.0],
-			[Vector3(0, 4.6, 4.14), 0.0]]:
+			[Vector3(0, 4.6, 4.14), 0.0]]):
 		var frame := _box(root, win[0], Vector3(1.15, 1.35, 0.14), Color.WHITE)
 		frame.material_override = timber_mat
 		frame.rotation.y = win[1]
@@ -1882,8 +1941,14 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 		pane.material_override = win_mat
 		pane.rotation.y = win[1]
 	# Roof: two big sloped slabs + ridge beam + chimney.
-	var roof_mat: StandardMaterial3D = WV.shingle_material(roof_color).duplicate()
-	roof_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var roof_mat: Material
+	if winter != WinterVillageRef.KIND_NONE:
+		roof_mat = WinterVillageRef.roof_material(roof_color, winter)
+	else:
+		var std_roof: StandardMaterial3D = \
+			WV.shingle_material(roof_color).duplicate()
+		std_roof.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		roof_mat = std_roof
 	house.roof_mats.append(roof_mat)
 	for side in [1.0, -1.0]:
 		var slab := _box(root, Vector3(0, 5.05, side * 2.35),
@@ -1892,7 +1957,9 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 		slab.rotation.x = side * 0.514
 	var ridge := _box(root, Vector3(0, 6.35, 0), Vector3(10.3, 0.35, 0.5), Color.WHITE)
 	ridge.material_override = timber_mat
-	house.roof_mats.append(ridge.material_override)
+	# NOTE: ridge uses the SHARED timber material — never append it to
+	# roof_mats, or the inside-house fade transparent-izes every timber
+	# frame in the world (pre-existing bug, fixed Reel2a).
 	var chimney := _box(root, Vector3(3.1, 6.1, -1.4), Vector3(0.9, 2.2, 0.9), Color.WHITE)
 	chimney.material_override = stone_mat
 	# Door on a hinge pivot: 1.25 m wide, 2.3 m tall.
@@ -1921,6 +1988,8 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 	sign_node.outline_modulate = Color(0.15, 0.08, 0.04, 0.9)
 	sign_node.position = Vector3(0, 3.15, 4.45)
 	root.add_child(sign_node)
+	if winter != WinterVillageRef.KIND_NONE:
+		WinterVillageRef.build_extras(root, winter)
 	_build_house_interior(root, house, house_name)
 	# Wall colliders sampled along each wall; door gap left open, the closed
 	# door itself blocks via a door collider that deactivates when open.
@@ -2010,6 +2079,13 @@ func _update_houses(delta: float) -> void:
 		# Fade the roof while the player is inside so the camera can see in.
 		var target_alpha := 0.13 if inside else 1.0
 		for mat in house.roof_mats:
+			if mat is ShaderMaterial:
+				# Reel2a snow roof: fade via uniform, same easing.
+				var sm := mat as ShaderMaterial
+				var cur := float(sm.get_shader_parameter("fade_alpha"))
+				sm.set_shader_parameter("fade_alpha", lerpf(cur,
+					target_alpha, 1.0 - exp(-7.0 * delta)))
+				continue
 			var m := mat as StandardMaterial3D
 			m.albedo_color.a = lerpf(m.albedo_color.a, target_alpha,
 				1.0 - exp(-7.0 * delta))
@@ -7946,18 +8022,13 @@ func _build_landmarks() -> void:
 				Vector3(2.2, 2.4, 1.2), Color(0.55, 0.52, 0.5))
 	colliders.append({"pos": tower_pos, "radius": 8.0})
 	# Floating islands + waterfalls + distant dragons (ambient sky life).
+	var island_i := 0
 	for spec in [[Vector3(-180, 55, -260), 16.0], [Vector3(260, 68, 180), 20.0],
 			[Vector3(-420, 60, -80), 14.0], [Vector3(80, 75, 420), 18.0]]:
-		var island := MeshInstance3D.new()
-		var im := CylinderMesh.new()
-		im.top_radius = spec[1]
-		im.bottom_radius = 2.0
-		im.height = 12.0
-		im.radial_segments = 9
-		im.material = _mat(Color(0.4, 0.34, 0.3))
-		island.mesh = im
-		island.position = spec[0]
-		add_child(island)
+		# Reel3: displaced rugged cliff underside under the floor pad.
+		WV.rugged_underside(self, spec[0] + Vector3(0, 5.8, 0), spec[1],
+			17.0, 9100 + island_i * 137)
+		island_i += 1
 		var top := MeshInstance3D.new()
 		var topm := CylinderMesh.new()
 		topm.top_radius = spec[1]
@@ -8105,6 +8176,10 @@ func _build_props_range(start: int, end: int) -> void:
 		if entry.size() == 5:
 			var prop_node := _model("res://assets/props/%s.gltf" % entry[0],
 				entry[1], entry[2], entry[3])
+			# Contact AO (reelB) under crates/barrels/well/tents/fences.
+			if float(entry[4]) > 0.0 or str(entry[0]).begins_with("fence"):
+				ReelB.contact_ao(self, [entry[1]],
+					[maxf(float(entry[4]) * 1.9, 1.6)], 0.38)
 			if prop_node and str(entry[0]).begins_with("fence_wood"):
 				# Salmon-pink atlas -> weathered town wood (multiply tint).
 				_tint_model(prop_node, Color(0.50, 0.42, 0.34))
@@ -9715,6 +9790,13 @@ func _process(delta: float) -> void:
 						(player.position - from_pos).normalized())
 				elif str(ev.get("type", "")) == "message":
 					_show_message(str(ev.get("text", "")))
+				elif str(ev.get("type", "")) == "chest_slam":
+					# Juicy chest step 3: lid slam freezes the world
+					# briefly and kicks the camera (chest anim itself
+					# runs on unscaled time inside dungeon.gd).
+					_hitstop(float(ev.get("hitstop", 0.09)), 0.05)
+					shake = maxf(shake, float(ev.get("shake", 0.55)))
+					_play_sfx("door_open_1", 0.45)
 		else:
 			_update_chunks(delta)
 		_update_loot(delta)
@@ -9846,7 +9928,7 @@ func _update_swarm(delta: float) -> void:
 		_update_env_context(0.5, false, wp, biome.name)
 		if environment_ref:
 			environment_ref.fog_density = lerpf(environment_ref.fog_density,
-				0.0035 + float(wp.get("fog_density_add", 0.0))
+				0.0024 + float(wp.get("fog_density_add", 0.0))  # Reel3 aerial base
 				+ _env_fog_add, 0.4)
 		if rain_particles:
 			weather.configure_rain(rain_particles, wp, player.position,
@@ -12043,7 +12125,7 @@ func _update_day_night(delta: float) -> void:
 			.lerp(dusk_col, dusk_f * 0.85)
 		sun_light.shadow_enabled = _quality_shadow_allowed \
 			and elevation > 0.09
-		sun_light.shadow_opacity = 0.85 * smoothstep(0.09, 0.32, elevation)  # fade acne-prone grazing shadows
+		sun_light.shadow_opacity = 0.82 * smoothstep(0.09, 0.32, elevation)  # fade acne-prone grazing shadows
 	if moon_light:
 		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
 		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.42 \
@@ -12053,10 +12135,10 @@ func _update_day_night(delta: float) -> void:
 	if sky_material:
 		sky_material.sky_top_color = Color(0.015, 0.03, 0.09).lerp(Color(0.12, 0.3, 0.6), day)
 		sky_material.sky_horizon_color = Color(0.04, 0.06, 0.13).lerp(Color(0.52, 0.66, 0.8), day).lerp(Color(0.9, 0.45, 0.24), dusk * 0.75)
-		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.3, 0.38, 0.45), day)
+		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.45, 0.55, 0.70), day)  # Reel3 cloud-sea haze
 		sky_material.ground_horizon_color = sky_material.sky_horizon_color
 	if environment_ref:
-		environment_ref.ambient_light_energy = lerpf(0.16, 0.34, day) \
+		environment_ref.ambient_light_energy = lerpf(0.20, 0.46, day) \
 			* (1.0 - 0.22 * _env_storm_dark) + _env_lightning_flash * 0.55
 		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.80, 0.85, 0.92), day).lerp(Color(1.0, 0.72, 0.52), dusk * 0.45)
 		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
