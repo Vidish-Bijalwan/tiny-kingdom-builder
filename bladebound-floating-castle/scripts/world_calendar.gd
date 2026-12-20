@@ -91,6 +91,8 @@ const FLOOR_WEATHER_MULT: Dictionary = {
 	1: {"clear": 1.0, "cloudy": 1.0, "rain": 1.0, "fog": 1.0, "storm": 1.0},
 	2: {"clear": 1.45, "cloudy": 0.80, "rain": 0.45, "fog": 0.35,
 		"storm": 0.80},
+	5: {"clear": 1.30, "cloudy": 0.90, "rain": 0.15, "fog": 0.60,
+		"storm": 0.70},  # caldera: dry, ash haze over rain
 }
 const HIGH_FLOOR_MULT: Dictionary = {"clear": 0.85, "cloudy": 1.10,
 	"rain": 1.05, "fog": 1.25, "storm": 1.30}
@@ -177,6 +179,8 @@ func temperature_c(floor_num: int = 1) -> float:
 	var temp := lerpf(range_c.x, range_c.y, clampf(day_curve, 0.0, 1.0))
 	if floor_num == 2:
 		temp += 7.0
+	elif floor_num == 5:  # Emberfall Caldera: volcanic heat
+		temp += 18.0
 	elif floor_num > 2:
 		temp -= float(floor_num - 2) * 2.0
 	return temp

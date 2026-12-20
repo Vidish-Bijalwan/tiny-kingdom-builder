@@ -2046,7 +2046,7 @@ func _floor_palette(n: int) -> Dictionary:
 		{"ground": Color(0.38, 0.27, 0.14), "tree": Color(0.72, 0.36, 0.14), "name": "Amber Wilds"},
 		{"ground": Color(0.88, 0.91, 0.96), "tree": Color(0.16, 0.34, 0.30), "name": "Frostreach"},
 		{"ground": Color(0.16, 0.34, 0.18), "tree": Color(0.12, 0.42, 0.22), "name": "Verdant Ruins"},
-		{"ground": Color(0.28, 0.22, 0.4), "tree": Color(0.45, 0.32, 0.68), "name": "Arcane Heights"},
+		{"ground": Color(0.24, 0.20, 0.19), "tree": Color(0.10, 0.09, 0.09), "name": "Emberfall Caldera"},
 	]
 	return palettes[(n - 1) % palettes.size()]
 
@@ -2061,9 +2061,9 @@ func _build_floor_zone(n: int) -> Dictionary:
 	add_child(root)
 	# Terrain pad at floor offset is flat y=0.
 	_box(root, Vector3(0, 0.03, -8), Vector3(5, 0.06, 92), Color(0.42, 0.34, 0.23))
-	# Lane W1: floors 2/3/4 get authored dressing (floor_zones.gd) instead
+	# Lane W1: floors 2-5 get authored dressing (floor_zones.gd) instead
 	# of the generic tree/crystal scatter below.
-	var authored := n in [2, 3, 4]
+	var authored := n in [2, 3, 4, 5]
 	# Trees / rocks / crystals dressing.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 9000 + n * 777
@@ -2105,7 +2105,8 @@ func _build_floor_zone(n: int) -> Dictionary:
 	# Two enterable houses + gate + return portal.
 	var house_names := {2: ["Canyon Rest Lodge", "Acacia Rest House"],
 		3: ["Lookout Cabin", "Frostreach Shelter"],
-		4: ["Fernshade Lodge", "Vinebridge Rest House"]}
+		4: ["Fernshade Lodge", "Vinebridge Rest House"],
+		5: ["Cinderwatch Lodge", "Caldera Rest House"]}
 	var hn: Array = house_names.get(n, ["House", "Rest House"])
 	_build_house(hn[0], centre + Vector3(-18, 0, 26), 0.6,
 		Color(0.78, 0.68, 0.54), palette.tree.darkened(0.25))
@@ -2128,7 +2129,7 @@ func _build_floor_zone(n: int) -> Dictionary:
 		BaseMaterial3D.SHADING_MODE_UNSHADED
 	var sign_node := Label3D.new()
 	sign_node.text = ("GATE TO FLOOR %d\nDefeat %s to open" % [n + 1,
-		FloorZonesRef.boss_def(n).name]) if n in [2, 3, 4] else \
+		FloorZonesRef.boss_def(n).name]) if n in [2, 3, 4, 5] else \
 		"GATE TO FLOOR %d\nDefeat the Floor Boss to open" % (n + 1)
 	sign_node.font_size = 64
 	sign_node.pixel_size = 0.01
@@ -2211,10 +2212,10 @@ func _enter_floor(n: int) -> void:
 	else:
 		portal_pos = zone.portal_pos
 		_set_portal_visual(zone.portal_node, portal_open)
-		# Lane W1 fauna restock per species (floors 2/3/4): animals despawn
+		# Lane W1 fauna restock per species (floors 2-5): animals despawn
 		# >150 m and quest kills thin the herds, so top each species back
 		# up to its plan count on entry — never duplicate a full herd.
-		if n in [2, 3, 4]:
+		if n in [2, 3, 4, 5]:
 			var live_counts := {}
 			for animal in animals:
 				var sid := str(animal.data.get("id", ""))
@@ -2247,7 +2248,7 @@ func _enter_floor(n: int) -> void:
 				break
 		if not live:
 			_spawn_villain(spec.data, spec.pos)
-	# Floor-zone mini-bosses (Floor 4: Orun) — same re-crown
+	# Floor-zone mini-bosses (Floor 4: Orun; Floor 5: Vorath) — re-crown
 	# rule as content-pack mini-bosses, no duplicates while live.
 	for spec in FloorZonesRef.mini_boss_plan(n):
 		var live2 := false
@@ -2259,7 +2260,7 @@ func _enter_floor(n: int) -> void:
 			_spawn_villain(spec.data, spec.pos)
 	if not portal_open:
 		var boss_pos: Vector3 = Vector3(0, 0, -60) if n == 1 else zone.center + Vector3(0, 0, -42)
-		if n in [2, 3, 4]:
+		if n in [2, 3, 4, 5]:
 			# Named Floor Boss (villain-shaped, tagged floor_boss so its
 			# death opens the portal — see _kill_enemy).
 			var fboss := _spawn_villain(FloorZonesRef.boss_def(n), boss_pos)
@@ -2303,9 +2304,9 @@ func _update_objective() -> void:
 		_objective_text = "Enter the gate to Floor %d [E]" % (floor_num + 1)
 		_objective_pos = portal_pos
 		return
-	# Lane W1: on floors 2/3/4 the floor quest chain is the objective —
+	# Lane W1: on floors 2-5 the floor quest chain is the objective —
 	# never point the tracker back at a Floor 1 quest 700 m away.
-	if floor_num in [2, 3, 4] and quests:
+	if floor_num in [2, 3, 4, 5] and quests:
 		for qid in FloorZonesRef.quest_ids_for_floor(floor_num):
 			var qstate: String = quests.state_of(qid)
 			if qstate in ["available", "active", "complete"]:
@@ -3122,7 +3123,7 @@ func _interact() -> void:
 				_enter_floor(floor_num + 1)
 			else:
 				_show_message("The gate is sealed. Defeat %s to open it." % (
-				FloorZonesRef.boss_def(floor_num).name if floor_num in [2, 3, 4]
+				FloorZonesRef.boss_def(floor_num).name if floor_num in [2, 3, 4, 5]
 				else "the Floor %d Boss" % floor_num))
 		"return":
 			_play_sfx("levelup", 0.65)
@@ -3570,6 +3571,7 @@ func _code_weapon(code: String) -> Node3D:
 			var gem := _sphere(root, Vector3(0, 0.75, 0.14), 0.09, Color.WHITE)
 			gem.material_override = _emissive(Color(0.4, 0.9, 0.95), 2.2)
 			glow_mats.append(gem.material_override)
+	PerfRef.merge_static_children(root)  # perf: static parts -> 1-3 draws
 	return root
 
 
@@ -3624,6 +3626,7 @@ func _code_shield(code: String) -> Node3D:
 			root.add_child(rim)
 			var boss := _sphere(root, Vector3(0, 0, 0.1), 0.17, Color(0.7, 0.74, 0.8))
 			boss.scale = Vector3(1, 1, 0.65)
+	PerfRef.merge_static_children(root)  # perf: static parts -> 1-2 draws
 	return root
 
 
@@ -3732,6 +3735,7 @@ func _code_helmet(code: String) -> Node3D:
 			band2.mesh = tm2  # B1: horizontal hat band, no PI/2
 			band2.position.y = 0.82
 			root.add_child(band2)
+	PerfRef.merge_static_children(root)  # perf: static parts -> 1-2 draws
 	return root
 
 
@@ -3868,6 +3872,8 @@ func _apply_gear() -> void:
 			"Leg": Color(0.1, 0.1, 0.12), "Head": Color(0.96, 0.8, 0.68)}
 		for key in recolour:
 			for child in player_model.find_children("*" + key + "*", "MeshInstance3D", true, false):
+				if child.has_meta("actor_merged"):
+					continue  # perf: merged body kept its pre-merge tint
 				(child as MeshInstance3D).material_override = _mat(recolour[key])
 		var head2 := _gear_slot("head")
 		if head2:
@@ -3892,7 +3898,8 @@ func _apply_gear() -> void:
 	if _current_character().get("silver", false):
 		for child in player_model.find_children("*", "MeshInstance3D", true, false):
 			var n := String(child.name)
-			if not n.contains("Cape") and not n.contains("Sword") and not n.contains("Shield") \
+			if not child.has_meta("actor_merged") \
+					and not n.contains("Cape") and not n.contains("Sword") and not n.contains("Shield") \
 					and not _is_code_gear(child):
 				(child as MeshInstance3D).material_override = _mat(Color(0.82, 0.85, 0.9))
 	var style: String = _current_character().get("style", "")
@@ -3914,6 +3921,11 @@ func _apply_gear() -> void:
 		var idx := 0
 		for child in player_model.find_children("*", "MeshInstance3D", true, false):
 			var n := String(child.name)
+			if child.has_meta("actor_merged"):
+				# Perf: merged body kept pre-merge palette; keep the
+				# alternating index honest for the remaining parts.
+				idx += int(child.get_meta("merged_count", 1))
+				continue
 			if n.contains("Cape") or n.contains("Sword") or n.contains("Shield") \
 					or n.contains("Knife") or n.contains("Head") \
 					or _is_code_gear(child):
@@ -4418,6 +4430,7 @@ func _spawn_guard(pos: Vector3, guard_name := "Town Warden",
 	node.add_child(model)
 	for child in model.find_children("*", "MeshInstance3D", true, false):
 		(child as MeshInstance3D).material_override = _mat(Color(0.8, 0.83, 0.88))
+	PerfRef.merge_skinned_parts(model, [], 110.0)  # perf: parts+LOD
 	var anim := _find_anim(model)
 	if anim and anim.has_animation("Idle"):
 		anim.get_animation("Idle").loop_mode = Animation.LOOP_LINEAR
@@ -4465,6 +4478,7 @@ func _spawn_villager(pos: Vector3, home: Vector3) -> void:
 			if anim.has_animation(loop_name):
 				anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 		anim.play("Idle")
+	PerfRef.merge_skinned_parts(model, [], 110.0)  # perf: parts+LOD
 	_villager_seq += 1
 	var vname: String = VILLAGER_NAMES[(_villager_seq - 1) % VILLAGER_NAMES.size()]
 	var label := Label3D.new()
@@ -5213,8 +5227,10 @@ func _spawn_villain(data: Dictionary, pos: Vector3) -> Dictionary:
 		spirit.scale = Vector3.ONE * (SC.TREE_ENT_SCALE if data.id == "tree_ent" else SC.TREE_SPIRIT_SCALE)
 		node.add_child(spirit)
 		_build_tree_spirit(spirit)
+		PerfRef.merge_static_children(spirit)  # perf: static parts
 	elif data.model == "code_golem":
 		_build_golem(node)
+		PerfRef.merge_static_children(node)  # perf: static parts
 	else:
 		var path := "res://assets/characters/%s.glb" % data.model
 		if data.model == "Skeleton_Warrior":
@@ -5226,6 +5242,7 @@ func _spawn_villain(data: Dictionary, pos: Vector3) -> Dictionary:
 		node.add_child(model)
 		for child in model.find_children("*", "MeshInstance3D", true, false):
 			(child as MeshInstance3D).material_override = _mat(data.tint)
+		PerfRef.merge_skinned_parts(model, [], 170.0)  # perf: parts+LOD
 		# Glowing core / accent gem on the chest.
 		var core := _sphere(node, Vector3(0, 1.75 * data.scale * SC.VILLAIN_SCALE_MULT, 0.42 * data.scale * SC.VILLAIN_SCALE_MULT), 0.3,
 			Color.WHITE)
@@ -5506,6 +5523,43 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			if dist < 9.0 and grounded:
 				_hurt_player(enemy.damage, to_player)
 			_show_message("Vesskar slams the rooted throne — jump the quake!")
+		"vorath_cinder_herald":
+			# Cinder eruption: telegraphed ground slam (ring = 9.0 m).
+			_play_anim(enemy.anim, "Spellcast_Raise", 1.25)
+			_play_sfx("fireball_cast", 0.85)
+			shake = minf(shake + 0.7, 1.0)
+			_burst(pos + Vector3(0, 0.6, 0), data.accent)
+			for i in 8:
+				var av := i * TAU / 8.0
+				var spike := _box(self, pos + Vector3(cos(av) * 5.0, 0.8,
+					sin(av) * 5.0), Vector3(0.34, 1.7, 0.34),
+					Color(0.14, 0.12, 0.12))
+				spike.rotation.z = cos(av) * 0.4
+				spike.rotation.x = -sin(av) * 0.4
+			if dist < 9.0 and grounded:
+				_hurt_player(enemy.damage * 0.9, to_player)
+			_show_message("Vorath erupts the black glass — jump the ring!")
+		"pyrax_caldera_tyrant":
+			# Magma quake: telegraphed ground slam (ring = 9.5 m).
+			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.1)
+			_play_sfx("fireball_impact", 0.6)
+			shake = minf(shake + 0.9, 1.0)
+			_burst(pos + Vector3(0, 0.6, 0), data.accent)
+			var ring2 := MeshInstance3D.new()
+			var torus2 := TorusMesh.new()
+			torus2.inner_radius = 0.93
+			torus2.outer_radius = 1.0
+			torus2.rings = 40
+			torus2.ring_segments = 8
+			torus2.material = _emissive(Color(1.0, 0.42, 0.1), 2.6)
+			ring2.mesh = torus2
+			ring2.position = pos + Vector3(0, 0.5, 0)
+			add_child(ring2)
+			effects.append({"node": ring2, "ttl": 0.8, "max_ttl": 0.8,
+				"grow": 11.0})
+			if dist < 9.5 and grounded:
+				_hurt_player(enemy.damage, to_player)
+			_show_message("Pyrax slams the caldera's throat — jump the quake!")
 		"lava_knight":
 			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.2)
 			_play_sfx("fireball_cast", 0.8)
@@ -5770,6 +5824,10 @@ func _spawn_animal(data: Dictionary, pos: Vector3) -> Dictionary:
 			_box(pivot, Vector3(side * 0.48, 0, 0), Vector3(0.95, 0.06, 0.5),
 				body_color.darkened(0.12))
 			wings.append(pivot)
+	# Perf: static body parts -> 1 vertex-colour mesh; legs/wings
+	# stay live for the gait/flap animation. 80 m part LOD.
+	PerfRef.merge_static_children(node, legs + wings)
+	PerfRef.apply_actor_lod(node, 80.0)
 	var animal := {"node": node, "data": data, "hp": data.hp, "max_hp": data.hp,
 		"legs": legs, "wings": wings, "state": "graze", "timer": randf_range(1.0, 3.0),
 		"target": pos, "phase": randf() * TAU, "pet_cooldown": 0.0,
@@ -6167,6 +6225,7 @@ func _rpc_hello(remote_name: String, remote_level: int, character_index: int) ->
 	var model: Node3D = (load(entry.path) as PackedScene).instantiate()
 	model.scale = Vector3.ONE * SC.character_scale(entry.path, entry.get("scale", 1.0))
 	node.add_child(model)
+	PerfRef.merge_skinned_parts(model, [], 110.0)  # perf: parts+LOD
 	var label := Label3D.new()
 	label.text = "%s\nLv%d · %s" % [remote_name, remote_level, entry.name]
 	label.font_size = 52
@@ -6255,6 +6314,7 @@ func _spawn_adventurers() -> void:
 				if anim.has_animation(loop_name):
 					anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 			anim.play("Idle")
+		PerfRef.merge_skinned_parts(model, [], 110.0)  # perf: parts+LOD
 		adventurers.append({"node": node, "anim": anim, "label": label, "home": spec[3],
 			"target": spec[3], "wait": randf_range(0.5, 3.0),
 			"attack_cd": 0.0, "name": str(spec[0]), "level": int(spec[1]),
@@ -7090,6 +7150,8 @@ func _spawn_horse(pos: Vector3) -> void:
 			_box(pivot, Vector3(0, -0.62, 0), Vector3(0.24, 1.3, 0.26), coat)
 			_box(pivot, Vector3(0, -1.32, 0.04), Vector3(0.28, 0.16, 0.34), dark)
 			legs.append(pivot)
+	# Perf: body/saddle statics -> 1 mesh; pivots stay animated.
+	PerfRef.merge_static_children(node, [neck_pivot, tail_pivot] + legs)
 	horse = {"node": node, "legs": legs, "neck": neck_pivot,
 		"tail": tail_pivot, "ears": ears, "phase": 0.0, "hoof_timer": 0.0}
 
@@ -7810,6 +7872,7 @@ func _spawn_goblin(pos: Vector3) -> Dictionary:
 	var dagger := _box(node, Vector3(0.62, 0.62, 0.25), Vector3(0.06, 0.55, 0.12),
 		Color(0.75, 0.78, 0.82))
 	dagger.rotation.x = 1.2
+	PerfRef.merge_static_children(node)  # perf: static parts -> 1 mesh
 	var enemy := {"node": node, "boss": false, "wild": true, "goblin": true,
 		"anim": null, "hp": 55.0, "max_hp": 55.0, "speed": 4.4, "damage": 10.0,
 		"xp": 22, "attack_cd": 0.0, "phase": randf() * TAU, "slow_timer": 0.0,
@@ -7946,6 +8009,18 @@ func _build_player() -> void:
 		cape_node.position.z -= 0.1
 		cape_node.rotation.x = 0.3
 	_apply_gear()
+	# Perf: ~21 skinned body parts -> merged by material. Toggleable
+	# attachments/headgear/cape stay separate for _apply_gear.
+	PerfRef.merge_skinned_parts(player_model,
+		["1H_Sword", "1H_Sword_Offhand", "2H_Sword", "Round_Shield",
+		"Badge_Shield", "Rectangle_Shield", "Spike_Shield", "Knife",
+		"Knife_Offhand", "1H_Crossbow", "2H_Crossbow", "Throwable",
+		"1H_Axe", "1H_Axe_Offhand", "2H_Axe", "Staff", "2H_Staff",
+		"Wand", "Bow", "1H_Wand", "Mug", "Barbarian_Round_Shield",
+		"Spellbook", "Spellbook_open", "Knight_Helmet", "Barbarian_Hat",
+		"Mage_Hat", "Knight_Cape", "Rogue_Cape", "Barbarian_Cape",
+		"Mage_Cape", "Ranger_Cape"])
+	_fix_gear_culling(player_model)
 	_w2_refresh()  # Lane W2 armour shell + set-bonus stats
 	_apply_character_stats()
 
@@ -7971,6 +8046,7 @@ func _spawn_enemy(boss: bool, at_pos := Vector3.INF, stat_mult := 1.0,
 	model.scale = Vector3.ONE * SC.scale_for(path, SC.BOSS_H if boss else SC.MINION_H)
 	node.add_child(model)
 	add_child(node)
+	PerfRef.merge_skinned_parts(model, [], 170.0 if boss else 110.0)
 	var anim := _find_anim(model)
 	if anim:
 		for loop_name in ["Idle", "Running_A", "Walking_A"]:
@@ -8025,6 +8101,8 @@ func _build_enemy_bar(enemy: Dictionary) -> void:
 		mat.render_priority = layer[4]
 		mi.material_override = mat
 		mi.mesh = quad
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visibility_range_end = 50.0
 		mi.position = Vector3(0, 0.045 if layer[0] == "shine" else 0.0, layer[5])
 		root.add_child(mi)
 		parts[layer[0]] = mi
@@ -8041,6 +8119,8 @@ func _build_enemy_bar(enemy: Dictionary) -> void:
 		tm.render_priority = 15
 		tick.material_override = tm
 		tick.mesh = tq
+		tick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tick.visibility_range_end = 50.0
 		tick.position = Vector3(-width / 4.0 + i * width / 4.0, 0, 0.06)
 		root.add_child(tick)
 		parts["tick%d" % i] = tick
@@ -9087,6 +9167,14 @@ func _bake_hud_statics() -> void:
 			dial.set_meta("bake_refresh",
 				func() -> void: call_deferred("_bake_hud_statics"))
 			_baked_hud_clusters.append(dial)
+		# Perf round 4: clock plate stylebox -> baked texture;
+		# dial + time/date/detail labels stay live.
+		await UiKitRef.bake_static(clock_hud,
+			[dial, clock_hud.get("_time_label"),
+			clock_hud.get("_date_label"),
+			clock_hud.get("_detail_label")],
+			Callable(), "sibling", true)
+		_baked_hud_clusters.append(clock_hud)
 	if survival:
 		var root = survival.get("_hud_root")
 		if root:
@@ -9095,6 +9183,23 @@ func _bake_hud_statics() -> void:
 				survival.get("_chip_row")]
 			await UiKitRef.bake_static(root, dyn3)
 			_baked_hud_clusters.append(root)
+	# Perf round 4: remaining static live clusters. Ancient panel
+	# styleboxes + static outlined labels each cost several canvas
+	# draws; bake to one texture each and hide the original's own
+	# drawing via self_modulate (children/labels on top stay live:
+	# w2/message labels are siblings, not children). Dynamic text
+	# (compass, clock, cursor chip, chat, quest rows) stays live.
+	var hint_panel: Control = null
+	if hud_layer.has_meta("ui"):
+		var hud_ui: Dictionary = hud_layer.get_meta("ui")
+		hint_panel = hud_ui.get("minimap_hint_panel")
+	for ctrl in [power_panel, power_label, w2_hud_panel,
+			message_panel, hint_panel, minimap_hint]:
+		if ctrl and is_instance_valid(ctrl):
+			await UiKitRef.bake_static(ctrl, [ctrl])
+			if ctrl.has_meta("baked_rect"):
+				ctrl.self_modulate.a = 0.0
+				_baked_hud_clusters.append(ctrl)
 	_sync_hud_bakes()
 	_hud_bake_running = false
 

@@ -3710,6 +3710,7 @@ static func bake_static(ctrl: Control, dynamic_roots: Array = [],
 	dup.scale = Vector2.ONE
 	dup.rotation = 0.0
 	dup.modulate = Color.WHITE
+	dup.self_modulate = Color.WHITE  # rebake after self-alpha-0 hide
 	dup.visible = true
 	var vp := SubViewport.new()
 	vp.size = Vector2i(ceili(ctrl.size.x), ceili(ctrl.size.y))

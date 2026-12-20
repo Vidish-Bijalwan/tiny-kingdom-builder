@@ -479,6 +479,100 @@ func _draw_full_baked() -> void:
 	_draw_scale_bar(self)
 
 
+# Canvas mark batching: accumulate quads/polys into one ArrayMesh
+# per texture (or vertex-coloured) and draw_mesh once.
+func _new_batch() -> Dictionary:
+	return {"verts": PackedVector2Array(), "uvs": PackedVector2Array(),
+		"cols": PackedColorArray(), "index": PackedInt32Array()}
+
+
+func _batch_vert(batch: Dictionary, v: Vector2, uv: Vector2,
+		col: Color) -> int:
+	var verts: PackedVector2Array = batch.verts
+	var uvs: PackedVector2Array = batch.uvs
+	var cols: PackedColorArray = batch.cols
+	verts.append(v)
+	uvs.append(uv)
+	cols.append(col)
+	batch.verts = verts
+	batch.uvs = uvs
+	batch.cols = cols
+	return verts.size() - 1
+
+
+func _batch_tri(batch: Dictionary, a: int, b: int, c: int) -> void:
+	var index: PackedInt32Array = batch.index
+	index.append_array(PackedInt32Array([a, b, c]))
+	batch.index = index
+
+
+func _batch_quad(batch: Dictionary, rect: Rect2) -> void:
+	var a := _batch_vert(batch, rect.position, Vector2.ZERO, Color.WHITE)
+	var b := _batch_vert(batch, rect.position + Vector2(rect.size.x, 0),
+		Vector2.RIGHT, Color.WHITE)
+	var c := _batch_vert(batch, rect.position + rect.size,
+		Vector2.ONE, Color.WHITE)
+	var d := _batch_vert(batch, rect.position + Vector2(0, rect.size.y),
+		Vector2.DOWN, Color.WHITE)
+	_batch_tri(batch, a, b, c)
+	_batch_tri(batch, a, c, d)
+
+
+func _batch_poly(batch: Dictionary, poly: PackedVector2Array,
+		col: Color) -> void:
+	if poly.size() < 3:
+		return
+	var first := _batch_vert(batch, poly[0], Vector2.ZERO, col)
+	var prev := _batch_vert(batch, poly[1], Vector2.ZERO, col)
+	for i in range(2, poly.size()):
+		var cur := _batch_vert(batch, poly[i], Vector2.ZERO, col)
+		_batch_tri(batch, first, prev, cur)
+		prev = cur
+
+
+func _batch_circle(batch: Dictionary, centre: Vector2, radius: float,
+		col: Color) -> void:
+	var poly := PackedVector2Array()
+	for i in 16:
+		var a := TAU * float(i) / 16.0
+		poly.append(centre + Vector2(cos(a), sin(a)) * radius)
+	_batch_poly(batch, poly, col)
+
+
+func _batch_ring(batch: Dictionary, centre: Vector2, radius: float,
+		width: float, col: Color) -> void:
+	var inner := radius - width * 0.5
+	var outer := radius + width * 0.5
+	var prev_in := -1
+	var prev_out := -1
+	for i in 19:
+		var a := TAU * float(i % 18) / 18.0
+		var dir := Vector2(cos(a), sin(a))
+		var vi := _batch_vert(batch, centre + dir * inner,
+			Vector2.ZERO, col)
+		var vo := _batch_vert(batch, centre + dir * outer,
+			Vector2.ZERO, col)
+		if prev_in >= 0:
+			_batch_tri(batch, prev_in, prev_out, vo)
+			_batch_tri(batch, prev_in, vo, vi)
+		prev_in = vi
+		prev_out = vo
+
+
+func _flush_batch(batch: Dictionary, tex: Texture2D) -> void:
+	if (batch.index as PackedInt32Array).is_empty():
+		return
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = batch.verts
+	arrays[Mesh.ARRAY_TEX_UV] = batch.uvs
+	arrays[Mesh.ARRAY_COLOR] = batch.cols
+	arrays[Mesh.ARRAY_INDEX] = batch.index
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	draw_mesh(mesh, tex)
+
+
 func _draw_minimap_baked() -> void:
 	var c := size * 0.5
 	var r := size.x * 0.5 - 3.0
@@ -495,31 +589,54 @@ func _draw_minimap_baked() -> void:
 		uvs.append((w - WORLD_RECT.position) / WORLD_RECT.size)
 		cols.append(Color.WHITE)
 	draw_polygon(pts, cols, uvs, _tex_world_mini)
+	# Perf round 4: batch marks into 3 meshes (coloured diamonds/
+	# gates, loot sprites, enemy sprites) instead of 1-2 canvas
+	# draws per point (~30-50 points clamped to the rim).
+	var batch_col := _new_batch()
+	var batch_loot := _new_batch()
+	var batch_enemy := _new_batch()
 	for pt in points:
 		var p := _w2s(pt.w)
 		var clamped := c + (p - c).limit_length(r - 13.0)
 		match pt.kind:
 			"enemy":
-				_blit_mark("enemy", clamped, 5.0)
+				if _sprites.get("enemy") != null:
+					var f := 5.0 / 10.0
+					_batch_quad(batch_enemy, Rect2(
+						clamped - Vector2(24, 24) * f,
+						Vector2(48, 48) * f))
+				else:
+					_blit_mark("enemy", clamped, 5.0)
 			"loot":
-				_blit_mark("loot", clamped, 3.8)
+				if _sprites.get("loot") != null:
+					var f := 3.8 / 10.0
+					_batch_quad(batch_loot, Rect2(
+						clamped - Vector2(24, 24) * f,
+						Vector2(48, 48) * f))
+				else:
+					_blit_mark("loot", clamped, 3.8)
 			"waypoint":
 				var d := 7.0
-				draw_colored_polygon(PackedVector2Array([
+				_batch_poly(batch_col, PackedVector2Array([
 					clamped + Vector2(0, -d), clamped + Vector2(d * 0.6, 0),
 					clamped + Vector2(0, d), clamped + Vector2(-d * 0.6, 0)]),
 					Color(0.08, 0.62, 0.62))
 			"gate":
-				draw_arc(clamped, 6.0, 0, TAU, 18, Color(0.20, 0.45, 0.75),
-					2.4, true)
-				draw_circle(clamped, 2.6, Color(0.35, 0.65, 1.0))
+				_batch_ring(batch_col, clamped, 6.0, 2.4,
+					Color(0.20, 0.45, 0.75))
+				_batch_circle(batch_col, clamped, 2.6,
+					Color(0.35, 0.65, 1.0))
 			_:
 				var d := 6.0
-				draw_colored_polygon(PackedVector2Array([
+				_batch_poly(batch_col, PackedVector2Array([
 					clamped + Vector2(0, -d), clamped + Vector2(d, 0),
 					clamped + Vector2(0, d), clamped + Vector2(-d, 0)]),
 					Color(0.55, 0.38, 0.14))
-				draw_circle(clamped, 2.0, Color(0.95, 0.85, 0.55))
+				_batch_circle(batch_col, clamped, 2.0,
+					Color(0.95, 0.85, 0.55))
+	_flush_batch(batch_col, null)
+	_flush_batch(batch_loot, _sprites.get("loot"))
+	_flush_batch(batch_enemy, _sprites.get("enemy"))
 	var arrow := PackedVector2Array([Vector2(0, -13), Vector2(8, 9),
 		Vector2(0, 4), Vector2(-8, 9)])
 	var rotated := PackedVector2Array()

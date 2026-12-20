@@ -28,6 +28,7 @@ signal flag_changed(flag: String, value: Variant)
 const UiKitRef = preload("res://scripts/ui_kit.gd")
 const SC = preload("res://scripts/scale_config.gd")
 const Terrain = preload("res://scripts/terrain.gd")
+const PerfRef = preload("res://scripts/perf_core.gd")
 
 # ------------------------------------------------------------------ factions
 ## Four powers on Floor 1. Village reputation (quests.gd) is local goodwill;
@@ -1003,6 +1004,8 @@ func spawn_named_npcs(parent: Node, tod: float = 0.35) -> int:
 						anim.get_animation(loop_name).loop_mode = \
 							Animation.LOOP_LINEAR
 				anim.play("Idle")
+			# Perf: ~21 skinned parts -> merged by material + 110 m LOD.
+			PerfRef.merge_skinned_parts(model, [], 110.0)
 		var plate := Label3D.new()
 		plate.text = "%s\n%s" % [def.name, def.title]
 		plate.font_size = 48

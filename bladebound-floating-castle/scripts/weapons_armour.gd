@@ -39,6 +39,7 @@ extends RefCounted
 
 const UiKitRef = preload("res://scripts/ui_kit.gd")
 const SelfRef = preload("res://scripts/weapons_armour.gd")
+const PerfRef = preload("res://scripts/perf_core.gd")
 
 # ---- 1. Weapon movesets ----------------------------------------------------
 ## swing: seconds between attacks · stamina: per swing · reach: metres
@@ -774,6 +775,7 @@ static func build_weapon(code: String) -> Node3D:
 		_:
 			root.free()
 			return null
+	PerfRef.merge_static_children(root)  # perf: parts -> 1-3 draws
 	return root
 
 
@@ -868,6 +870,7 @@ static func build_shield(code: String) -> Node3D:
 		_:
 			root.free()
 			return null
+	PerfRef.merge_static_children(root)  # perf: parts -> 1-3 draws
 	return root
 
 
@@ -916,6 +919,7 @@ static func build_throwable(id: String) -> Node3D:
 			var core := _sphere(root, Vector3(0, 0.03, 0.02), 0.07,
 				Color.WHITE)
 			core.mesh.material = _emissive(Color(1.0, 0.75, 0.3), 2.2)
+	PerfRef.merge_static_children(root)  # perf: parts -> 1-3 draws
 	return root
 
 
@@ -984,6 +988,8 @@ static func build_armour_shell(state: Dictionary) -> Node3D:
 						Vector3(0.24, 0.4, 0.3), primary)
 					_box(root, Vector3(side * 0.19, 0.06, 0.12),
 						Vector3(0.24, 0.12, 0.42), accent.darkened(0.2))
+	# Perf: 25 static shell parts -> vertex-colour merge + 2 gems.
+	PerfRef.merge_static_children(root)
 	return root
 
 

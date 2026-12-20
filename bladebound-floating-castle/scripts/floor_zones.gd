@@ -22,12 +22,20 @@ extends RefCounted
 ## Vesskar, the Rootbound King, as Floor Boss at the gate arena —
 ## his death opens the gate onward, return portal steps to Floor 3.
 ##
+## Floor 5 "Emberfall Caldera" is a preview zone: Cinderwatch Camp
+## with Ashwarden Kaia, a 3-quest preview chain (ids kept for save
+## compat when the floor is promoted, like f3/f4 before it),
+## restockable caldera fauna, Vorath the Cinder Herald (mini-boss,
+## authored telegraph profile below) and Pyrax, the Caldera Tyrant,
+## as boss preview at the gate arena — his death opens the gate
+## onward, return portal steps to Floor 4.
+##
 ## Data-first like content_pack.gd: quests merge into BBQuests via
 ## quests.gd; main.gd owns spawning/colliders/portal state and calls
-## build_dressing() from _build_floor_zone() for floors 2, 3 and 4.
+## build_dressing() from _build_floor_zone() for floors 2-5.
 ## All names are original to Bladebound. Centres follow main's
 ## FLOOR_OFFSET (700 m per floor on +X): Floor 2 = (700,0,0),
-## Floor 3 = (1400,0,0), Floor 4 = (2100,0,0).
+## Floor 3 = (1400,0,0), Floor 4 = (2100,0,0), Floor 5 = (2800,0,0).
 ## Zone radius 62 = guard-rail ring.
 
 const ContentPack = preload("res://scripts/content_pack.gd")
@@ -36,6 +44,7 @@ const SC = preload("res://scripts/scale_config.gd")
 const FLOOR2_CENTRE := Vector3(700, 0, 0)
 const FLOOR3_CENTRE := Vector3(1400, 0, 0)
 const FLOOR4_CENTRE := Vector3(2100, 0, 0)
+const FLOOR5_CENTRE := Vector3(2800, 0, 0)
 const ZONE_RADIUS := 62.0
 ## Skeletons main.gd spawns per floor-zone entry; validate() budgets
 ## quest kill totals against this + fauna plan counts (one visit).
@@ -68,6 +77,10 @@ const NPCS: Array = [
 		"floor": 4, "model": "Knight", "tint": Color(0.42, 0.36, 0.22),
 		"accent": Color(1.0, 0.80, 0.35), "pos": Vector3(2124, 0, 12),
 		"yaw": -0.9},
+	{"id": "kaia", "name": "Ashwarden Kaia", "title": "Cinderwatch Camp",
+		"floor": 5, "model": "Knight", "tint": Color(0.30, 0.20, 0.18),
+		"accent": Color(1.0, 0.45, 0.15), "pos": Vector3(2778, 0, 20),
+		"yaw": 0.8},
 ]
 
 ## Named floor bosses (villain-shaped for main._spawn_villain; main tags
@@ -94,9 +107,18 @@ const BOSSES := {
 			"telegraph_sec": 1.05, "cooldown_sec": 4.6,
 			"radius_m": 9.0, "damage_mult": 1.0, "adds": 0},
 		"lore": "Vesskar ruled the Verdant Ruins before the jungle did. The roots grew through his throne, his armour and eventually his patience."},
+	5: {"id": "pyrax_caldera_tyrant", "name": "Pyrax",
+		"title": "the Caldera Tyrant, Floor 5 Boss (Preview)",
+		"model": "Barbarian", "scale": 1.75, "hp": 2300.0,
+		"damage": 44.0, "xp": 1150, "tint": Color(0.34, 0.16, 0.12),
+		"accent": Color(1.0, 0.42, 0.12),
+		"ability": {"id": "magma_quake", "pattern": "ground_slam",
+			"telegraph_sec": 1.15, "cooldown_sec": 4.8,
+			"radius_m": 9.5, "damage_mult": 1.0, "adds": 0},
+		"lore": "Pyrax forged his crown in the caldera's throat and has worn the mountain's temper ever since. The ash kneels; the gate does not."},
 }
 
-## Floor 4 mini-boss (villain-shaped; main spawns via mini_boss_plan()
+## Floor 4/5 mini-bosses (villain-shaped; main spawns via mini_boss_plan()
 ## on floor entry and re-crowns it if it fell, like content-pack
 ## mini-bosses). The ability profile drives the authored telegraph:
 ## 1.0 s wind-up, 8.5 m danger ring (main reads villain.ability).
@@ -113,6 +135,18 @@ const MINI_BOSSES: Array = [
 			"radius_m": 8.5, "damage_mult": 0.85, "adds": 0},
 		"loot": {"sunpetal_herb": 2, "antidote": 1},
 		"lore": "Orun was the colonnade's last guard. The vines took his post, his spear and his name — in that order, he insists."},
+	{"id": "vorath_cinder_herald", "name": "Vorath",
+		"title": "the Cinder Herald", "kind": "mini_boss",
+		"model": "Rogue_Hooded", "scale": 1.45, "hp": 1180.0,
+		"damage": 38.0, "xp": 640, "tint": Color(0.26, 0.15, 0.13),
+		"accent": Color(1.0, 0.48, 0.16), "floor": 5,
+		"spawn_pos": Vector3(2766, 0, -24), "arena_radius": 20.0,
+		"quest_id": "f5_cinder_herald", "enrage_at": 0.3,
+		"ability": {"id": "cinder_eruption", "pattern": "ground_slam",
+			"telegraph_sec": 1.1, "cooldown_sec": 4.6,
+			"radius_m": 9.0, "damage_mult": 0.9, "adds": 0},
+		"loot": {"skyiron_ore": 2, "elixir_might": 1},
+		"lore": "Vorath announces every eruption a breath before it happens. Nobody has yet thanked him for the warning."},
 ]
 
 ## Floor 3 fauna (animal-shaped for main._spawn_animal, stable ids for
@@ -179,7 +213,43 @@ const FLOOR4_FAUNA: Array = [
 			Vector3(26, 0, -36), Vector3(-44, 0, 16)]},
 ]
 
-## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 chain (6).
+
+## Floor 5 fauna (animal-shaped, stable ids for quest kills/loot).
+const FLOOR5_FAUNA: Array = [
+	{"id": "cinder_hound", "species": "Cinder Hound", "hp": 170.0,
+		"xp": 80, "hostile": true, "speed": 6.0,
+		"body": Color(0.30, 0.18, 0.14), "scale": 0.62,
+		"temperament": "hostile", "level_band": Vector2i(15, 19),
+		"offsets": [Vector3(-36, 0, 2), Vector3(-18, 0, -18),
+			Vector3(30, 0, -20), Vector3(38, 0, 22), Vector3(-42, 0, -28),
+			Vector3(16, 0, -34)]},
+	{"id": "emberback_boar", "species": "Emberback Boar", "hp": 190.0,
+		"xp": 78, "hostile": true, "speed": 5.4,
+		"body": Color(0.42, 0.24, 0.16), "scale": 0.80,
+		"temperament": "hostile", "level_band": Vector2i(14, 18),
+		"offsets": [Vector3(-28, 0, -32), Vector3(24, 0, -8),
+			Vector3(-14, 0, 34), Vector3(42, 0, -30)]},
+	{"id": "ash_hare", "species": "Ash Hare", "hp": 28.0, "xp": 24,
+		"hostile": false, "speed": 6.4, "body": Color(0.62, 0.58, 0.54),
+		"scale": 0.26, "temperament": "passive",
+		"level_band": Vector2i(13, 14),
+		"offsets": [Vector3(-12, 0, 28), Vector3(14, 0, 30),
+			Vector3(-38, 0, 30), Vector3(36, 0, 34)]},
+	{"id": "basalt_tortoise", "species": "Basalt Tortoise",
+		"hp": 230.0, "xp": 60, "hostile": false, "speed": 1.2,
+		"body": Color(0.24, 0.22, 0.22), "scale": 0.76,
+		"temperament": "neutral", "level_band": Vector2i(15, 18),
+		"offsets": [Vector3(-18, 0, -2), Vector3(20, 0, -28)]},
+	{"id": "cinder_kite", "species": "Cinder Kite", "hp": 40.0,
+		"xp": 50, "hostile": false, "speed": 7.6,
+		"body": Color(0.55, 0.30, 0.18), "scale": 0.38,
+		"temperament": "passive", "level_band": Vector2i(14, 14),
+		"bird": true, "offsets": [Vector3(-22, 0, -38),
+			Vector3(26, 0, -36), Vector3(-44, 0, 16)]},
+]
+
+## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 chain (6)
+## + Floor 5 preview chain (3).
 ## Kill/visit only — every
 ## objective is fed by systems main already runs (animal/villain/boss
 ## kills, check_visit). First quest has no prereq: a climber who rushed
@@ -491,6 +561,58 @@ const QUESTS: Array = [
 		"dialogue": {"offer": ["North, at the gate. When the roots ring the ground, jump the quake. Come back breathing."],
 			"progress": ["His quake is telegraphed in green. The jungle warns its own."],
 			"complete": ["The throne is empty and the gate stands open. Whatever floor is next, it just heard the roots snap."]}},
+	{"id": "f5_first_ash", "kind": "side", "village": "aurelion",
+		"category": "floor5", "floor": 5,
+		"title": "First Ash", "giver": "Ashwarden Kaia",
+		"giver_pos": Vector3(2778, 0, 20), "prereq": "",
+		"story": "Emberfall Caldera does not greet climbers; it smoulders at them. Ashwarden Kaia of Cinderwatch Camp wants the Magma Mirror checked and the cinder hounds on its shore thinned before the gate road is trusted.",
+		"objectives": [
+			{"type": "visit", "target": "magma_mirror", "count": 1,
+				"radius": 16.0, "label": "Check the Magma Mirror west of the gate road",
+				"pos": Vector3(2770, 0, -8)},
+			{"type": "kill", "target": "cinder_hound", "count": 2,
+				"label": "Thin cinder hounds around the Magma Mirror",
+				"pos": Vector3(2764, 0, 2)}],
+		"rewards": {"gold": 640, "xp": 880, "items": {"hp_potion": 2,
+				"elixir_stone": 1}, "reputation": {"aurelion": 20}},
+		"dialogue": {"offer": ["Welcome to Emberfall Caldera, climber. Mind the bright ground — it minds you back."],
+			"progress": ["Mirror west, hounds on the black shore. If the ash smells of iron, you are close."],
+			"complete": ["Mirror checked, shore quiet. The caldera approves of you. Provisionally. Next, the spires north-west — something announces itself there."]}},
+	{"id": "f5_cinder_herald", "kind": "side", "village": "aurelion",
+		"category": "floor5", "floor": 5,
+		"title": "The Cinder Herald", "giver": "Ashwarden Kaia",
+		"giver_pos": Vector3(2778, 0, 20), "prereq": "f5_first_ash",
+		"story": "Vorath, the Cinder Herald, holds the Obsidian Spires in the north-west and erupts the ground under anything that walks his black glass. Kaia wants the spires surveyed and their herald silenced.",
+		"objectives": [
+			{"type": "visit", "target": "obsidian_spires", "count": 1,
+				"radius": 16.0, "label": "Survey the Obsidian Spires in the north-west",
+				"pos": Vector3(2764, 0, -30)},
+			{"type": "kill", "target": "vorath_cinder_herald", "count": 1,
+				"label": "Defeat Vorath, the Cinder Herald, at the spires",
+				"pos": Vector3(2766, 0, -24)}],
+		"rewards": {"gold": 860, "xp": 1100, "items": {"rune_crystal": 1,
+				"elixir_might": 1}, "reputation": {"aurelion": 30}},
+		"dialogue": {"offer": ["Spires, north-west. Vorath paints an orange ring before he erupts — when you see it, move."],
+			"progress": ["Watch the ground, not the herald. The ring is the honest part."],
+			"complete": ["Herald silenced, spires surveyed. One name left on this floor, and he wears the mountain."]}},
+	{"id": "f5_pyrax_preview", "kind": "side", "village": "aurelion",
+		"category": "floor5", "floor": 5,
+		"title": "Pyrax, the Caldera Tyrant (Preview)",
+		"giver": "Ashwarden Kaia",
+		"giver_pos": Vector3(2778, 0, 20), "prereq": "f5_cinder_herald",
+		"story": "Pyrax holds the Floor 5 gate arena, crowned in the caldera's throat. This is a preview of the tyrant, not the whole mountain — end his watch and the gate onward opens.",
+		"objectives": [
+			{"type": "kill", "target": "pyrax_caldera_tyrant", "count": 1,
+				"label": "Defeat Pyrax, the Caldera Tyrant, at the gate arena",
+				"pos": Vector3(2800, 0, -42)},
+			{"type": "visit", "target": "floor5_gate", "count": 1,
+				"radius": 14.0, "label": "Stand at the open gate beyond Emberfall Caldera",
+				"pos": Vector3(2800, 0, -50)}],
+		"rewards": {"gold": 1450, "xp": 1950, "items": {"rune_crystal": 2,
+				"healing_crystal": 1}, "reputation": {"aurelion": 60}},
+		"dialogue": {"offer": ["North, at the gate. When the magma rings the ground, jump the quake. Come back breathing."],
+			"progress": ["His quake is telegraphed in orange. The caldera warns its own."],
+			"complete": ["The crown is cold and the gate stands open. Whatever floor is next, it just felt the mountain shrug."]}},
 ]
 
 
@@ -511,15 +633,17 @@ static func quest_ids_for_floor(floor_num: int) -> Array:
 
 
 ## Fauna spawn plan [{data, pos}] for a floor, resolved against centre.
-## Floor 2 delegates to the content-pack plan (single source); Floor 3
-## uses FLOOR3_FAUNA. Other floors: no authored fauna.
+## Floor 2 delegates to the content-pack plan (single source); floors
+## 3/4/5 use their FLOORn_FAUNA tables. Other floors: no authored fauna.
 static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 	if floor_num == 2:
 		return ContentPack.fauna_spawn_plan(centre)
-	if floor_num not in [3, 4]:
+	if floor_num not in [3, 4, 5]:
 		return []
+	var table: Array = FLOOR3_FAUNA if floor_num == 3 else \
+		(FLOOR4_FAUNA if floor_num == 4 else FLOOR5_FAUNA)
 	var plan: Array = []
-	for fauna in (FLOOR3_FAUNA if floor_num == 3 else FLOOR4_FAUNA):
+	for fauna in table:
 		for offset in fauna.offsets:
 			var data: Dictionary = (fauna as Dictionary).duplicate(true)
 			data.erase("offsets")
@@ -528,7 +652,7 @@ static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 
 
 ## Mini-boss spawn plan [{data, pos, floor}] for a floor (Floor 4:
-## Orun). main re-crowns a fallen mini-boss on floor entry.
+## Orun; Floor 5: Vorath). main re-crowns a fallen mini-boss on floor entry.
 static func mini_boss_plan(floor_num: int) -> Array:
 	var plan: Array = []
 	for boss in MINI_BOSSES:
@@ -759,7 +883,7 @@ static func _signpost(parent: Node3D, pos: Vector3, lines: Array) -> void:
 		Color(1.0, 0.93, 0.76), 0.0085)
 
 
-## Build the authored dressing for floors 2/3/4 under `parent` (main's
+## Build the authored dressing for floors 2-5 under `parent` (main's
 ## zone root, already at centre; all positions here are zone-local).
 ## Returns {root, colliders} with main-format circle colliders in world
 ## space. Other floors return an empty root (generic pad).
@@ -775,6 +899,8 @@ static func build_dressing(parent: Node3D, floor_num: int,
 		_build_frostreach(root, centre, colliders)
 	elif floor_num == 4:
 		_build_verdant_ruins(root, centre, colliders)
+	elif floor_num == 5:
+		_build_emberfall_caldera(root, centre, colliders)
 	for def in NPCS:
 		if int(def.floor) == floor_num:
 			_npc_figure(root, def, centre)
@@ -1338,6 +1464,236 @@ static func _build_verdant_ruins(root: Node3D, centre: Vector3,
 		["← Fernshade Camp", "Vinebridge Post →",
 			"Gate · Vesskar ↑"])
 
+## Floor 5 preview dressing: volcanic caldera. Cinderwatch Camp (W,
+## sole settlement), Magma Mirror lava lake (W), Obsidian Spires
+## (NW, Vorath), basalt columns (NE), sulfur vents (E), caldera rim
+## strata ring, charred trees, boss arena at the gate. Lava is
+## emissive dressing in the preview (no damage system yet).
+static func _build_emberfall_caldera(root: Node3D, centre: Vector3,
+		colliders: Array) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5107
+	var basalt := Color(0.20, 0.18, 0.18)
+	var basalt_dark := Color(0.13, 0.12, 0.13)
+	var ash := Color(0.38, 0.34, 0.32)
+	var disc := _cyl(root, Vector3(0, 0.0, 0), ZONE_RADIUS + 3.0,
+		ZONE_RADIUS + 4.0, 0.10, Color(0.24, 0.20, 0.19), 48)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Ash-grey gate road slabs + camp path.
+	for i in 15:
+		var slab := _box(root, Vector3(rng.randf_range(-0.4, 0.4), 0.07,
+			34.0 - float(i) * 6.0), Vector3(5.2, 0.08, 5.4),
+			ash if i % 2 == 0 else Color(0.30, 0.27, 0.26),
+			rng.randf_range(-0.04, 0.04))
+		slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(-12, 0.06, 20), Vector3(24, 0.05, 3.2),
+		Color(0.33, 0.29, 0.27), 0.05).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Caldera rim: dark strata walls on the west/east/north arc,
+	# framing gate and tower; south stays open around spawn/return.
+	var bands := [Color(0.22, 0.18, 0.17), Color(0.32, 0.22, 0.18),
+		Color(0.16, 0.14, 0.15), Color(0.40, 0.26, 0.19)]
+	for i in 26:
+		var a := -PI * 0.92 + PI * 1.84 * float(i) / 25.0
+		var dir := Vector3(sin(a), 0, -cos(a))
+		if dir.z > 0.55:
+			continue
+		var pos := dir * rng.randf_range(56.0, 60.0)
+		_strata(root, pos, rng.randf_range(9.0, 13.0),
+			rng.randf_range(7.0, 12.0), -a, bands)
+		colliders.append({"pos": centre + pos, "radius": 4.6})
+	_label(root, "EMBERFALL CALDERA", Vector3(0, 14.5, -56),
+		Color(1.0, 0.62, 0.35), 0.015)
+	# Magma Mirror west: emissive lava lake, dark crust plates,
+	# glowing cracks, shore boulders.
+	_cyl(root, Vector3(-30, 0.06, -8), 11.4, 12.0, 0.12, basalt_dark,
+		32).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var lava := _cyl(root, Vector3(-30, 0.14, -8), 9.8, 10.2, 0.16,
+		Color.WHITE, 32)
+	lava.mesh.material = _emissive(Color(1.0, 0.38, 0.08), 1.9)
+	lava.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 10:
+		var a := rng.randf() * TAU
+		var cp := Vector3(-30, 0.26, -8) + Vector3(cos(a), 0, sin(a)) \
+			* rng.randf_range(1.0, 7.8)
+		var plate := _cyl(root, cp, rng.randf_range(1.1, 2.2),
+			rng.randf_range(1.3, 2.4), 0.18, basalt, 7)
+		plate.rotation.y = rng.randf() * TAU
+		plate.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 7:
+		var crack := _box(root, Vector3(-30 + rng.randf_range(-7, 7), 0.30,
+			-8 + rng.randf_range(-7, 7)),
+			Vector3(rng.randf_range(2.5, 5.5), 0.05, 0.22), Color.WHITE,
+			rng.randf() * TAU)
+		crack.mesh.material = _emissive(Color(1.0, 0.72, 0.20), 2.6)
+		crack.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var lava_light := OmniLight3D.new()
+	lava_light.position = Vector3(-30, 2.6, -8)
+	lava_light.light_color = Color(1.0, 0.45, 0.16)
+	lava_light.light_energy = 1.6
+	lava_light.omni_range = 24.0
+	root.add_child(lava_light)
+	_label(root, "MAGMA MIRROR", Vector3(-30, 6.2, -8),
+		Color(1.0, 0.66, 0.38), 0.013)
+	# Lava channels flanking the road (emissive strips, dark banks).
+	for channel in [Vector3(-13, 0, -26), Vector3(15, 0, 2)]:
+		for seg in 6:
+			var sp: Vector3 = channel + Vector3(sin(float(seg) * 1.7) * 1.6,
+				0.10, float(seg) * 4.4 - 11.0)
+			var strip := _box(root, sp, Vector3(1.7, 0.10, 4.8),
+				Color.WHITE, sin(float(seg) * 1.7) * 0.35)
+			strip.mesh.material = _emissive(Color(1.0, 0.42, 0.10), 2.0)
+			strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			for side in [-1.35, 1.35]:
+				_box(root, sp + Vector3(side, 0.22, 0),
+					Vector3(0.8, 0.45, 4.6), basalt_dark,
+					sin(float(seg) * 1.7) * 0.35)
+	# Obsidian Spires NW: tilted black-glass cones around Vorath.
+	for spire in [Vector3(-44, 0, -36), Vector3(-38, 0, -38),
+			Vector3(-46, 0, -26), Vector3(-30, 0, -36),
+			Vector3(-42, 0, -18), Vector3(-28, 0, -28)]:
+		var h := rng.randf_range(5.0, 9.5)
+		var cone := _cyl(root, spire + Vector3(0, h * 0.5, 0), 0.08,
+			rng.randf_range(1.1, 1.7), h, Color(0.08, 0.08, 0.11), 6)
+		cone.mesh.material = _mat(Color(0.08, 0.08, 0.11), 0.35)
+		cone.rotation.z = rng.randf_range(-0.16, 0.16)
+		cone.rotation.x = rng.randf_range(-0.12, 0.12)
+		colliders.append({"pos": centre + spire, "radius": 1.5})
+	_label(root, "OBSIDIAN SPIRES", Vector3(-38, 11.5, -32),
+		Color(0.85, 0.80, 0.95), 0.013)
+	# Basalt columns NE: hex-ish pillars of varied height.
+	for i in 14:
+		var bp := Vector3(40, 0, -30) + Vector3(rng.randf_range(-6, 6), 0,
+			rng.randf_range(-5, 5))
+		var bh := rng.randf_range(1.6, 5.6)
+		_cyl(root, bp + Vector3(0, bh * 0.5, 0), 0.85, 0.95, bh,
+			basalt if i % 2 == 0 else basalt_dark, 6)
+		colliders.append({"pos": centre + bp, "radius": 1.0})
+	_label(root, "BASALT COLUMNS", Vector3(40, 8.6, -30),
+		Color(0.92, 0.84, 0.74), 0.012)
+	# Sulfur vents east: yellow-rimmed cones, steam columns.
+	for vent in [Vector3(34, 0, 4), Vector3(42, 0, 14),
+			Vector3(28, 0, 16), Vector3(46, 0, -6)]:
+		_cyl(root, vent + Vector3(0, 0.7, 0), 0.55, 1.7, 1.4,
+			Color(0.45, 0.38, 0.20), 9)
+		var mouth := _cyl(root, vent + Vector3(0, 1.45, 0), 0.52, 0.62,
+			0.22, Color.WHITE, 9)
+		mouth.mesh.material = _emissive(Color(0.95, 0.80, 0.25), 1.1)
+		var steam := _cyl(root, vent + Vector3(0, 4.6, 0), 1.9, 0.5,
+			6.4, Color.WHITE, 10)
+		steam.mesh.material = _alpha(Color(0.88, 0.86, 0.80, 0.16))
+		steam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		colliders.append({"pos": centre + vent, "radius": 1.7})
+	_label(root, "SULFUR VENTS", Vector3(36, 7.4, 8),
+		Color(0.98, 0.88, 0.45), 0.012)
+	# Charred trees: black trunks, bare angled branches, ember tips.
+	var charred := [Vector2(-14, 38), Vector2(16, 36), Vector2(-48, 20),
+		Vector2(48, 26), Vector2(-52, -6), Vector2(52, -16),
+		Vector2(-10, -36), Vector2(12, -38), Vector2(-8, 12),
+		Vector2(10, -16)]
+	for p in charred:
+		var sc := rng.randf_range(0.9, 1.35)
+		var trunk := _cyl(root, Vector3(p.x, 2.2 * sc, p.y), 0.16 * sc,
+			0.38 * sc, 4.4 * sc, Color(0.10, 0.09, 0.09), 7)
+		trunk.rotation.z = rng.randf_range(-0.10, 0.10)
+		for b in 4:
+			var ba := TAU * float(b) / 4.0 + rng.randf() * 0.6
+			var branch := _cyl(root, Vector3(p.x, 0, p.y)
+				+ Vector3(cos(ba) * 1.1 * sc, (3.6 + rng.randf()) * sc,
+					sin(ba) * 1.1 * sc), 0.04, 0.11 * sc, 2.4 * sc,
+				Color(0.12, 0.10, 0.10), 5)
+			branch.rotation = Vector3(sin(ba) * 0.85, 0, -cos(ba) * 0.85)
+		var ember := _sphere(root, Vector3(p.x, 4.55 * sc, p.y), 0.16,
+			Color.WHITE)
+		ember.mesh.material = _emissive(Color(1.0, 0.50, 0.16), 2.2)
+		colliders.append({"pos": centre + Vector3(p.x, 0, p.y),
+			"radius": 0.55})
+	# Ember crystals + ash tufts (multimesh) + drifting ember motes.
+	for cluster in [Vector3(20, 0, -30), Vector3(-6, 0, -24),
+			Vector3(44, 0, 32), Vector3(-48, 0, -34)]:
+		for i in 5:
+			var shard := _cyl(root, cluster + Vector3(
+				rng.randf_range(-1.6, 1.6), rng.randf_range(0.8, 1.6),
+				rng.randf_range(-1.6, 1.6)), 0.05, 0.42,
+				rng.randf_range(1.8, 3.4), Color.WHITE, 6)
+			shard.mesh.material = _emissive(Color(1.0, 0.48, 0.16), 1.3)
+			shard.rotation.z = rng.randf_range(-0.35, 0.35)
+		colliders.append({"pos": centre + cluster, "radius": 1.4})
+	var tuft_tf: Array[Transform3D] = []
+	for i in 420:
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * 58.0
+		var p := Vector3(cos(a) * r, 0, sin(a) * r)
+		if absf(p.x) < 4.2 or p.distance_to(Vector3(-30, 0, -8)) < 12.0:
+			continue
+		var sc := rng.randf_range(0.55, 1.05)
+		tuft_tf.append(Transform3D(
+			Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sc, sc, sc)),
+			p + Vector3(0, 0.42 * sc, 0)))
+	var tuft_mesh := CylinderMesh.new()
+	tuft_mesh.top_radius = 0.03
+	tuft_mesh.bottom_radius = 0.22
+	tuft_mesh.height = 0.85
+	tuft_mesh.radial_segments = 5
+	tuft_mesh.material = _mat(Color(0.45, 0.40, 0.36))
+	_multimesh(root, tuft_mesh, tuft_tf)
+	for i in 30:
+		var a := rng.randf() * TAU
+		var mote := _sphere(root, Vector3(cos(a), 0, sin(a))
+			* rng.randf_range(8.0, 52.0)
+			+ Vector3(0, rng.randf_range(1.6, 6.0), 0), 0.13, Color.WHITE)
+		mote.mesh.material = _emissive(Color(1.0, 0.55, 0.20), 2.2)
+		mote.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Cinderwatch Camp (W, sole settlement): dark tents, forge fire,
+	# anvil block, crates, banner. Kaia stands at (-22, 20).
+	_tent(root, Vector3(-28, 0, 24), 0.8, Color(0.34, 0.26, 0.24))
+	_tent(root, Vector3(-17, 0, 25), -0.5, Color(0.42, 0.30, 0.24))
+	_tent(root, Vector3(-29, 0, 14), 1.9, Color(0.30, 0.24, 0.22))
+	_campfire(root, Vector3(-23, 0, 19))
+	_label(root, "CINDERWATCH CAMP", Vector3(-23, 5.8, 19),
+		Color(1.0, 0.72, 0.45), 0.015)
+	_box(root, Vector3(-19.5, 0.45, 16.5), Vector3(1.5, 0.9, 0.9),
+		basalt_dark, 0.4)  # forge anvil block
+	_box(root, Vector3(-19.5, 1.05, 16.5), Vector3(1.9, 0.35, 0.6),
+		Color(0.36, 0.34, 0.36), 0.4)
+	colliders.append({"pos": centre + Vector3(-19.5, 0, 16.5),
+		"radius": 1.0})
+	for i in 4:
+		var cp := Vector3(-23, 0.4, 19) + Vector3(
+			rng.randf_range(-4.5, 4.5), 0, rng.randf_range(-4.5, 4.5))
+		_box(root, cp, Vector3(0.85, 0.8, 0.85),
+			Color(0.44, 0.34, 0.26), rng.randf() * TAU)
+		colliders.append({"pos": centre + cp, "radius": 0.6})
+	_cyl(root, Vector3(-19.4, 0.55, 21.5), 0.42, 0.48, 1.1,
+		Color(0.38, 0.28, 0.20), 10)
+	var pole := Vector3(-26.8, 0, 21.8)
+	_cyl(root, pole + Vector3(0, 2.4, 0), 0.07, 0.09, 4.8,
+		Color(0.26, 0.20, 0.16), 6)
+	_box(root, pole + Vector3(0.75, 3.9, 0), Vector3(1.5, 1.9, 0.07),
+		Color(0.85, 0.38, 0.14))
+	# Boss arena at the gate: basalt ring, lava braziers.
+	for i in 12:
+		var a := TAU * float(i) / 12.0
+		if absf(wrapf(a - PI * 0.5, -PI, PI)) < 0.30:
+			continue  # south entrance gap
+		var p := Vector3(0, 0, -42) + Vector3(cos(a), 0, sin(a)) * 10.5
+		var post := _cyl(root, p + Vector3(0, 1.7, 0), 0.30, 0.70, 3.4,
+			basalt_dark, 6)
+		post.rotation.z = cos(a) * 0.22
+		post.rotation.x = -sin(a) * 0.22
+		var tip := _sphere(root, p + Vector3(0, 3.55, 0), 0.30, Color.WHITE)
+		tip.mesh.material = _emissive(Color(1.0, 0.48, 0.16), 2.0)
+		colliders.append({"pos": centre + p, "radius": 0.85})
+	for sx in [-6.5, 6.5]:
+		_cyl(root, Vector3(sx, 0.7, -36), 0.55, 0.8, 1.4, basalt_dark, 9)
+		var flame := _sphere(root, Vector3(sx, 1.9, -36), 0.5, Color.WHITE,
+			Vector3(0.85, 1.4, 0.85))
+		flame.mesh.material = _emissive(Color(1.0, 0.46, 0.14), 2.8)
+	_label(root, "PYRAX'S ARENA", Vector3(0, 7.8, -42),
+		Color(1.0, 0.64, 0.38), 0.014)
+	_signpost(root, Vector3(4.5, 0, 30),
+		["← Cinderwatch Camp", "Sulfur Vents →", "Gate · Pyrax ↑"])
+
 ## Self-check used by tests: quests/bosses/fauna/NPC anchors consistent.
 static func validate(known_quest_ids: Array = []) -> Array[String]:
 	var errors: Array[String] = []
@@ -1366,8 +1722,8 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			var local: Vector3 = obj.pos - centre_for_floor(int(def.floor))
 			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
 				errors.append("quest %s objective outside zone" % def.id)
-	var min_quests := {2: 6, 3: 6, 4: 6}  # full chain on every floor
-	for floor_num in [2, 3, 4]:
+	var min_quests := {2: 6, 3: 6, 4: 6, 5: 3}  # f5 = preview chain
+	for floor_num in [2, 3, 4, 5]:
 		if quest_ids_for_floor(floor_num).size() < int(min_quests[floor_num]):
 			errors.append("floor %d quest chain too short (%d)"
 				% [floor_num, quest_ids_for_floor(floor_num).size()])
@@ -1400,7 +1756,7 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 		if not ids.has(boss.quest_id):
 			errors.append("mini-boss %s quest_id %s unknown"
 				% [boss.id, boss.quest_id])
-	for floor_num in [2, 3, 4]:
+	for floor_num in [2, 3, 4, 5]:
 		if not ContentPack.has_loot_table(str(boss_def(floor_num).id)):
 			errors.append("floor %d boss has no loot table" % floor_num)
 		killable[boss_def(floor_num).id] = true
@@ -1415,7 +1771,7 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 	# (fauna restocks only on entry) — summed kill counts per target may
 	# not exceed that target's per-entry spawn count. Bosses/mini-bosses
 	# spawn once; skeletons use main's per-entry budget.
-	for floor_num in [2, 3, 4]:
+	for floor_num in [2, 3, 4, 5]:
 		var budget: Dictionary = fauna_targets(floor_num)
 		budget["skeleton"] = SKELETON_SPAWNS_PER_ENTRY
 		budget[str(boss_def(floor_num).id)] = 1

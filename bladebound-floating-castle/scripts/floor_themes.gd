@@ -23,7 +23,10 @@ extends RefCounted
 ## full zone in scripts/floor_zones.gd). Floor 3 Frostreach is LIVE.
 ## Floor 4 Verdant Ruins is LIVE (promoted from the content-round-2
 ## preview: full 6-quest chain + mini-boss + named Floor Boss in
-## floor_zones.gd, return portal to Floor 3).
+## floor_zones.gd, return portal to Floor 3). Floor 5 Emberfall
+## Caldera is a PREVIEW zone (3-quest chain, Cinderwatch Camp,
+## Vorath mini-boss, Pyrax boss preview in floor_zones.gd, return
+## portal to Floor 4).
 ## All names are original to Bladebound.
 
 ## Top rail height. Player jump apex is 0.96 m (scale_config JUMP_VEL 6.5 at
@@ -188,10 +191,49 @@ const THEMES: Dictionary = {
 			"rootbound arena"],
 		"ambience": "amb_birds_day / amb_rain (warm)",
 	},
+	5: {
+		"floor": 5, "name": "Emberfall Caldera", "status": "preview",
+		"epithet": "Basalt, ash and a lake that burns",
+		"biome": "volcanic_caldera",
+		"palette": {
+			"ground": Color(0.24, 0.20, 0.19), "tree": Color(0.10, 0.09, 0.09),
+			"rock": Color(0.20, 0.18, 0.18), "water": Color(1.0, 0.38, 0.08),
+			"path": Color(0.38, 0.34, 0.32), "accent": Color(1.0, 0.45, 0.15),
+			"sky_horizon": Color(0.82, 0.52, 0.36),
+			"fog": Color(0.62, 0.48, 0.42)},
+		"flora": ["ash tuft", "charred pine", "ember crystal",
+			"sulfur crust", "obsidian shard"],
+		"fauna": [
+			{"name": "Cinder Hound", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(15, 19),
+				"habitat": "magma shore"},
+			{"name": "Emberback Boar", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(14, 18),
+				"habitat": "ash flats"},
+			{"name": "Ash Hare", "kind": "beast",
+				"temperament": "passive", "level_band": Vector2i(13, 14),
+				"habitat": "camp ash drifts"},
+			{"name": "Basalt Tortoise", "kind": "beast",
+				"temperament": "neutral", "level_band": Vector2i(15, 18),
+				"habitat": "basalt columns"},
+			{"name": "Cinder Kite", "kind": "bird",
+				"temperament": "passive", "level_band": Vector2i(14, 14),
+				"habitat": "caldera updrafts"}],
+		"climate": {"temp_c": Vector2(28.0, 46.0), "humidity": 0.18,
+			"rainfall": "ashfall, no rain", "wind_ms": Vector2(2.0, 8.0),
+			"notes": "Dry heat off the Magma Mirror; sulfur vents steam after eruptions."},
+		"settlements": ["Cinderwatch Camp"],
+		"landmarks": ["Labyrinth Tower (caldera head)", "Magma Mirror",
+			"Obsidian Spires", "Basalt Columns", "Sulfur Vents",
+			"Pyrax's Arena"],
+		"hazards": ["world-edge fall", "cinder hounds",
+			"caldera arena quakes"],
+		"ambience": "amb_wind (hot) / distant eruption rumble",
+	},
 }
 
 
-## Theme dict for a floor. Floors above 4 reuse the Floor 3 shape with a
+## Theme dict for a floor. Floors above 5 reuse the Floor 3 shape with a
 ## shifted palette so the coordinator never gets an empty dict; their
 ## "status" stays "preview" until a real theme is authored.
 static func theme_for_floor(floor_num: int) -> Dictionary:

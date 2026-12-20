@@ -464,3 +464,445 @@ class PacketBatcher:
 		if anim_len > 0 and buf.get_available_bytes() >= anim_len:
 			anim = buf.get_data(anim_len)[1].get_string_from_utf8()
 		return {"pos": pos, "rot_y": rot_y, "anim": anim}
+
+
+# ------------------------------------------------------------ actor merging --
+## Actor part merging (perf round 4): a KayKit actor is ~21 skinned
+## body meshes + attachments, the armour shell 25 code boxes, an animal
+## ~13 primitives. Each part is a draw call in the colour pass AND the
+## shadow pass, so town actors alone were ~130 near meshes. Merging is
+## exact: same vertices/normals/UVs/bone weights, same effective
+## material; flat-colour statics collapse further via vertex colours.
+## Anything dynamic (legs, wings, toggleable gear, glow-pulsed
+## materials referenced elsewhere) stays a separate node: callers pass
+## keep/exclude lists, emissive/textured statics group only by exact
+## material instance so shared-material animation still works.
+
+static func _effective_material(mi: MeshInstance3D, surf: int) -> Material:
+	if mi.material_override:
+		return mi.material_override
+	var sm := mi.get_surface_override_material(surf)
+	if sm:
+		return sm
+	return mi.mesh.surface_get_material(surf) if mi.mesh else null
+
+
+static func _surface_arrays(mesh: Mesh, surf: int) -> Array:
+	if mesh is PrimitiveMesh:
+		return (mesh as PrimitiveMesh).get_mesh_arrays()
+	return mesh.surface_get_arrays(surf)
+
+
+static func _arr(arrays: Array, idx: int) -> Variant:
+	return arrays[idx] if idx < arrays.size() else null
+
+
+static func _append_surface(acc: Dictionary, arrays: Array,
+		xform: Transform3D, tint: Color) -> void:
+	var verts: PackedVector3Array = _arr(arrays, Mesh.ARRAY_VERTEX)
+	var out_verts: PackedVector3Array = acc.verts
+	var out_normals: PackedVector3Array = acc.normals
+	var out_colors: PackedColorArray = acc.colors
+	var out_uvs: PackedVector2Array = acc.uvs
+	var out_uv2s: PackedVector2Array = acc.uv2s
+	var out_tangents: PackedFloat32Array = acc.tangents
+	var out_bones: PackedInt32Array = acc.bones
+	var out_weights: PackedFloat32Array = acc.weights
+	var out_index: PackedInt32Array = acc.index
+	var base := out_verts.size()
+	var nmat := xform.basis.inverse().transposed()
+	var normals: PackedVector3Array = _arr(arrays, Mesh.ARRAY_NORMAL) \
+		if _arr(arrays, Mesh.ARRAY_NORMAL) != null else PackedVector3Array()
+	var colors: PackedColorArray = _arr(arrays, Mesh.ARRAY_COLOR) \
+		if _arr(arrays, Mesh.ARRAY_COLOR) != null else PackedColorArray()
+	var uvs: PackedVector2Array = _arr(arrays, Mesh.ARRAY_TEX_UV) \
+		if _arr(arrays, Mesh.ARRAY_TEX_UV) != null else PackedVector2Array()
+	var uv2s: PackedVector2Array = _arr(arrays, Mesh.ARRAY_TEX_UV2) \
+		if _arr(arrays, Mesh.ARRAY_TEX_UV2) != null else PackedVector2Array()
+	var tangents: PackedFloat32Array = _arr(arrays, Mesh.ARRAY_TANGENT) \
+		if _arr(arrays, Mesh.ARRAY_TANGENT) != null else PackedFloat32Array()
+	var bones: PackedInt32Array = _arr(arrays, Mesh.ARRAY_BONES) \
+		if _arr(arrays, Mesh.ARRAY_BONES) != null else PackedInt32Array()
+	var weights: PackedFloat32Array = _arr(arrays, Mesh.ARRAY_WEIGHTS) \
+		if _arr(arrays, Mesh.ARRAY_WEIGHTS) != null else PackedFloat32Array()
+	for i in verts.size():
+		out_verts.append(xform * verts[i])
+		var n := normals[i] if i < normals.size() else Vector3.UP
+		out_normals.append((nmat * n).normalized())
+		out_colors.append(tint * (colors[i] if i < colors.size()
+			else Color.WHITE))
+		out_uvs.append(uvs[i] if i < uvs.size() else Vector2.ZERO)
+		if acc.has_uv2:
+			out_uv2s.append(uv2s[i] if i < uv2s.size() else Vector2.ZERO)
+		if acc.has_tangent:
+			if tangents.size() >= (i + 1) * 4:
+				var t := (nmat * Vector3(tangents[i * 4],
+					tangents[i * 4 + 1], tangents[i * 4 + 2])).normalized()
+				out_tangents.append_array(PackedFloat32Array(
+					[t.x, t.y, t.z, tangents[i * 4 + 3]]))
+			else:
+				out_tangents.append_array(PackedFloat32Array(
+					[1.0, 0.0, 0.0, 1.0]))
+	if acc.has_bones:
+		out_bones.append_array(bones)
+		out_weights.append_array(weights)
+	var index: PackedInt32Array = _arr(arrays, Mesh.ARRAY_INDEX) \
+		if _arr(arrays, Mesh.ARRAY_INDEX) != null else PackedInt32Array()
+	var flip := xform.basis.determinant() < 0.0
+	if index.is_empty():
+		for i in verts.size():
+			out_index.append(base + i)
+	else:
+		for j in range(0, index.size(), 3):
+			if flip and j + 2 < index.size():
+				out_index.append(base + index[j])
+				out_index.append(base + index[j + 2])
+				out_index.append(base + index[j + 1])
+			else:
+				for k in 3:
+					if j + k < index.size():
+						out_index.append(base + index[j + k])
+	acc.verts = out_verts
+	acc.normals = out_normals
+	acc.colors = out_colors
+	acc.uvs = out_uvs
+	acc.uv2s = out_uv2s
+	acc.tangents = out_tangents
+	acc.bones = out_bones
+	acc.weights = out_weights
+	acc.index = out_index
+
+
+static func _build_merged(entries: Array) -> ArrayMesh:
+	var has_uv2 := true
+	var has_tangent := true
+	var has_bones := true
+	var bones_per_vert := 0
+	for e in entries:
+		var a: Array = e.arrays
+		has_uv2 = has_uv2 and _arr(a, Mesh.ARRAY_TEX_UV2) != null
+		has_tangent = has_tangent and _arr(a, Mesh.ARRAY_TANGENT) != null
+		var b: Variant = _arr(a, Mesh.ARRAY_BONES)
+		has_bones = has_bones and b != null \
+			and _arr(a, Mesh.ARRAY_WEIGHTS) != null
+		if b != null and (_arr(a, Mesh.ARRAY_VERTEX) as PackedVector3Array).size() > 0:
+			bones_per_vert = maxi(bones_per_vert,
+				(b as PackedInt32Array).size()
+				/ (_arr(a, Mesh.ARRAY_VERTEX) as PackedVector3Array).size())
+	var acc := {"verts": PackedVector3Array(),
+		"normals": PackedVector3Array(), "colors": PackedColorArray(),
+		"uvs": PackedVector2Array(), "uv2s": PackedVector2Array(),
+		"tangents": PackedFloat32Array(), "bones": PackedInt32Array(),
+		"weights": PackedFloat32Array(), "index": PackedInt32Array(),
+		"has_uv2": has_uv2, "has_tangent": has_tangent,
+		"has_bones": has_bones}
+	for e in entries:
+		_append_surface(acc, e.arrays, e.xform, e.tint)
+	var out: Array = []
+	out.resize(Mesh.ARRAY_MAX)
+	out[Mesh.ARRAY_VERTEX] = acc.verts
+	out[Mesh.ARRAY_NORMAL] = acc.normals
+	out[Mesh.ARRAY_COLOR] = acc.colors
+	out[Mesh.ARRAY_TEX_UV] = acc.uvs
+	if has_uv2:
+		out[Mesh.ARRAY_TEX_UV2] = acc.uv2s
+	if has_tangent:
+		out[Mesh.ARRAY_TANGENT] = acc.tangents
+	if has_bones:
+		out[Mesh.ARRAY_BONES] = acc.bones
+		out[Mesh.ARRAY_WEIGHTS] = acc.weights
+	out[Mesh.ARRAY_INDEX] = acc.index
+	var mesh := ArrayMesh.new()
+	var flags := Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS \
+		if has_bones and bones_per_vert > 4 else 0
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out,
+		[], {}, flags)
+	return mesh
+
+
+static func _flat_vc_material(mat: Material) -> bool:
+	# Flat opaque StandardMaterial: albedo can move into vertex colour.
+	if not (mat is StandardMaterial3D):
+		return false
+	var sm := mat as StandardMaterial3D
+	return sm.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED \
+		and sm.albedo_texture == null and not sm.emission_enabled \
+		and not sm.no_depth_test and sm.render_priority == 0 \
+		and sm.shading_mode != BaseMaterial3D.SHADING_MODE_UNSHADED
+
+
+## Merge static MeshInstance3D descendants of root (armour shell, code
+## weapons, animal bodies, golems). keep_nodes subtrees are untouched
+## (animated legs/wings). Returns {before, after, groups} mesh counts.
+static func merge_static_children(root: Node3D,
+		keep_nodes: Array = []) -> Dictionary:
+	var entries: Array = []
+	var before := 0
+	var stack: Array = []
+	for child in root.get_children():
+		stack.append([child, Transform3D.IDENTITY])
+	while not stack.is_empty():
+		var item: Array = stack.pop_back()
+		var node: Node = item[0]
+		if node in keep_nodes or not (node is Node3D):
+			continue
+		var xform: Transform3D = item[1] * (node as Node3D).transform
+		for child in node.get_children():
+			stack.append([child, xform])
+		if not (node is MeshInstance3D):
+			continue
+		before += 1
+		var mi := node as MeshInstance3D
+		if mi.mesh == null or mi.skin != null \
+				or (mi.mesh is ArrayMesh and (mi.mesh as ArrayMesh).get_blend_shape_count() > 0) \
+				or mi.transparency > 0.01:
+			continue
+		var ok := true
+		var mine: Array = []
+		for s in mi.mesh.get_surface_count():
+			var mat := _effective_material(mi, s)
+			if mat == null or mat is ShaderMaterial \
+					or (mat is StandardMaterial3D and (
+						(mat as StandardMaterial3D).transparency
+							!= BaseMaterial3D.TRANSPARENCY_DISABLED
+						or (mat as StandardMaterial3D).no_depth_test
+						or mat.render_priority != 0)):
+				ok = false
+				break
+			var arrays := _surface_arrays(mi.mesh, s)
+			if arrays.is_empty() \
+					or _arr(arrays, Mesh.ARRAY_VERTEX) == null:
+				ok = false
+				break
+			var vc := _flat_vc_material(mat)
+			var sm := mat as StandardMaterial3D
+			var key: String
+			var tint := Color.WHITE
+			if vc:
+				key = "vc|%.3f|%.3f|%.3f|%d|%d|%d|%d" % [
+					sm.roughness, sm.metallic, sm.metallic_specular,
+					sm.shading_mode, sm.cull_mode, mi.cast_shadow,
+					1 if mi.visible else 0]
+				tint = sm.albedo_color
+			else:
+				key = "mat|%d|%d|%d" % [mat.get_instance_id(),
+					mi.cast_shadow, 1 if mi.visible else 0]
+			mine.append({"mi": mi, "arrays": arrays, "xform": xform,
+				"tint": tint, "key": key, "mat": mat, "vc": vc})
+		if ok:
+			entries.append_array(mine)
+	var groups := {}
+	for e in entries:
+		if not groups.has(e.key):
+			groups[e.key] = []
+		groups[e.key].append(e)
+	var removed := {}
+	var made := 0
+	for key in groups:
+		var grp: Array = groups[key]
+		var distinct := {}
+		for e in grp:
+			distinct[e.mi] = true
+		if distinct.size() < 2:
+			continue
+		var first: Dictionary = grp[0]
+		var merged := MeshInstance3D.new()
+		merged.name = "MergedStatic"
+		merged.mesh = _build_merged(grp)
+		if first.vc:
+			var src := first.mat as StandardMaterial3D
+			var vm := StandardMaterial3D.new()
+			vm.vertex_color_use_as_albedo = true
+			vm.roughness = src.roughness
+			vm.metallic = src.metallic
+			vm.metallic_specular = src.metallic_specular
+			vm.shading_mode = src.shading_mode
+			vm.cull_mode = src.cull_mode
+			merged.material_override = vm
+		else:
+			merged.material_override = first.mat
+		merged.cast_shadow = (first.mi as MeshInstance3D).cast_shadow
+		merged.visible = (first.mi as MeshInstance3D).visible
+		var vis_end := 0.0
+		var any_infinite := false
+		for e in grp:
+			var gi := e.mi as MeshInstance3D
+			merged.extra_cull_margin = maxf(merged.extra_cull_margin,
+				gi.extra_cull_margin)
+			if gi.visibility_range_end <= 0.0:
+				any_infinite = true
+			elif vis_end <= 0.0:
+				vis_end = gi.visibility_range_end
+			else:
+				vis_end = minf(vis_end, gi.visibility_range_end)
+			removed[gi] = true
+		if not any_infinite and vis_end > 0.0:
+			merged.visibility_range_end = vis_end
+			merged.visibility_range_end_margin = 10.0
+		merged.set_meta("actor_merged", true)
+		merged.set_meta("merged_count", distinct.size())
+		root.add_child(merged)
+		made += 1
+	for mi in removed:
+		if is_instance_valid(mi) and (mi as Node).get_parent():
+			(mi as Node).get_parent().remove_child(mi)
+			(mi as Node).free()
+	return {"before": before, "after": before - removed.size() + made,
+		"groups": made, "removed": removed.size()}
+
+
+## Merge skinned body parts of a GLB actor by (skeleton, skin,
+## effective material, visible, cast). Rigid BoneAttachment meshes
+## (weapons/shields/helmet/cape) merge too: vertices are baked into
+## bind space (bone global rest transform) with 100% weight on the
+## attachment bone, so animation is identical. exclude_names stay
+## separate (toggleable gear on the player). vis_range > 0 is the
+## part LOD: merged body culls past it (0 = never, for the player);
+## attachment_range culls excluded parts sooner when > 0.
+static func merge_skinned_parts(model: Node,
+		exclude_names: Array = [], vis_range := 0.0,
+		attachment_range := 0.0) -> Dictionary:
+	# Skin donor per skeleton (rigid attachments have no skin).
+	var skins := {}
+	var scan: Array = [model]
+	while not scan.is_empty():
+		var sn: Node = scan.pop_back()
+		for child in sn.get_children():
+			scan.append(child)
+		if sn is MeshInstance3D and (sn as MeshInstance3D).skin != null \
+				and sn.get_parent() is Skeleton3D:
+			skins[sn.get_parent().get_instance_id()] = \
+				(sn as MeshInstance3D).skin
+	var entries: Array = []
+	var before := 0
+	var stack: Array = [model]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		for child in node.get_children():
+			stack.append(child)
+		if not (node is MeshInstance3D):
+			continue
+		before += 1
+		var mi := node as MeshInstance3D
+		if str(mi.name) in exclude_names \
+				or mi.has_meta("actor_merged"):
+			if attachment_range > 0.0:
+				mi.visibility_range_end = attachment_range
+				mi.visibility_range_end_margin = 10.0
+			continue
+		var skeleton: Skeleton3D = null
+		var xform := Transform3D.IDENTITY
+		var rigid_bone := -1
+		if mi.skin != null and mi.get_parent() is Skeleton3D:
+			skeleton = mi.get_parent() as Skeleton3D
+		elif mi.skin == null and mi.get_parent() is BoneAttachment3D:
+			var attach := mi.get_parent() as BoneAttachment3D
+			if attach.get_parent() is Skeleton3D:
+				skeleton = attach.get_parent() as Skeleton3D
+				rigid_bone = skeleton.find_bone(attach.bone_name)
+				if rigid_bone >= 0:
+					xform = skeleton.get_bone_global_rest(rigid_bone)
+		if skeleton == null or mi.mesh == null \
+				or (mi.mesh is ArrayMesh
+					and (mi.mesh as ArrayMesh).get_blend_shape_count() > 0) \
+				or mi.position.length() > 0.001 \
+				or not mi.basis.is_equal_approx(Basis.IDENTITY) \
+				or not skins.has(skeleton.get_instance_id()):
+			continue
+		var skin: Skin = skins[skeleton.get_instance_id()]
+		var ok := true
+		var mine: Array = []
+		for s in mi.mesh.get_surface_count():
+			var mat := _effective_material(mi, s)
+			var arrays := _surface_arrays(mi.mesh, s).duplicate()
+			if mat == null or arrays.is_empty() \
+					or _arr(arrays, Mesh.ARRAY_VERTEX) == null \
+					or (rigid_bone < 0
+						and _arr(arrays, Mesh.ARRAY_BONES) == null):
+				ok = false
+				break
+			if rigid_bone >= 0:
+				var vcount := (_arr(arrays, Mesh.ARRAY_VERTEX)
+					as PackedVector3Array).size()
+				var bones := PackedInt32Array()
+				var weights := PackedFloat32Array()
+				bones.resize(vcount * 4)
+				weights.resize(vcount * 4)
+				for vi in vcount:
+					bones[vi * 4] = rigid_bone
+					weights[vi * 4] = 1.0
+				while arrays.size() < Mesh.ARRAY_MAX:
+					arrays.append(null)
+				arrays[Mesh.ARRAY_BONES] = bones
+				arrays[Mesh.ARRAY_WEIGHTS] = weights
+			mine.append({"mi": mi, "arrays": arrays, "xform": xform,
+				"tint": Color.WHITE, "skeleton": skeleton, "skin": skin,
+				"key": "sk|%d|%d|%d|%d|%d" % [
+					skeleton.get_instance_id(), skin.get_instance_id(),
+					mat.get_instance_id(), mi.cast_shadow,
+					1 if mi.visible else 0],
+				"mat": mat, "vc": false})
+		if ok:
+			entries.append_array(mine)
+	var groups := {}
+	for e in entries:
+		if not groups.has(e.key):
+			groups[e.key] = []
+		groups[e.key].append(e)
+	var removed := {}
+	var made := 0
+	for key in groups:
+		var grp: Array = groups[key]
+		var distinct := {}
+		for e in grp:
+			distinct[e.mi] = true
+		if distinct.size() < 2:
+			continue
+		var first_mi := grp[0].mi as MeshInstance3D
+		var merged := MeshInstance3D.new()
+		merged.name = "MergedBody"
+		merged.mesh = _build_merged(grp)
+		merged.material_override = grp[0].mat
+		merged.skin = grp[0].skin
+		merged.skeleton = NodePath("..")
+		merged.cast_shadow = first_mi.cast_shadow
+		merged.visible = first_mi.visible
+		merged.extra_cull_margin = 2.5
+		merged.custom_aabb = AABB(Vector3(-2.5, -1.0, -2.5),
+			Vector3(5.0, 5.5, 5.0))
+		if vis_range > 0.0:
+			merged.visibility_range_end = vis_range
+			merged.visibility_range_end_margin = 12.0
+		merged.set_meta("actor_merged", true)
+		merged.set_meta("merged_count", distinct.size())
+		(grp[0].skeleton as Node).add_child(merged)
+		made += 1
+		for e in grp:
+			removed[e.mi] = true
+	for mi in removed:
+		if is_instance_valid(mi) and (mi as Node).get_parent():
+			(mi as Node).get_parent().remove_child(mi)
+			(mi as Node).free()
+	return {"before": before, "after": before - removed.size() + made,
+		"groups": made, "removed": removed.size()}
+
+
+## Part LOD for actors that stay unmerged (code villains, remote
+## players before merge): distance-cull every mesh part.
+static func apply_actor_lod(model: Node, vis_range: float) -> int:
+	if model == null or vis_range <= 0.0:
+		return 0
+	var n := 0
+	var stack: Array = [model]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		for child in node.get_children():
+			stack.append(child)
+		if node is GeometryInstance3D:
+			var gi := node as GeometryInstance3D
+			if gi.visibility_range_end <= 0.0 \
+					or gi.visibility_range_end > vis_range:
+				gi.visibility_range_end = vis_range
+				gi.visibility_range_end_margin = 12.0
+				n += 1
+	return n

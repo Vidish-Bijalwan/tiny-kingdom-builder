@@ -280,3 +280,50 @@ abort on quit is pre-existing.
 Still open: town <800 has no margin against actor variance; HUD
 canvas (~177) and actor parts (~130 near meshes) are the next
 blocks. Forest is comfortably under.
+
+## Actor parts + HUD margin (2026-12-20, perf round 4)
+
+Same harness conditions (`--quick --census`, baked minimap, noon,
+shadows on, render_chunks=3, 1280x720 llvmpipe; frame ms are a
+relative proxy only and were heavily contended by sibling lanes).
+
+| Spot | Draws before → after | Primitives before → after | Nodes |
+|---|---:|---:|---:|
+| Town plaza | 815 → **639** | 828k → 918k | 5,559 → 4,908 |
+| Forest | 533 → **390** | 428k → 446k | — → 5,283 |
+
+Town now has ~160 draws of margin under the 800 budget (was
+borderline 780-815 depending on actor variance). Primitives rose
+because merged actor bodies no longer hide small parts past the
+15/34 m part-LOD; triangles per actor are preserved exactly
+(draw_cut_test asserts Knight tris 6,952 → 6,952). Draws were the
+binding budget; revisit if prims bind on the i3/UHD laptop.
+
+- **Skinned actor merge** (`BBPerf.merge_skinned_parts`): GLB body
+  parts merge by (skeleton, skin, effective material); rigid
+  BoneAttachment gear (weapons/shields/helmet/cape) bakes into the
+  same mesh in bind space with 100% weight on its bone, so NPC /
+  enemy / guard / villager / adventurer / named-NPC / remote-player
+  actors go from 12-15 meshes to 1-2. Player body merges the same
+  way with toggleable gear excluded. Part LOD: merged body
+  visibility_range 110 m (boss/villain 170 m), player never culled.
+- **Static actor merge** (`BBPerf.merge_static_children`): flat
+  opaque parts collapse via vertex colours, emissive/textured group
+  by exact material instance (glow pulse keeps working). Armour
+  shell 25 → 3, code weapons/shields/helmets/throwables → 1-3,
+  animal bodies (legs/wings stay animated) + 80 m LOD, horse body,
+  goblin, tree-spirit/golem. Enemy bars: cast_shadow off (transparent
+  quads were in the shadow pass) + 50 m range.
+- **HUD**: remaining static live clusters baked (power panel+label,
+  W2 panel, message panel, minimap hint panel+label, clock plate;
+  dynamic text stays live) and minimap marks batched into 3 meshes
+  (coloured / loot sprites / enemy sprites) instead of 1-2 draws
+  per point. Chat tabs/lines, compass/clock/cursor text, quest rows
+  and bar fills stay live by design.
+
+Tests: `draw_cut_test` 250 passes (Knight 15 → 5 parts with gear
+excluded, tris preserved; armour shell ≤ 4 children). Zero SCRIPT
+ERRORs in harness/test runs; exit 134 abort on quit and map-bake
+"mesh is null" ERRORs are pre-existing. Screenshots town/forest
+checked element-by-element vs before: HUD, actors, minimap marks
+and enemy bars unchanged.
