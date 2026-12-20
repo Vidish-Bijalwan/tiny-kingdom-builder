@@ -1756,7 +1756,7 @@ void fragment() {
 	vec3 n_sand = normalize(vec3((ripple - 0.5) * 0.55, 0.35, 0.85));
 	nmap = mix(nmap, n_sand * 0.5 + 0.5, sand_w * 0.75);
 	NORMAL_MAP = nmap;
-	NORMAL_MAP_DEPTH = mix(0.48, 0.95, rock_w) * (1.0 - snow_w * 0.8)
+	NORMAL_MAP_DEPTH = mix(0.30, 0.60, rock_w) * (1.0 - snow_w * 0.8)  // priority fix: deep normals = shadow-acne grid
 		* (1.0 - mud_w * 0.45) * (1.0 - moss_splat * 0.55);
 }
 """

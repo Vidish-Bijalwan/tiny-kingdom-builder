@@ -1024,7 +1024,7 @@ void fragment() {
 	vec3 col = mix(vec3(0.15, 1.0, 0.55), vec3(0.55, 0.3, 1.0),
 		clamp(UV.y + hue_shift, 0.0, 1.0));
 	ALBEDO = col;
-	ALPHA = strength * rays * vert * edge * 0.6;
+	ALPHA = strength * rays * vert * edge * 0.34;  // priority fix: was a solid green blob in the night sky
 }
 """
 

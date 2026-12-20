@@ -4020,8 +4020,9 @@ class FpsWidget:
 		custom_minimum_size = Vector2(168, 34)
 
 	func _process(delta: float) -> void:
-		if tuner:
-			tuner.sample(delta)
+		# Priority fix: main._update_swarm already samples the tuner
+		# every frame; sampling here too double-counted slow time and
+		# dropped quality twice as fast as designed.
 		if not visible:
 			return
 		_ema_ms = lerpf(_ema_ms, clampf(delta * 1000.0, 0.1, 100.0), 0.06)

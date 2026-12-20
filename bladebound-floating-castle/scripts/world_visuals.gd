@@ -42,21 +42,21 @@ const ReelB = preload("res://scripts/reel_b.gd")
 ## noon/dusk quality change at 40 m / 2048 atlas (~2 cm texels).
 ## The dusk acne fix is unchanged: bias 0.08 / normal_bias 1.2 /
 ## elevation fade in main._update_day_night.
-const SHADOW_MAX_DIST := 40.0
+const SHADOW_MAX_DIST := 34.0  # priority fix: denser texels, fewer casters (was 40)
 const SHADOW_SPLIT_1 := 0.32  # kept set for a one-line PSSM revert
 
 
 static func configure_sun_shadow(sun: DirectionalLight3D) -> void:
 	if sun == null:
 		return
-	sun.shadow_bias = 0.08
-	sun.shadow_normal_bias = 1.2
-	sun.shadow_blur = 2.3  # reelB soft shadows (PCF blur, no atlas cost)
+	sun.shadow_bias = 0.10  # priority fix: white-grid acne
+	sun.shadow_normal_bias = 1.5
+	sun.shadow_blur = 1.6  # was 2.3: blur smeared acne into grid bands
 	sun.directional_shadow_mode = \
 		DirectionalLight3D.SHADOW_ORTHOGONAL
 	sun.directional_shadow_max_distance = SHADOW_MAX_DIST
 	sun.directional_shadow_split_1 = SHADOW_SPLIT_1
-	sun.directional_shadow_fade_start = 0.92
+	sun.directional_shadow_fade_start = 0.86
 
 # ---------------------------------------------------------------- caches ---
 static var _tex_cache: Dictionary = {}

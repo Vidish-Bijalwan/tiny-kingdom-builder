@@ -374,6 +374,7 @@ var moon_node: Node3D
 var time_of_day := 0.35  # 0=midnight 0.25=sunrise 0.5=noon 0.75=sunset
 var colliders: Array = []  # {pos: Vector3, radius: float}
 var cam_pos := Vector3.ZERO
+var _player_fade := -1.0  # priority fix: close-camera character fade
 var elapsed := 0.0
 
 var game_state := "creator"  # creator -> dive -> playing
@@ -820,7 +821,7 @@ func _init_swarm_systems() -> void:
 	add_child(ui_layer)
 	fps_widget = UiKitRef.make_fps_widget(auto_quality)
 	fps_widget.position = Vector2(14, 640)
-	fps_widget.visible = false
+	fps_widget.visible = true  # priority fix: FPS readout on by default, F3 toggles
 	ui_layer.add_child(fps_widget)
 	_defer_step("shop_screen",
 		Callable(self, "_build_shop_screen"), 0)
@@ -1186,7 +1187,7 @@ func _build_world() -> void:
 	# depth buffer (ratio 14000) so path/plaza/ground layers flickered.
 	# 0.15/520 covers stars (300 m), clouds (240 m) and the distant
 	# terrain ring with ratio ~3467. Batcher _configure must agree.
-	camera.near = 0.15
+	camera.near = 0.2  # priority fix: clip close geometry sooner (spring-arm + fade do the rest)
 	camera.far = 520.0
 	add_child(camera)
 
@@ -3099,9 +3100,9 @@ func _spawn_loot(pos: Vector3, kind: String, amount: int) -> void:
 	elif kind == "gem":
 		var gem := _sphere(node, Vector3.ZERO, 0.24, Color.WHITE)
 		gem.scale = Vector3(0.72, 1.55, 0.72)
-		gem.material_override = _emissive(Color(0.25, 0.95, 0.55), 1.05)
-		_glow_sprite(node, Vector3.ZERO, Color(0.4, 1.0, 0.65, 0.38),
-			"res://assets/vfx/light_01.png", 1.7)
+		gem.material_override = _emissive(Color(0.25, 0.95, 0.55), 0.8)
+		_glow_sprite(node, Vector3.ZERO, Color(0.4, 1.0, 0.65, 0.25),
+			"res://assets/vfx/light_01.png", 1.1)  # was a floating green blob
 	elif kind == "meat":
 		var haunch := _sphere(node, Vector3.ZERO, 0.36, Color(0.72, 0.32, 0.28))
 		haunch.scale = Vector3(0.85, 0.8, 1.3)
@@ -7824,7 +7825,7 @@ func _update_grapple(delta: float) -> void:
 	stamina_regen_delay = 0.8
 	var dir := to.normalized()
 	move_velocity = dir * TraversalRef.GRAPPLE_PULL_SPEED
-	player.position += move_velocity * delta
+	_move_player_swept(move_velocity * delta)
 	vertical_vel = move_velocity.y
 	player.rotation.y = lerp_angle(player.rotation.y,
 		atan2(dir.x, dir.z), 1.0 - exp(-8.0 * delta))
@@ -8326,7 +8327,22 @@ func _play_anim(anim: AnimationPlayer, anim_name: String, speed := 1.0) -> void:
 	BBActorRef.play_anim(anim, anim_name, speed)
 
 
+func _player_meshes() -> Array:
+	var out: Array = []
+	if not player_model:
+		return out
+	var stack: Array = [player_model]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			stack.append(ch)
+		if n is GeometryInstance3D:
+			out.append(n)
+	return out
+
+
 func _build_player() -> void:
+	_player_fade = -1.0  # force fade re-apply on the fresh model
 	var keep_pos := Vector3(0, 0, 27)
 	var keep_rot := 0.0
 	if player:
@@ -9308,7 +9324,7 @@ func _layout_hud() -> void:
 		chat_panel.position = Vector2(m, v.y - m - CHAT_H)
 		chat_panel.size = Vector2(CHAT_W, CHAT_H)
 	if fps_widget:  # debug pill sits above chat, never over it
-		fps_widget.position = Vector2(m, v.y - m - CHAT_H - 150.0)  # above clock HUD
+		fps_widget.position = Vector2(m, v.y - m - CHAT_H - 196.0)  # above clock HUD (was overlapping it)
 	# Top-right: minimap, hint under it, quest tracker under the hint.
 	var map_d := 150.0
 	var map_x := v.x - m - map_d
@@ -10009,7 +10025,7 @@ func _apply_quality_settings() -> void:
 	_quality_shadow_allowed = bool(q.get("shadow_enabled", true))
 	if sun_light:
 		sun_light.shadow_enabled = _quality_shadow_allowed \
-			and sin((time_of_day - 0.25) * TAU) > 0.09
+			and sin((time_of_day - 0.25) * TAU) > 0.14
 		# Cap at the shared shadow budget: stretching the 2-split
 		# map past it doubles texel size and brings back the dusk
 		# moire striping (perf round 3; was min(view, 64) here while
@@ -10031,7 +10047,7 @@ func _update_swarm(delta: float) -> void:
 	if dodge_timer > 0.0:
 		dodge_timer = maxf(0.0, dodge_timer - delta)
 		if player and game_state == "playing":
-			player.position += dodge_dir * 9.0 * delta
+			_move_player_swept(dodge_dir * 9.0 * delta)
 	# E2 water per frame (rings/splash/life/underwater); rain/season/tod
 	# ride along so puddles, ice and sky tint stay in sync.
 	if water_fx and player:
@@ -10160,7 +10176,7 @@ func _update_swarm(delta: float) -> void:
 			_chat_system(found_text)
 
 
-func _nearby_colliders(pos: Vector3) -> Array:
+func _nearby_colliders(pos: Vector3, radius: float = 16.0) -> Array:
 	# B3 spatial hash: authored colliders indexed in a 20 m grid,
 	# rebuilt only when the authored set grows (village stream-in).
 	# Result buffer is reused (callers consume it immediately).
@@ -10171,16 +10187,29 @@ func _nearby_colliders(pos: Vector3) -> Array:
 	if _collider_hash_count != colliders.size():
 		_collider_hash_count = colliders.size()
 		_collider_hash.build(colliders)
-	_collider_hash.query_radius(pos, 40.0, result)
+	_collider_hash.query_radius(pos, radius, result)
 	var centre := _chunk_of(pos)
 	for dx in range(-1, 2):
 		for dz in range(-1, 2):
 			var coord := centre + Vector2i(dx, dz)
 			if chunks.has(coord):
 				for collider in chunks[coord].colliders:
-					if collider.pos.distance_squared_to(pos) < 1600.0:
+					if collider.pos.distance_squared_to(pos) < radius * radius:
 						result.append(collider)
 	return result
+
+
+## Priority fix (walk-through-trees): single-step integration tunnels
+## through thin colliders at low FPS (sprint 9.5 m/s at 10 fps = 0.95 m
+## per frame, past a tree centre, so push-out flips to the far side).
+## Substep player displacement to <=0.22 m and resolve each substep.
+func _move_player_swept(step: Vector3) -> void:
+	var flat := Vector3(step.x, 0, step.z)
+	var steps := clampi(int(ceil(flat.length() / 0.22)), 1, 24)
+	var sub := step / float(steps)
+	for i in steps:
+		player.position += sub
+		_resolve_collisions(player, SC.BODY_RADIUS)
 
 
 func _resolve_collisions(node: Node3D, body_radius: float) -> void:
@@ -10398,7 +10427,7 @@ func _update_player(delta: float) -> void:
 		if down.length_squared() > 0.0001:
 			move_velocity += down.normalized() * _env_scree_slide \
 				* 3.2 * delta
-	player.position += move_velocity * delta
+	_move_player_swept(move_velocity * delta)
 	var speed_now := move_velocity.length()
 	_smoothed_speed = lerpf(_smoothed_speed, speed_now, 1.0 - exp(-7.0 * delta))
 	# Jump (Space) with gravity on terrain / house floor.
@@ -10541,7 +10570,7 @@ func _update_player(delta: float) -> void:
 			player.position.x = enemy.node.position.x + dir.x * min_dist
 			player.position.z = enemy.node.position.z + dir.z * min_dist
 	if knockback_vel.length() > 0.05:
-		player.position += knockback_vel * delta
+		_move_player_swept(knockback_vel * delta)  # was after resolve: knocked through walls
 		knockback_vel = knockback_vel.lerp(Vector3.ZERO, 1.0 - exp(-8.0 * delta))
 	if surface_fx and inside_house.is_empty():
 		surface_fx.update_movement(player.position, _smoothed_speed,
@@ -11544,6 +11573,39 @@ func _view_forward() -> Vector3:
 	return BBWorldRef.view_forward(cam_yaw, cam_pitch)
 
 
+## Priority fix (camera inside character/tree/house): analytic spring
+## arm. Cast the orbit segment (XZ) against the same collider circles
+## movement uses; return the longest clear distance. Extra margin on
+## small colliders keeps the lens out of tree canopies (trunk collider
+## is thin, canopy blob is ~3 m wide at camera height).
+func _camera_spring_dist(target: Vector3, dir: Vector3, dist: float) -> float:
+	var flat := Vector2(dir.x, dir.z)
+	if flat.length() < 0.001:
+		return dist
+	flat = flat.normalized()
+	var origin := Vector2(target.x, target.z)
+	var best := dist
+	for collider in _nearby_colliders(target, dist + 6.0):
+		if collider.has("door_house") and collider.door_house.door_open > 0.55:
+			continue
+		var cpos: Vector3 = collider.pos
+		var to_c := Vector2(cpos.x, cpos.z) - origin
+		var r: float = float(collider.radius) + (0.85 if float(collider.radius) <= 1.2 else 0.35)
+		if to_c.length() < r:
+			continue  # player already inside this circle; do not trap camera
+		var t := to_c.dot(flat)
+		if t < 0.0 or t > best:
+			continue
+		var perp2 := to_c.length_squared() - t * t
+		if perp2 > r * r:
+			continue
+		var hit := t - sqrt(maxf(0.0, r * r - perp2))
+		if target.y + dir.y * hit > cpos.y + 6.5:
+			continue  # above roofs/canopy tops: 2D circle no longer applies
+		best = minf(best, maxf(hit, 0.0))
+	return best
+
+
 func _update_camera(delta: float = 0.016) -> void:
 	var target := player.position + Vector3(0, SC.CAM_TARGET_Y, 0)
 	if not inside_house.is_empty():
@@ -11565,23 +11627,48 @@ func _update_camera(delta: float = 0.016) -> void:
 		var max_drop := target.y - (cam_ground + 0.45)
 		dist = minf(dist, max_drop / maxf(0.05, -sin(cam_pitch)))
 		dist = maxf(dist, 1.6)
-	if player_model:
-		player_model.visible = (dist > 2.4 or game_state != "playing") \
-			and fpp_blend < 0.25
-	if cape_node and is_instance_valid(cape_node):
-		cape_node.visible = fpp_blend < 0.55
 	if nameplate_label and is_instance_valid(nameplate_label):
 		nameplate_label.visible = false  # self plate hidden (lane K)
-	var offset := Vector3(
+	var orbit_dir := Vector3(
 		sin(cam_yaw) * cos(cam_pitch),
 		sin(cam_pitch),
-		cos(cam_yaw) * cos(cam_pitch)) * dist
-	var desired := target + offset
+		cos(cam_yaw) * cos(cam_pitch))
+	# Spring arm: never orbit through a house/tree/prop (creator/dive
+	# framing untouched; FPP eye blend handles its own close range).
+	if game_state == "playing" and fpp_blend < 0.5:
+		dist = maxf(minf(dist, _camera_spring_dist(target, orbit_dir, dist)), 1.1)
+	var desired := target + orbit_dir * dist
 	desired.y = maxf(desired.y, (dungeon.floor_y_at(desired) if dungeon and dungeon.active else Terrain.ground_height(desired.x, desired.z, player.position.y)) + 0.45)
-	if cam_pos == Vector3.ZERO or game_state != "playing":
-		cam_pos = desired
+	if cam_pos == Vector3.ZERO or game_state != "playing" \
+			or cam_pos.distance_to(desired) > 14.0:
+		cam_pos = desired  # teleport/respawn: no sweep through the world
 	else:
 		cam_pos = cam_pos.lerp(desired, 1.0 - exp(-16.0 * delta))
+		# Clamp the smoothed position too: the lerp path itself used to
+		# cut through the character/walls when yaw flipped fast.
+		if game_state == "playing" and fpp_blend < 0.5:
+			var rel := cam_pos - target
+			if rel.length() > 0.01:
+				var allowed := maxf(_camera_spring_dist(
+					target, rel.normalized(), rel.length()), 1.1)
+				if rel.length() > allowed:
+					cam_pos = target + rel.normalized() * allowed
+	# Character fade/hide by ACTUAL camera distance (was desired dist,
+	# so a lagging camera sat inside the model while it stayed visible
+	# = giant glitching character filling the screen).
+	if player_model:
+		var actual := cam_pos.distance_to(target)
+		var fade := 0.0
+		if game_state == "playing":
+			fade = clampf((3.4 - actual) / 1.2, 0.0, 1.0)  # full hide by 2.2 m
+		player_model.visible = fade < 0.97 and fpp_blend < 0.25
+		if absf(fade - _player_fade) > 0.02:
+			_player_fade = fade
+			for mi in _player_meshes():
+				if is_instance_valid(mi):
+					(mi as GeometryInstance3D).transparency = fade
+	if cape_node and is_instance_valid(cape_node):
+		cape_node.visible = fpp_blend < 0.55 and _player_fade < 0.97
 	# FPP: blend orbit camera into the eye position (smooth in/out).
 	# Eye sits slightly forward of the head and above ground, so aiming
 	# up at the sky or down at loot never clips through floor/walls.
@@ -12334,8 +12421,8 @@ func _update_day_night(delta: float) -> void:
 		sun_light.light_color = noon_col.lerp(morning_col, morning_f * 0.8) \
 			.lerp(dusk_col, dusk_f * 0.85)
 		sun_light.shadow_enabled = _quality_shadow_allowed \
-			and elevation > 0.09
-		sun_light.shadow_opacity = 0.82 * smoothstep(0.09, 0.32, elevation)  # fade acne-prone grazing shadows
+			and elevation > 0.14  # priority fix: grazing-sun acne grid
+		sun_light.shadow_opacity = 0.82 * smoothstep(0.14, 0.38, elevation)  # fade acne-prone grazing shadows
 	if moon_light:
 		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
 		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.42 \
