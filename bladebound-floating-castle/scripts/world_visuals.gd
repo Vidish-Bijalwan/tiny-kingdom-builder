@@ -2525,14 +2525,14 @@ static func rugged_underside(parent: Node, pos: Vector3, radius: float,
 			var disp := noise.get_noise_2d(dir.x * 2.3 + seed_v, dir.z * 2.3 + t * 3.1) * 0.27 \
 				+ noise.get_noise_2d(dir.x * 5.7 - seed_v, dir.z * 5.7 - t * 6.0) * 0.11
 			# Strata ledges: alternate rings jut / tuck.
-			var strata := (0.06 if ri % 2 == 0 else -0.06) * (1.0 - t)
+			var strata := (0.025 if ri % 2 == 0 else -0.025) * (1.0 - t)
 			var r := maxf(radius * prof * (1.0 + disp * amp) + radius * strata, 0.12)
 			var y := -depth * pow(t, 1.12) + noise.get_noise_2d(a * 3.0, seed_v + t * 4.0) * depth * 0.03 * amp
 			var p := dir * r + Vector3(0.0, y, 0.0) + tip_off * t * t
 			# Colour: mossy rim -> warm rock -> blue-shadow tip, banded,
 			# crevices (negative displacement) darkened = baked AO.
-			var col := Color(0.22, 0.20, 0.15).lerp(Color(0.28, 0.25, 0.22), clampf(t * 2.2, 0.0, 1.0))
-			col = col.lerp(Color(0.15, 0.19, 0.29), clampf((t - 0.45) * 1.6, 0.0, 1.0))
+			var col := Color(0.13, 0.12, 0.10).lerp(Color(0.18, 0.16, 0.14), clampf(t * 2.2, 0.0, 1.0))
+			col = col.lerp(Color(0.10, 0.13, 0.21), clampf((t - 0.45) * 1.6, 0.0, 1.0))
 			var shade := (0.90 if ri % 2 == 1 else 1.0) * clampf(0.86 + disp * 1.1, 0.68, 1.10)
 			row.append([p, Color(col.r * shade, col.g * shade, col.b * shade)])
 		grid.append(row)
@@ -2671,7 +2671,7 @@ static func sun_shafts(parent: Node, specs: Array) -> MultiMeshInstance3D:
 shader_type spatial;
 render_mode unshaded, depth_draw_never, cull_disabled, blend_add, fog_disabled;
 uniform vec4 tint : source_color = vec4(1.0, 0.82, 0.54, 1.0);
-uniform float strength = 0.27;
+uniform float strength = 0.33;
 void fragment() {
 	float vert = smoothstep(0.0, 0.28, UV.y) * smoothstep(1.0, 0.52, UV.y);
 	float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));

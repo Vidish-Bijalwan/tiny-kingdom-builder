@@ -145,9 +145,9 @@ static func spike_specs(count := SPIKE_COUNT) -> Array:
 		if v < 0.0:
 			v += 1.0
 		out.append({"angle": a + (v - 0.5) * 0.10,
-			"inner": 0.10 + v * 0.16,
-			"outer": 0.62 + v * 0.55,
-			"width": 0.012 + v * 0.030})
+			"inner": 0.07 + v * 0.15,
+			"outer": 0.85 + v * 0.45,
+			"width": 0.006 + v * 0.016})
 	return out
 
 
@@ -305,25 +305,27 @@ class _SpikeLayer:
 				var a := float(spec.angle)
 				var dir := Vector2(cos(a), sin(a))
 				var side := Vector2(-dir.y, dir.x)
-				var inner := c + dir * float(spec.inner) * unit
-				var tip := c + dir * float(spec.outer) * unit
+				# Thin speed line: tip points at the impact, base at
+				# the frame edge (classic radial burst lines).
+				var tip := c + dir * float(spec.inner) * unit
+				var base := c + dir * float(spec.outer) * unit
 				var w := float(spec.width) * unit
-				# White halo spike under a black core spike: reads on
-				# both the grey burst frame and bright sky.
+				# White halo under a black core: reads on both the
+				# grey burst frame and bright sky.
 				draw_colored_polygon(PackedVector2Array([
-					inner + side * w * 1.9, tip,
-					inner - side * w * 1.9]),
-					Color(1, 1, 1, 0.85 * burst_alpha))
+					base + side * w * 2.0, tip,
+					base - side * w * 2.0]),
+					Color(1, 1, 1, 0.80 * burst_alpha))
 				draw_colored_polygon(PackedVector2Array([
-					inner + side * w, tip,
-					inner - side * w]),
-					Color(0.02, 0.02, 0.05, 0.92 * burst_alpha))
+					base + side * w, tip,
+					base - side * w]),
+					Color(0.02, 0.02, 0.05, 0.90 * burst_alpha))
 		if star_alpha > 0.01:
 			# 8-point impact star at the contact point.
 			var pts := PackedVector2Array()
 			for i in range(16):
 				var a := TAU * float(i) / 16.0 - PI * 0.5
-				var r := (0.16 if i % 2 == 0 else 0.045) * unit
+				var r := (0.11 if i % 2 == 0 else 0.032) * unit
 				pts.append(c + Vector2(cos(a), sin(a)) * r)
 			draw_colored_polygon(pts,
 				Color(1.0, 0.92, 0.45, star_alpha))

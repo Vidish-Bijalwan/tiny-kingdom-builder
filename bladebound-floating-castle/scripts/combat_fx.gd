@@ -211,7 +211,7 @@ class WeaponTrail:
 		_mat = ShaderMaterial.new()
 		_mat.shader = CombatFX.SWIPE_SHADER
 		_mat.set_shader_parameter("slash_tex", CombatFX.slash_texture())
-		_mat.set_shader_parameter("tint", color)
+		_mat.set_shader_parameter("swipe_tint", color)
 		_mat.set_shader_parameter("pan_speed", 2.6)
 		_mat.set_shader_parameter("glow", 4.5)
 		_mat.set_shader_parameter("fade", 1.0)
