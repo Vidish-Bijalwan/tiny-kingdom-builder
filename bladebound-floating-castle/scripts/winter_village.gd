@@ -109,9 +109,9 @@ static func _paint_knotted_pine(size: int) -> Image:
 		tones.append(rng.randf_range(0.86, 1.1))
 		joints.append([rng.randi_range(30, size - 30),
 			rng.randi_range(30, size - 30)])
-	var deep := Color(0.30, 0.18, 0.09)
-	var mid := Color(0.55, 0.37, 0.20)
-	var lit := Color(0.76, 0.56, 0.34)
+	var deep := Color(0.32, 0.22, 0.14)
+	var mid := Color(0.52, 0.38, 0.25)
+	var lit := Color(0.68, 0.53, 0.37)
 	for y in size:
 		var row := mini(int(float(y) / rh), rows - 1)
 		var fy := fmod(float(y), rh) / rh
@@ -123,10 +123,10 @@ static func _paint_knotted_pine(size: int) -> Image:
 			log_shade *= 1.12
 		for x in size:
 			var i := y * size + x
-			var grain := sin(float(y) * 0.85 + float(warp[i]) * 0.16) * 0.5 + 0.5
+			var grain := sin(float(y) * 0.85 + float(warp[i]) * 0.055) * 0.5 + 0.5
 			var streak := sin(float(x) * 0.012 + float(warp[i]) * 0.05) * 0.5 + 0.5
-			var t := clampf(grain * 0.42 + float(fine[i]) / 255.0 * 0.38
-				+ streak * 0.20, 0.0, 1.0)
+			var t := clampf(grain * 0.30 + float(fine[i]) / 255.0 * 0.42
+				+ streak * 0.16 + 0.06, 0.0, 1.0)
 			var col := _lerp3(deep, mid, lit, t) * float(tones[row]) * log_shade
 			for jx in joints[row]:
 				if absi(x - int(jx)) <= 1:
@@ -140,10 +140,10 @@ static func _paint_knotted_pine(size: int) -> Image:
 			data[i * 3 + 1] = int(clampf(col.g, 0.0, 1.0) * 255.0)
 			data[i * 3 + 2] = int(clampf(col.b, 0.0, 1.0) * 255.0)
 	# Knots: concentric rings around a near-black heart, grain-dark halo.
-	for k in 30:
+	for k in 24:
 		var kx := rng.randi_range(0, size - 1)
 		var ky := rng.randi_range(10, size - 10)
-		var kr := rng.randf_range(7.0, 15.0)
+		var kr := rng.randf_range(4.5, 9.0)
 		var span := int(kr * 2.2)
 		for dy in range(-span, span + 1):
 			for dx in range(-span, span + 1):
@@ -155,7 +155,7 @@ static func _paint_knotted_pine(size: int) -> Image:
 				var i := (py * size + px) * 3
 				var cur := Color(data[i] / 255.0, data[i + 1] / 255.0,
 					data[i + 2] / 255.0)
-				var ring := sin(d * 9.0) * 0.5 + 0.5
+				var ring := sin(d * 7.0) * 0.5 + 0.5
 				var knot_col := _lerp3(Color(0.10, 0.05, 0.02),
 					Color(0.34, 0.20, 0.10), Color(0.58, 0.40, 0.22), ring)
 				var amt := clampf(1.15 - d * 0.55, 0.0, 0.96)
@@ -211,7 +211,7 @@ static func wall_material(kind: int) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_texture = pine_texture()
 	# Town: warm honey pine. Frostreach: pale weathered blue-grey pine.
-	m.albedo_color = Color(1.06, 0.94, 0.80) if kind == KIND_TOWN \
+	m.albedo_color = Color(0.94, 0.87, 0.78) if kind == KIND_TOWN \
 		else Color(0.84, 0.90, 1.00)
 	m.roughness = 0.88
 	m.metallic_specular = 0.18
@@ -294,11 +294,11 @@ void vertex() {
 }
 void fragment() {
 	vec3 shingle = texture(shingle_tex, UV * vec2(3.0, 2.2)).rgb
-		* roof_tint.rgb * 1.85;
+		* roof_tint.rgb * 1.55;
 	// Snow accumulation: only up-facing surfaces hold snow; drift noise
 	// breaks the edge so shingles show through in wind-scoured patches.
 	float up = smoothstep(0.30, 0.72, wnormal.y);
-	float drift = fbm(wpos.xz * 0.55) * 0.78 + fbm(wpos.xz * 2.6 + 3.0) * 0.22;
+	float drift = fbm(wpos.xz * 0.85) * 0.72 + fbm(wpos.xz * 3.2 + 3.0) * 0.28;
 	float thresh = 1.12 - snow_amount * 1.08;
 	float mask = up * smoothstep(thresh - 0.20, thresh + 0.20, drift);
 	vec3 snow_col = vec3(0.90, 0.94, 1.0) * (0.92 + 0.10 * fbm(wpos.xz * 5.0));
@@ -347,7 +347,7 @@ static func roof_material(roof_color: Color, kind: int) -> ShaderMaterial:
 	m.shader = sh
 	m.set_shader_parameter("shingle_tex", _shingle_texture())
 	m.set_shader_parameter("roof_tint", roof_color)
-	m.set_shader_parameter("snow_amount", 0.62 if kind == KIND_TOWN else 0.94)
+	m.set_shader_parameter("snow_amount", 0.80 if kind == KIND_TOWN else 0.95)
 	m.set_shader_parameter("fade_alpha", 1.0)
 	return m
 
@@ -355,7 +355,7 @@ static func roof_material(roof_color: Color, kind: int) -> ShaderMaterial:
 const INTERIOR_SHADER := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled, cull_disabled;
-uniform float glow : hint_range(0.0, 3.0) = 1.30;
+uniform float glow : hint_range(0.0, 3.0) = 1.55;
 uniform float room_depth : hint_range(0.5, 3.0) = 1.7;
 varying vec3 wpos;
 varying vec3 wnormal;
@@ -409,7 +409,7 @@ void fragment() {
 	vec3 col = vec3(0.0);
 	if (face == 0) {
 		// Back wall: warm plaster, wainscot, picture, fireplace, lamp.
-		col = mix(vec3(0.62, 0.44, 0.28), vec3(0.78, 0.58, 0.36),
+		col = mix(vec3(0.50, 0.33, 0.19), vec3(0.68, 0.47, 0.27),
 			h.y * 0.5 + 0.5);
 		col = mix(col, col * vec3(0.9, 0.75, 1.05), hue_shift);
 		if (h.y < -0.35) { col *= 0.55; } // wainscot
@@ -462,7 +462,7 @@ void fragment() {
 	float curtain = smoothstep(0.16, 0.10, UV.x)
 		+ smoothstep(0.84, 0.90, UV.x);
 	float folds = 0.75 + 0.25 * sin(UV.x * 110.0);
-	col = mix(col, vec3(0.42, 0.10, 0.13) * folds, clamp(curtain, 0.0, 1.0));
+	col = mix(col, vec3(0.34, 0.07, 0.10) * folds, clamp(curtain, 0.0, 1.0));
 	if (UV.y < 0.11) {
 		col = mix(col, vec3(0.38, 0.09, 0.12)
 			* (0.8 + 0.2 * sin(UV.x * 90.0)), smoothstep(0.11, 0.05, UV.y));
@@ -490,6 +490,8 @@ static func interior_material() -> ShaderMaterial:
 	sh.code = INTERIOR_SHADER
 	var m := ShaderMaterial.new()
 	m.shader = sh
+	m.set_shader_parameter("glow", 1.55)
+	m.set_shader_parameter("room_depth", 1.7)
 	_mat_cache["interior"] = m
 	return m
 
@@ -497,7 +499,7 @@ static func interior_material() -> ShaderMaterial:
 const STAINED_SHADER := """
 shader_type spatial;
 render_mode diffuse_lambert, specular_disabled, cull_disabled;
-uniform float glow : hint_range(0.0, 3.0) = 1.45;
+uniform float glow : hint_range(0.0, 3.0) = 1.25;
 varying vec3 wpos;
 float hash12(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -566,6 +568,7 @@ static func stained_material() -> ShaderMaterial:
 	sh.code = STAINED_SHADER
 	var m := ShaderMaterial.new()
 	m.shader = sh
+	m.set_shader_parameter("glow", 1.25)
 	_mat_cache["stained"] = m
 	return m
 
@@ -659,6 +662,7 @@ static func _part(parent: Node, key: String, pos: Vector3, scale_v: Vector3,
 	mi.scale = scale_v
 	mi.rotation = rot
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 	return mi
 
@@ -705,15 +709,15 @@ static func build_windows(root: Node3D, timber_mat: Material) -> void:
 		var rot_y: float = entry[1]
 		_part(root, "box", pos, Vector3(1.15, 1.35, 0.14), timber_mat,
 			Vector3(0, rot_y, 0))
-		var out := Basis(Vector3.UP, rot_y) * Vector3(0, 0, 0.05)
+		var out := Vector3(signf(pos.x) * 0.06, 0, 0)  # outward, both sides
 		_part(root, "box", pos + out, Vector3(0.95, 1.15, 0.1), win_mat,
 			Vector3(0, rot_y, 0))
 		_part(root, "box", pos + Vector3(signf(pos.x) * 0.08, -0.72, 0),
 			Vector3(0.32, 0.12, 1.32), snow_material())
 	# Gable: stained-glass rose over the door.
-	_part(root, "box", Vector3(0, 4.6, 4.14), Vector3(1.15, 1.35, 0.14),
+	_part(root, "box", Vector3(0, 4.45, 4.14), Vector3(1.15, 1.35, 0.14),
 		timber_mat)
-	var gable := _part(root, "quad", Vector3(0, 4.6, 4.23),
+	var gable := _part(root, "quad", Vector3(0, 4.45, 4.23),
 		Vector3(0.95, 1.15, 1.0), stained_material())
 	gable.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	gable.visibility_range_end = 64.0

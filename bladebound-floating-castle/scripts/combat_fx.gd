@@ -117,86 +117,228 @@ static func _ring(parent: Node, pos: Vector3, color: Color, radius: float,
 
 
 # ---------------------------------------------------------------- weapon trail
-## Ribbon trail between two marker nodes (blade tip + base). Call start()
-## when the swing begins, stop() when it ends; the ribbon fades out and
-## frees itself after stop() unless keep_alive. Sampling in _process,
-## capped segments, vertex-colour gradient fade (head bright -> tail clear).
+## Juicy sword swipe (all melee): glowing crescent arc ribbon.
+##   1. trace blade tip path  - tip+hilt markers sampled every frame,
+##      sub-stepped when the tip moves fast so the arc stays smooth
+##   2. arc ribbon tip-to-hilt - triangle strip, tip edge + hilt edge
+##   3. mesh UVs              - u: tail 0 -> head 1, v: hilt 0 -> tip 1
+##   4. fade tail alpha zero  - vertex alpha pow-fades and the oldest
+##      point is forced to alpha exactly 0; points also age out
+##   5. slash texture x-panning mask shader (sword_swipe.gdshader):
+##      wispy streak texture panned along u, additive glowing crescent
+## Call start(duration) on swing start; auto-stops + fades + frees.
+## advance(delta) is the testable state machine (no lambdas/threads).
+const SWIPE_SHADER := preload("res://assets/vfx/sword_swipe.gdshader")
+static var _slash_tex: ImageTexture
+
+## Procedural slash streak mask (white wisps on black), generated once.
+## x = along the arc (panned by the shader), y = hilt -> tip.
+static func slash_texture() -> ImageTexture:
+	if _slash_tex:
+		return _slash_tex
+	var w := 256
+	var h := 64
+	var img := Image.create(w, h, false, Image.FORMAT_RGB8)
+	for y in h:
+		var v := float(y) / float(h - 1)  # 0 hilt -> 1 tip
+		for x in w:
+			var u := float(x) / float(w - 1)
+			# Layered sine streaks, stretched along x, wispy in y.
+			var streak := 0.5 + 0.5 * sin(u * 44.0 + sin(v * 9.0) * 2.4)
+			streak *= 0.55 + 0.45 * sin(u * 13.0 - v * 5.0)
+			var taper := sin(PI * clampf(v, 0.02, 0.98))
+			var val := clampf(pow(streak, 1.1) * taper * 1.9, 0.0, 1.0)
+			img.set_pixel(x, y, Color(val, val, val))
+	_slash_tex = ImageTexture.create_from_image(img)
+	return _slash_tex
+
+
+## Blade length (m, handslot local +Y) per weapon kind.
+static func blade_length(kind: String) -> float:
+	return float({"dagger": 0.85, "dual": 0.85, "sword": 1.4,
+		"katana": 1.55, "greatsword": 1.8, "axe": 1.3, "mace": 1.15,
+		"rapier": 1.5, "spear": 2.25, "glaive": 2.2,
+		"scythe": 2.1}.get(kind, 1.4))
+
+
+## Swipe tint per weapon kind / name keywords (ember, frost, umbral...).
+static func swipe_color(kind: String, weapon_name := "") -> Color:
+	var n := weapon_name.to_lower()
+	if "ember" in n or "crimson" in n:
+		return Color(1.0, 0.45, 0.16, 0.95)
+	if "frost" in n or "crystal" in n or "glacial" in n:
+		return Color(0.5, 0.85, 1.0, 0.95)
+	if "umbral" in n or "night" in n:
+		return Color(0.62, 0.42, 1.0, 0.95)
+	if "tide" in n or "leaf" in n or "gale" in n:
+		return Color(0.35, 0.95, 0.8, 0.95)
+	if "rune" in n or "amethyst" in n:
+		return Color(0.45, 0.9, 0.9, 0.95)
+	if "sunspire" in n or "ornate" in n or "oathkeeper" in n:
+		return Color(1.0, 0.82, 0.4, 0.95)
+	return Color(0.72, 0.88, 1.0, 0.92)
+
+
 class WeaponTrail:
 	extends MeshInstance3D
 	var tip: Node3D
-	var base: Node3D
-	var color := Color(0.75, 0.9, 1.0, 0.85)
-	var max_points := 22
+	var base: Node3D  # hilt marker
+	var color := Color(0.75, 0.9, 1.0, 0.9)
+	var max_points := 30
+	var lifetime := 0.24       # s a traced point lives (tail age-out)
 	var keep_alive := false
-	var _points: Array = []  # [{tip: Vector3, base: Vector3, age: float}]
+	var _points: Array = []    # [{tip, base, age}] head first
 	var _active := false
+	var _time_left := 0.0      # swing duration remaining (auto-stop)
 	var _fade := 1.0
+	var _mat: ShaderMaterial
+	# Test/debug readback of the last built ribbon.
+	var dbg_points := 0
+	var dbg_vertices := 0
+	var dbg_tail_alpha := -1.0
+	var dbg_head_uv := Vector2.ZERO
+	var dbg_tail_uv := Vector2.ZERO
+	var dbg_tip_path := 0.0    # total traced tip path length (m)
 
 	func _init(p_tip: Node3D, p_base: Node3D, p_color: Color) -> void:
 		tip = p_tip
 		base = p_base
 		color = p_color
-		top_level = true
-		var m := StandardMaterial3D.new()
-		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		m.vertex_color_use_as_albedo = true
-		m.cull_mode = BaseMaterial3D.CULL_DISABLED
-		m.no_depth_test = false
-		material_override = m
+		top_level = true  # vertices are world-space
+		cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		custom_aabb = AABB(Vector3(-500, -500, -500),
+			Vector3(1000, 1000, 1000))
+		_mat = ShaderMaterial.new()
+		_mat.shader = CombatFX.SWIPE_SHADER
+		_mat.set_shader_parameter("slash_tex", CombatFX.slash_texture())
+		_mat.set_shader_parameter("tint", color)
+		_mat.set_shader_parameter("pan_speed", 2.6)
+		_mat.set_shader_parameter("glow", 4.5)
+		_mat.set_shader_parameter("fade", 1.0)
+		material_override = _mat
 		mesh = ImmediateMesh.new()
 
-	func start() -> void:
+	func start(duration := 0.34) -> void:
 		_active = true
+		_time_left = duration
 		_fade = 1.0
 		_points.clear()
+		dbg_tip_path = 0.0
 		visible = true
+		_sample(1.0)  # seed the head immediately
 
 	func stop() -> void:
 		_active = false
 
+	func is_active() -> bool:
+		return _active
+
+	## Step 1: trace the blade tip path (tip + hilt, world space).
+	## Fast swings are sub-stepped so the ribbon never chords across.
+	func _sample(weight: float) -> void:
+		if not (is_instance_valid(tip) and is_instance_valid(base)):
+			return
+		var tip_pos := tip.global_position
+		var base_pos := base.global_position
+		if not _points.is_empty():
+			var prev: Vector3 = _points[0].tip
+			var moved := tip_pos.distance_to(prev)
+			if moved < 0.015:
+				return  # blade barely moved: no new arc segment
+			dbg_tip_path += moved
+			var steps := clampi(int(moved / 0.16), 1, 5)
+			for i in range(steps - 1, 0, -1):
+				var f := float(i) / float(steps)
+				_push(prev.lerp(tip_pos, 1.0 - f),
+					(_points[0].base as Vector3).lerp(base_pos, 1.0 - f),
+					weight)
+		_push(tip_pos, base_pos, weight)
+
+	func _push(tip_pos: Vector3, base_pos: Vector3, weight: float) -> void:
+		_points.push_front({"tip": tip_pos, "base": base_pos,
+			"age": 0.0, "w": weight})
+		while _points.size() > max_points:
+			_points.pop_back()
+
 	func _process(delta: float) -> void:
-		if _active and is_instance_valid(tip) and is_instance_valid(base):
-			_points.push_front({"tip": tip.global_position,
-				"base": base.global_position, "age": 0.0})
-			while _points.size() > max_points:
-				_points.pop_back()
-		elif not _active:
-			_fade -= delta * 5.0
+		advance(delta)
+
+	func advance(delta: float) -> void:
+		if _active:
+			_time_left -= delta
+			_sample(1.0)
+			if _time_left <= 0.0:
+				_active = false
+		else:
+			_fade -= delta * 6.0
 			if _fade <= 0.0:
 				if keep_alive:
 					visible = false
 					_points.clear()
+					_rebuild()
 				else:
 					queue_free()
 				return
 		for pt in _points:
 			pt.age += delta
+		while not _points.is_empty() \
+				and float(_points[-1].age) > lifetime:
+			_points.pop_back()
+		if _mat:
+			_mat.set_shader_parameter("fade", clampf(_fade, 0.0, 1.0))
 		_rebuild()
 
+	## Steps 2-4: arc ribbon tip-to-hilt, UVs, tail alpha exactly 0.
 	func _rebuild() -> void:
 		var im := mesh as ImmediateMesh
 		im.clear_surfaces()
+		dbg_points = _points.size()
+		dbg_vertices = 0
+		dbg_tail_alpha = 0.0
 		if _points.size() < 2:
 			return
 		im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
 		var n := _points.size()
 		for i in n:
-			var t := float(i) / float(maxi(1, n - 1))  # 0 head -> 1 tail
-			var a := color.a * pow(1.0 - t, 1.6) * _fade
-			var c := Color(color.r, color.g, color.b, a)
-			im.surface_set_color(c)
+			var t := float(i) / float(n - 1)  # 0 head -> 1 tail
+			var u := 1.0 - t                  # UV.x tail 0 -> head 1
+			var age_fade := clampf(1.0 - float(_points[i].age)
+				/ lifetime, 0.0, 1.0)
+			# Tail alpha zero: pow fade, oldest point forced to 0.
+			var a := color.a * pow(1.0 - t, 0.55) * sqrt(age_fade)
+			if i == n - 1:
+				a = 0.0
+			if i == 0:
+				dbg_head_uv = Vector2(u, 1.0)
+			if i == n - 1:
+				dbg_tail_uv = Vector2(u, 1.0)
+				dbg_tail_alpha = a
+			# Tip vertex (v=1, full alpha) then hilt vertex (v=0).
+			im.surface_set_color(Color(color.r, color.g, color.b, a))
+			im.surface_set_uv(Vector2(u, 1.0))
 			im.surface_add_vertex(_points[i].tip)
-			im.surface_set_color(Color(c.r, c.g, c.b, a * 0.25))
+			im.surface_set_color(Color(color.r, color.g, color.b,
+				a * 0.8))
+			im.surface_set_uv(Vector2(u, 0.0))
 			im.surface_add_vertex(_points[i].base)
+			dbg_vertices += 2
 		im.surface_end()
 
 
 static func weapon_trail(parent: Node, tip: Node3D, base: Node3D,
-		color := Color(0.75, 0.9, 1.0, 0.85)) -> WeaponTrail:
+		color := Color(0.75, 0.9, 1.0, 0.9)) -> WeaponTrail:
 	var trail := WeaponTrail.new(tip, base, color)
 	parent.add_child(trail)
+	return trail
+
+
+## Spawn + start a swipe in one call (every melee swing uses this).
+static func spawn_swipe(parent: Node, tip: Node3D, hilt: Node3D,
+		color: Color, duration := 0.34,
+		lifetime := 0.24) -> WeaponTrail:
+	var trail := weapon_trail(parent, tip, hilt, color)
+	trail.lifetime = lifetime
+	trail.start(duration)
 	return trail
 
 

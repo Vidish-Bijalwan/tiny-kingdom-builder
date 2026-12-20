@@ -1512,6 +1512,8 @@ uniform float wetness : hint_range(0.0, 1.0) = 0.0;      // rain-soaked ground
 uniform float snowline_y = 30.0;                          // seasonal snowline
 uniform vec3 season_tint : source_color = vec3(1.0);      // grass season tint
 uniform float strata_strength : hint_range(0.0, 1.0) = 0.62;
+uniform float cliff_displacement = 0.32;  // Reel A: vertex displacement, cliffs
+uniform float moss_splat_strength = 0.85;  // Reel A: texture splatting, moss on stone
 varying vec3 wp;
 varying vec3 wn;
 varying vec4 vcol;   // r=AO/gully shade, g=dirt, b=moisture, a=sand
@@ -1534,6 +1536,14 @@ float tnoise(vec2 p) {
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	// Reel A displacement cliffs: world-noise height displacement along
+	// the normal, masked to steep faces only (flat ground/collision
+	// untouched; world-space noise keeps chunk seams continuous).
+	float cliff_mask = smoothstep(0.18, 0.45, 1.0 - clamp(wn.y, 0.0, 1.0));
+	float disp_h = tnoise(wp.xz * 0.35) * 0.65
+		+ tnoise(wp.xz * 1.15 + 7.3) * 0.35;
+	VERTEX += NORMAL * (disp_h - 0.5) * 2.0 * cliff_displacement * cliff_mask;
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vcol = COLOR;
 	vcol2 = UV2;
 	TANGENT = vec3(1.0, 0.0, 0.0);
@@ -1578,6 +1588,10 @@ void fragment() {
 		+ texture(rock_tex, wp.xz * 0.16).rgb * bw.y
 		+ texture(rock_tex, wp.xy * 0.16).rgb * bw.z;
 	rock *= vec3(0.74, 0.72, 0.70);
+	// Reel A displacement height detail: rock albedo luminance as a
+	// height field — crevices darken, raised faces catch light.
+	float rock_height = dot(rock, vec3(0.333));
+	rock *= mix(0.82, 1.16, smoothstep(0.10, 0.55, rock_height));
 	// Erosion gully streaks running down steep faces.
 	float streak = tnoise(vec2(wp.x * 0.52 + wp.z * 0.31, wp.y * 0.06));
 	float gully = smoothstep(0.60, 0.92, streak)
@@ -1647,11 +1661,23 @@ void fragment() {
 	col = mix(col, sand, sand_w);
 	col = mix(col, mud, mud_w * 0.95);
 	col = mix(col, rock, rock_w);
-	// E1 moss on north-facing moist slopes (wn.z < 0 faces north).
-	float moss = smoothstep(-0.12, -0.55, wn.z)
-		* smoothstep(0.45, 0.75, vcol.b) * smoothstep(0.04, 0.22, slope)
-		* (1.0 - smoothstep(26.0, 34.0, wp.y));
-	col = mix(col, vec3(0.20, 0.36, 0.16), moss * 0.5 * (1.0 - rock_w * 0.4));
+	// Reel A texture splatting: moss splat layer over stone. Weight =
+	// moisture x north-facing x ledge slope band x rock weight, broken
+	// up by two noise scales so it creeps in patches, not a wash.
+	// Strongest low (riverbanks/falls), fades with altitude, rain-fed.
+	float moss_break = tnoise(wp.xz * 0.85 + 3.1) * 0.6
+		+ tnoise(wp.xz * 2.7 - 5.2) * 0.4;
+	float moss_splat = smoothstep(0.42, 0.72, moss_break)
+		* smoothstep(0.35, 0.70, vcol.b + wetness * 0.35)
+		* mix(0.45, 1.0, smoothstep(0.10, -0.45, wn.z))
+		* smoothstep(0.03, 0.16, slope)
+		* (1.0 - smoothstep(0.55, 0.82, slope))
+		* max(rock_w, gravel_w * 0.7)
+		* (1.0 - smoothstep(18.0, 30.0, wp.y));
+	vec3 moss_col = texture(grass_tex, wp.xz * 0.55).rgb
+		* mix(vec3(0.30, 0.58, 0.26), vec3(0.55, 0.78, 0.34), moss_break);
+	col = mix(col, moss_col, clamp(moss_splat, 0.0, 0.92)
+		* moss_splat_strength);
 	// E1 mesa caprock: warm hard cap on flat high plateaus.
 	float caprock = smoothstep(25.0, 31.0, wp.y)
 		* smoothstep(0.16, 0.05, slope);
@@ -1687,6 +1713,7 @@ void fragment() {
 	ALBEDO = col;
 	// Wet mud is glossy, sand/dirt matte, snow soft-sheen.
 	ROUGHNESS = mix(0.96, 0.38, mud_w * (1.0 - rock_w));
+	ROUGHNESS = mix(ROUGHNESS, 0.99, moss_splat);  // moss is matte
 	ROUGHNESS = mix(ROUGHNESS, 0.72, snow_w);
 	ROUGHNESS *= 1.0 - wetness * 0.45;
 	ROUGHNESS = max(ROUGHNESS, 0.45);
@@ -1698,13 +1725,16 @@ void fragment() {
 		texture(grass_n, wp.xz * 0.42 + 0.23).rgb, 0.45);
 	vec3 nmap = mix(n_grass, texture(dirt_n, wp.xz * 0.15).rgb,
 		max(dirt_w, mud_w * 0.6));
-	nmap = mix(nmap, texture(rock_n, wp.xz * 0.16).rgb,
-		max(rock_w, gravel_w * 0.7));
+	// Reel A: triplanar rock normal (was xz-only, stretched on cliffs).
+	vec3 n_rock = texture(rock_n, wp.zy * 0.16).rgb * bw.x
+		+ texture(rock_n, wp.xz * 0.16).rgb * bw.y
+		+ texture(rock_n, wp.xy * 0.16).rgb * bw.z;
+	nmap = mix(nmap, n_rock, max(rock_w, gravel_w * 0.7));
 	vec3 n_sand = normalize(vec3((ripple - 0.5) * 0.55, 0.35, 0.85));
 	nmap = mix(nmap, n_sand * 0.5 + 0.5, sand_w * 0.75);
 	NORMAL_MAP = nmap;
-	NORMAL_MAP_DEPTH = mix(0.48, 0.72, rock_w) * (1.0 - snow_w * 0.8)
-		* (1.0 - mud_w * 0.45);
+	NORMAL_MAP_DEPTH = mix(0.48, 0.95, rock_w) * (1.0 - snow_w * 0.8)
+		* (1.0 - mud_w * 0.45) * (1.0 - moss_splat * 0.55);
 }
 """
 
@@ -1818,6 +1848,8 @@ static func material() -> ShaderMaterial:
 	_material.set_shader_parameter("rock_n", _normal_texture("rock"))
 	_material.set_shader_parameter("dirt_n", _normal_texture("dirt"))
 	_material.set_shader_parameter("strata_strength", 0.62)
+	_material.set_shader_parameter("cliff_displacement", 0.32)
+	_material.set_shader_parameter("moss_splat_strength", 0.85)
 	return _material
 
 

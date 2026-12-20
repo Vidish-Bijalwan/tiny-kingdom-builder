@@ -46,8 +46,9 @@ const ITEMS: Array = [
 	"cloud drift + wrap around focus", "cloud coverage by weather state",
 	"cloud storm darkening", "cloud sunset warm tint", "cloud night dimming",
 	"valley fog banks (14)", "fog-bank drift + breathing alpha",
-	"fog-bank dawn/dusk boost", "lightning bolt ribbon (jagged)",
-	"lightning branch forks", "lightning flash light + ambient value",
+	"fog-bank dawn/dusk boost", "lightning squiggle sharp corners + bend-thick widths",
+	"lightning layered glow + white core + tapered forks/arcs",
+	"lightning 4-variant 2-frame swap, flash-thin-break-fade 0.25s", "lightning flash light + ambient value",
 	"lightning distance roll", "thunder delay hook (343 m/s, compressed)",
 	"thunder_now audio signal", "storm-only lightning gating",
 	"campfire ember particles", "brazier ember particles",
@@ -108,11 +109,10 @@ var _fog_mat: StandardMaterial3D
 var _leaf: GPUParticles3D
 var _dust: GPUParticles3D
 var _pollen: GPUParticles3D
-var _bolt: MeshInstance3D
-var _bolt_mat: StandardMaterial3D
+const LightningFxRef = preload("res://scripts/lightning_fx.gd")
+var _bolt_fx: Node3D  # BBLightningFx, driven by _update_lightning
 var _flash_light: OmniLight3D
 var _flash: float = 0.0
-var _bolt_life: float = 0.0
 var _lightning_wait: float = 4.0
 var _thunder_in: float = -1.0
 var _thunder_distance: float = 0.0
@@ -686,18 +686,15 @@ func _update_particle_fields() -> void:
 # ------------------------------------------------------------------ lightning
 
 func _build_lightning() -> void:
-	_bolt_mat = _soft_mat(Color(0.85, 0.9, 1.0, 0.95), false, true)
-	_bolt_mat.albedo_texture = null
-	_bolt = MeshInstance3D.new()
-	_bolt.name = "LightningBolt"
-	# Real mesh up front: a meshless (or zero-surface) MeshInstance3D
-	# in the tree makes the GLES3 renderer spam "Parameter mesh is
-	# null" every frame (QA sweep 2026-12-20: 903 errors in
-	# floors_test). Hidden until strike_now() swaps in a fresh bolt.
-	_bolt.mesh = _build_bolt_mesh(Vector3.ZERO)
-	_bolt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_bolt.visible = false
-	add_child(_bolt)
+	# Shared 7-step bolt (squiggle, bend-thick widths, layered glow,
+	# tapered forks/arcs, white core, 4 variants swapped every 2 frames,
+	# flash->thin->break->fade in ~0.25 s). Driven manually from
+	# _update_lightning so manual update_fx() stepping stays exact.
+	_bolt_fx = LightningFxRef.new()
+	_bolt_fx.name = "LightningBolt"
+	_bolt_fx.set_process(false)
+	_bolt_fx.visible = false
+	add_child(_bolt_fx)
 	_flash_light = OmniLight3D.new()
 	_flash_light.name = "LightningFlash"
 	_flash_light.light_color = Color(0.8, 0.87, 1.0)
@@ -718,9 +715,10 @@ func strike_now(force: bool = false, at_pos: Vector3 = Vector3.INF) -> float:
 		var ang := _rng.randf() * TAU
 		var dist := _rng.randf_range(90.0, 260.0)
 		strike = _focus + Vector3(cos(ang) * dist, 0, sin(ang) * dist)
-	_bolt.mesh = _build_bolt_mesh(strike)
-	_bolt.visible = true
-	_bolt_life = 0.22
+	var top := strike + Vector3(_rng.randf_range(-14.0, 14.0), 105.0,
+		_rng.randf_range(-14.0, 14.0))
+	_bolt_fx.strike(top, strike, {"duration": 0.25, "base_width": 0.85,
+		"auto_free": false, "seed": _rng.randi()})
 	_flash = _rng.randf_range(0.75, 1.0)
 	_flash_light.position = strike + Vector3(0, 60, 0)
 	_flash_light.light_energy = _flash * 3.2
@@ -732,60 +730,11 @@ func strike_now(force: bool = false, at_pos: Vector3 = Vector3.INF) -> float:
 	return distance_m
 
 
-func _build_bolt_mesh(strike: Vector3) -> ArrayMesh:
-	var verts := PackedVector3Array()
-	var top := strike + Vector3(_rng.randf_range(-14.0, 14.0), 105.0,
-		_rng.randf_range(-14.0, 14.0))
-	var points: Array = [top]
-	var steps := 11
-	for i in range(1, steps):
-		var f := float(i) / float(steps)
-		var p := top.lerp(strike, f)
-		var jitter := (1.0 - f) * 7.0 + 1.5
-		p.x += _rng.randf_range(-jitter, jitter)
-		p.z += _rng.randf_range(-jitter, jitter)
-		points.append(p)
-	points.append(strike)
-	# Two crossed ribbons so the bolt reads from any camera angle.
-	for plane in [Vector3.RIGHT, Vector3.BACK]:
-		for i in range(points.size() - 1):
-			var a: Vector3 = points[i]
-			var b: Vector3 = points[i + 1]
-			var w := lerpf(0.85, 0.22, float(i) / float(points.size() - 1))
-			var side: Vector3 = plane * w
-			verts.append_array([a - side, a + side, b + side,
-				a - side, b + side, b - side])
-	# Branch forks off two mid points.
-	for fork_at in [3, 6]:
-		var start: Vector3 = points[fork_at]
-		var dir := Vector3(_rng.randf_range(-1.0, 1.0), -1.0,
-			_rng.randf_range(-1.0, 1.0)).normalized()
-		var prev := start
-		for i in range(1, 5):
-			var nxt := start + dir * float(i) * 7.0 \
-				+ Vector3(_rng.randf_range(-2.0, 2.0), 0,
-					_rng.randf_range(-2.0, 2.0))
-			var side := Vector3.RIGHT * 0.3
-			verts.append_array([prev - side, prev + side, nxt + side,
-				prev - side, nxt + side, nxt - side])
-			prev = nxt
-	var arrays: Array = []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	mesh.surface_set_material(0, _bolt_mat)
-	return mesh
-
-
 func _update_lightning(delta: float) -> void:
 	_flash = maxf(0.0, _flash - delta * 3.2)
 	_flash_light.light_energy = _flash * 3.2
-	if _bolt_life > 0.0:
-		_bolt_life -= delta
-		_bolt_mat.albedo_color.a = clampf(_bolt_life / 0.22, 0.0, 1.0) * 0.95
-		if _bolt_life <= 0.0:
-			_bolt.visible = false
+	if _bolt_fx != null and _bolt_fx.is_active():
+		_bolt_fx.advance(delta)
 	if _thunder_in >= 0.0:
 		_thunder_in -= delta
 		if _thunder_in < 0.0:

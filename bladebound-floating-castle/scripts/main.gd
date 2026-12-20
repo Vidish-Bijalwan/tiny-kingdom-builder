@@ -27,6 +27,8 @@ extends Node3D
 const WV = preload("res://scripts/world_visuals.gd")
 const ReelB = preload("res://scripts/reel_b.gd")
 const CombatFXRef = preload("res://scripts/combat_fx.gd")
+const AnimeHitRef = preload("res://scripts/anime_hit.gd")  # crit/finisher 5-step
+const SpellJuiceRef = preload("res://scripts/spell_juice.gd")  # juicy spell 8 beats
 const AudioDirectorRef = preload("res://scripts/audio_director.gd")
 const BBQuestsRef = preload("res://scripts/quests.gd")
 const BBWeatherRef = preload("res://scripts/weather.gd")
@@ -48,6 +50,7 @@ const BBFloorThemesRef = preload("res://scripts/floor_themes.gd")
 const BBDiveIntroRef = preload("res://scripts/dive_intro.gd")
 const WaterFxRef = preload("res://scripts/water_fx.gd")
 const ElementsFxRef = preload("res://scripts/elements_fx.gd")
+const LightningFxRef = preload("res://scripts/lightning_fx.gd")
 const EcosystemRef = preload("res://scripts/ecosystem.gd")
 const EnvRound2Ref = preload("res://scripts/env_round2.gd")  # Lane R1
 const EnvRound3Ref = preload("res://scripts/env_round3.gd")  # Lane S1
@@ -318,6 +321,7 @@ var mana := 100.0
 var mana_max := 100.0
 var cooldowns := {"fire": 0.0, "frost": 0.0, "lightning": 0.0, "dash": 0.0}
 var projectiles: Array = []
+var spell_juice: Node3D  # SpellJuiceRef instance (lazy, see _juice())
 var effects: Array = []  # {node, ttl, max_ttl, grow}
 var dash_timer := 0.0
 var dash_dir := Vector3.ZERO
@@ -507,6 +511,7 @@ var shake_rig = CombatFXRef.ShakeRig.new()
 var dmg_indicator  # CombatFX DamageDirectionIndicator (lazy, hud_layer)
 var combo_ui  # CombatFX ComboUI (lazy, hud_layer)
 var _hitstop_scale := 1.0
+var anime_hit  # AnimeHit CanvasLayer (lazy); owns time_scale while active
 var _riposte_until := -1.0
 var _dodge_ghost_timer := 0.0
 var dodge_timer := 0.0
@@ -1913,8 +1918,14 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 		[Vector3(0, 4.55, 3.95), Vector3(7.6, 1.5, 0.3)],           # gable F
 		[Vector3(0, 4.55, -3.95), Vector3(7.6, 1.5, 0.3)],          # gable B
 	]
-	for w in walls:
-		var mi := _box(root, w[0], w[1], Color.WHITE)
+	for wi in walls.size():
+		var w: Array = walls[wi]
+		var wsize: Vector3 = w[1]
+		var wpos: Vector3 = w[0]
+		if winter != WinterVillageRef.KIND_NONE and wi >= 6:
+			wsize = Vector3(4.6, 1.15, 0.3)  # gable band -> dormer
+			wpos.y = 4.42
+		var mi := _box(root, wpos, wsize, Color.WHITE)
 		mi.material_override = wall_mat
 	# Timber framing: corner posts + front beams.
 	for sx in [-4.5, 4.5]:
@@ -5543,6 +5554,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 	match data.id:
 		"kobold_lord", "golem", "reaper":
 			_play_anim(enemy.anim, "2H_Melee_Attack_Spin", 1.2)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("fireball_impact", 0.75)
 			shake = minf(shake + 0.6, 1.0)
 			_burst(pos + Vector3(0, 0.6, 0), data.accent)
@@ -5571,6 +5583,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			enemy.node.position = player.position - to_player.normalized() * 2.2
 			enemy.node.rotation.y = atan2(to_player.x, to_player.z)
 			_play_anim(enemy.anim, "1H_Melee_Attack_Stab", 1.6)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("dash_slash", 1.2)
 			_hurt_player(enemy.damage * 0.85, to_player)
 			if survival and randf() < 0.45 and not dead:
@@ -5581,6 +5594,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			enemy.node.position += to_player.normalized() * minf(dist - 1.6, 7.0)
 			enemy.node.rotation.y = atan2(to_player.x, to_player.z)
 			_play_anim(enemy.anim, "2H_Melee_Attack_Spin", 1.5)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("dash_slash")
 			if dist < 9.0:
 				_hurt_player(enemy.damage * 0.9, to_player)
@@ -5593,6 +5607,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			_burst(pos + Vector3(0, 1.6, 0), Color(0.6, 0.95, 0.6))
 		"brute":
 			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.1)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("fireball_impact", 0.7)
 			shake = minf(shake + 0.7, 1.0)
 			_vfx_particles(pos + Vector3(0, 0.4, 0), Color(0.75, 0.65, 0.5),
@@ -5627,6 +5642,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 		"ambermaw_canyon_king", "sahra_dust_crowned":
 			# Dust devil spin-dash: telegraphed burst, closes distance.
 			_play_anim(enemy.anim, "2H_Melee_Attack_Spin", 1.35)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("dash_slash", 0.8)
 			shake = minf(shake + 0.55, 1.0)
 			_burst(pos + Vector3(0, 0.7, 0), data.accent)
@@ -5652,6 +5668,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 		"karg_deep_delver":
 			# Delver quake: telegraphed ground slam (ring = radius_m).
 			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.1)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("fireball_impact", 0.65)
 			shake = minf(shake + 0.75, 1.0)
 			_burst(pos + Vector3(0, 0.5, 0), data.accent)
@@ -5686,6 +5703,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 		"fenwick_scarecrow_king":
 			# Straw cyclone: telegraphed spin-dash through the wheat.
 			_play_anim(enemy.anim, "2H_Melee_Attack_Spin", 1.4)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("dash_slash", 0.85)
 			shake = minf(shake + 0.5, 1.0)
 			_burst(pos + Vector3(0, 0.9, 0), data.accent)
@@ -5713,6 +5731,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 		"vesskar_rootbound_king":
 			# Rootbound quake: telegraphed ground slam (ring = 9.0 m).
 			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.1)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("fireball_impact", 0.65)
 			shake = minf(shake + 0.85, 1.0)
 			_burst(pos + Vector3(0, 0.5, 0), data.accent)
@@ -5742,6 +5761,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 		"pyrax_caldera_tyrant":
 			# Magma quake: telegraphed ground slam (ring = 9.5 m).
 			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.1)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("fireball_impact", 0.6)
 			shake = minf(shake + 0.9, 1.0)
 			_burst(pos + Vector3(0, 0.6, 0), data.accent)
@@ -5779,6 +5799,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 		"aureth_skyreef_sovereign":
 			# Gale cyclone: telegraphed spin (ring = 10.0 m).
 			_play_anim(enemy.anim, "2H_Melee_Attack_Spin", 1.3)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("dash_slash", 0.85)
 			shake = minf(shake + 0.85, 1.0)
 			_burst(pos + Vector3(0, 0.8, 0), data.accent)
@@ -5799,6 +5820,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			_show_message("Aureth spins the cyclone — jump the ring!")
 		"lava_knight":
 			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.2)
+			_actor_swipe(enemy.node, data.accent, 1.7, 0.42, 0.3)
 			_play_sfx("fireball_cast", 0.8)
 			_play_sfx("fireball_impact")
 			# Fire wave ring expanding from the knight.
@@ -6611,6 +6633,7 @@ func _update_adventurers(delta: float) -> void:
 			elif adv.attack_cd <= 0.0:
 				adv.attack_cd = 1.15
 				_play_anim(adv.anim, "1H_Melee_Attack_Slice_Diagonal", 1.3)
+				_actor_swipe(node, Color(0.6, 0.9, 1.0, 0.9), 1.35, 0.34, 0.24)
 				_damage_enemy(prey, randf_range(9.0, 16.0), to_prey.normalized() * 0.4, Color(0.9, 0.9, 0.9), false)
 		else:
 			var to_target: Vector3 = adv.target - node.position
@@ -9695,7 +9718,9 @@ func _show_message(text: String) -> void:
 func _process(delta: float) -> void:
 	elapsed += delta
 	_stream_deferred_world(delta)  # boot streaming, budgeted
-	if hitstop_timer > 0.0:
+	if hitstop_timer > 0.0 and not (anime_hit and anime_hit.is_active()):
+		# AnimeHit owns Engine.time_scale during its sequence; the plain
+		# hit-stop restore must not thaw the freeze mid-frame.
 		hitstop_timer -= delta / maxf(Engine.time_scale, 0.01)
 		if hitstop_timer <= 0.0:
 			Engine.time_scale = 1.0
@@ -9713,8 +9738,13 @@ func _process(delta: float) -> void:
 	for di in range(damage_numbers.size() - 1, -1, -1):
 		var entry: Dictionary = damage_numbers[di]
 		entry.ttl -= delta
-		entry.node.position.y += delta * 1.7
-		entry.node.modulate.a = clampf(entry.ttl / 0.9, 0.0, 1.0)
+		entry["age"] = float(entry.get("age", 0.0)) + delta
+		var dn_crit: bool = entry.get("crit", false)
+		entry.node.position.y += delta * (2.3 if dn_crit else 1.7)
+		entry.node.scale = Vector3.ONE * SpellJuiceRef.damage_number_scale(
+			float(entry.age), dn_crit)
+		entry.node.modulate.a = clampf(entry.ttl
+			/ float(entry.get("max_ttl", 0.9)), 0.0, 1.0)
 		if entry.ttl <= 0.0:
 			damage_numbers.remove_at(di)
 			entry.node.queue_free()
@@ -9809,6 +9839,9 @@ func _process(delta: float) -> void:
 			interact_label.text = _interact_prompt
 	_update_projectiles(delta)
 	_update_effects(delta)
+	if charging:
+		_juice().update_charge(_launch_origin(), charge_power, selected_power)
+	_update_spell_zones(delta)
 	_update_mp(delta)
 	_update_dragons(delta)
 	if map_open:
@@ -10244,6 +10277,9 @@ func _update_player(delta: float) -> void:
 			if d.length() < 2.4 * _mod("dash_aoe_mult"):
 				dash_hit.append(enemy)
 				BBEconomyDepthRef.wear_gear(economy_state, "weapon", 0.30)
+				_juice().burst(enemy.node.position + Vector3(0, 1.0, 0), "dash", 0.7)
+				_juice().impact_sound("dash")
+				_juice().lingering(enemy.node.position, "dash", 2.2)
 				_damage_enemy(enemy, (42.0 + level * 6.0) * _mod("dash_damage_mult") * (survival.damage_mult() if survival else 1.0), d.normalized() * 1.4,
 					Color(0.6, 0.9, 1.0))
 	if grounded and move_velocity.length() > 0.1 and not mounted and inside_house.is_empty():
@@ -10374,7 +10410,11 @@ func _update_player(delta: float) -> void:
 		player_model.rotation.x = lerpf(player_model.rotation.x, lean_target,
 			1.0 - exp(-6.0 * delta))
 	var fov_target := 58.0 if aiming else (68.0 if gliding else (65.0 if _ninja else 55.0))
-	camera.fov = lerpf(camera.fov, fov_target, 1.0 - exp(-5.0 * delta))
+	if anime_hit and anime_hit.is_active():
+		# Step 5 punch-in: snap, no smoothing — the snap is the effect.
+		camera.fov = fov_target * anime_hit.fov_mult()
+	else:
+		camera.fov = lerpf(camera.fov, fov_target, 1.0 - exp(-5.0 * delta))
 	# Animation state (attack/hit/cast animations take priority while playing).
 	if attack_timer > 0.05 or hurt_cooldown > 0.32 or cast_timer > 0.05:
 		pass
@@ -10429,19 +10469,11 @@ func _update_player(delta: float) -> void:
 		cape_node.rotation.z = clampf(sin(elapsed * 2.3) * 0.05, -0.06, 0.06)
 
 
-func _damage_number(pos: Vector3, amount: float, color: Color) -> void:
-	var label := Label3D.new()
-	label.text = str(int(amount))
-	label.font_size = 96
-	label.pixel_size = 0.008
-	label.modulate = color
-	label.outline_size = 12
-	label.outline_modulate = Color(0, 0, 0, 0.8)
-	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.no_depth_test = true
-	label.position = pos + Vector3(randf_range(-0.4, 0.4), 0, 0)
-	add_child(label)
-	damage_numbers.append({"node": label, "ttl": 0.9})
+func _damage_number(pos: Vector3, amount: float, color: Color,
+		crit := false) -> void:
+	# Beat 8: crit numbers are much larger, gold, "!" + pop-overshoot.
+	damage_numbers.append(SpellJuiceRef.make_damage_number(
+		self, pos, amount, color, crit))
 
 
 func _hitstop(duration: float, scale := 0.12) -> void:
@@ -10510,7 +10542,7 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 		_riposte_until = -1.0
 		_show_message("RIPOSTE!")
 	enemy.hp -= damage
-	enemy.bar_ghost_delay = 0.45
+	enemy.bar_ghost_delay = 0.28  # health ghost drops visibly
 	if by_player:
 		var combo_res: Dictionary = combo_tracker.register_hit(elapsed, damage, crit, enemy.hp <= 0.0)
 		stats.max_combo = maxi(int(stats.max_combo), int(combo_res.get("hits", 0)))
@@ -10529,12 +10561,36 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 	if by_player and crosshair_node and crosshair_node.has_method("set"):
 		crosshair_node.set("hit_flash", 1.0)
 	_damage_number(enemy.node.position + Vector3(0, 2.6, 0), damage,
-		Color(1.0, 0.9, 0.45) if by_player else Color(0.75, 0.75, 0.75))
+		Color(1.0, 0.9, 0.45) if by_player else Color(0.75, 0.75, 0.75), crit)
+	_juice().hit_enemy(enemy.node, selected_power)  # beat 5 white flash+flinch
 	if by_player:
 		var feel: Dictionary = CombatFXRef.impact_feel(damage, crit, enemy.hp <= 0.0, enemy.boss)
 		var kind := "kill" if enemy.hp <= 0.0 else \
 			("crit" if crit else ("boss_hit" if enemy.boss else "hit"))
-		_hitstop_kind(kind, damage)
+		# Anime crit/finisher sequence replaces the plain hit-stop when
+		# it plays (it owns time_scale + FOV); gated hits keep hit-stop.
+		var anime_kind := AnimeHitRef.should_trigger(crit,
+			enemy.hp <= 0.0, by_player,
+			float(anime_hit.state().since_last) if anime_hit else 999.0,
+			bool(anime_hit and anime_hit.is_active()))
+		var anime_played := false
+		if anime_kind != "":
+			if not anime_hit:
+				anime_hit = AnimeHitRef.new()
+				add_child(anime_hit)
+			var uv := Vector2(0.5, 0.5)
+			if camera and not camera.is_position_behind(
+					enemy.node.position + Vector3(0, 1.4, 0)):
+				var px := camera.unproject_position(
+					enemy.node.position + Vector3(0, 1.4, 0))
+				var vp := get_viewport().get_visible_rect().size
+				if vp.x > 0.0 and vp.y > 0.0:
+					uv = px / vp
+			var reduced := bool(a11y and (a11y.settings.flash_reduction
+				or a11y.settings.reduce_motion))
+			anime_played = anime_hit.play(anime_kind, uv, reduced)
+		if not anime_played:
+			_hitstop_kind(kind, damage)
 		shake_rig.add(float(feel.get("shake", 0.0)) * 0.55,
 			enemy.node.position - player.position)
 	if enemy.boss and enemy.hp > 0.0:
@@ -10605,6 +10661,7 @@ func _shield_bash() -> void:
 	stamina_regen_delay = 0.8
 	_face_aim()
 	_play_anim(player_anim, "Blocking", 1.6)
+	_actor_swipe(player_model, Color(1.0, 0.85, 0.45, 0.9), 0.9, 0.26, 0.2, "handslot.l")
 	_play_sfx("hit_metal", 0.8)
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	var hit_any := false
@@ -10885,6 +10942,47 @@ func _open_armoury() -> void:
 		audio.play_ui("open")
 
 
+## Juicy sword swipe for ALL melee: trace the real blade tip/hilt
+## (markers on the handslot.r bone) into a glowing crescent ribbon
+## (CombatFX.WeaponTrail: tip path -> tip-to-hilt arc -> UVs ->
+## tail alpha 0 -> x-panning slash-mask shader). Ranged never calls it.
+func _actor_swipe(actor: Node3D, color: Color, blade_len := 1.4,
+		duration := 0.34, lifetime := 0.24, hand := "handslot.r") -> void:
+	if not actor or not is_inside_tree():
+		return
+	var slot := BBActorRef.gear_slot(actor, hand)
+	if not slot:
+		return
+	var tip := slot.get_node_or_null("SwipeTip") as Node3D
+	if not tip:
+		tip = Node3D.new()
+		tip.name = "SwipeTip"
+		slot.add_child(tip)
+	var hilt := slot.get_node_or_null("SwipeHilt") as Node3D
+	if not hilt:
+		hilt = Node3D.new()
+		hilt.name = "SwipeHilt"
+		slot.add_child(hilt)
+	tip.position = Vector3(0, blade_len, 0)
+	hilt.position = Vector3(0, 0.3, 0)
+	CombatFXRef.spawn_swipe(self, tip, hilt, color, duration, lifetime)
+
+
+func _player_swipe(kind: String, weapon_name: String, swing: int,
+		duration := 0.34) -> void:
+	var finisher := swing == 2
+	var color := CombatFXRef.swipe_color(kind, weapon_name)
+	if finisher:
+		color.a = 1.0
+	_actor_swipe(player_model, color,
+		CombatFXRef.blade_length(kind),
+		duration * (1.25 if finisher else 1.0),
+		0.32 if finisher else 0.24)
+	if kind == "dual":  # offhand blade gets its own crescent
+		_actor_swipe(player_model, color, 0.85, duration, 0.24,
+			"handslot.l")
+
+
 func _attack() -> void:
 	if game_state != "playing" or attack_timer > 0.08 or dead or won:
 		return
@@ -10951,6 +11049,8 @@ func _attack() -> void:
 		_play_sfx("dash_slash", 1.6 if kind == "bow" else 1.1)
 		_update_hud()
 		return
+	_player_swipe(kind, str(weapon.name), swing,
+		clampf(attack_timer, 0.22, 0.55))
 	var hit_any := false
 	if not locked_target.is_empty() and is_instance_valid(locked_target.node):
 		player.position = EnemyAIRef.melee_lunge(player.position,
@@ -11260,6 +11360,7 @@ func _update_enemies(delta: float) -> void:
 				enemy.attack_cd = 1.15 * float(
 					phase_data.get("attack_cd_mult", 1.0))
 				_play_anim(enemy.anim, "1H_Melee_Attack_Chop", 1.45)
+				_actor_swipe(node, Color(1.0, 0.5, 0.3, 0.9), 1.5 if enemy.boss else 1.25, 0.36, 0.26)
 				_play_sfx("enemy_attack")
 				if dist <= attack_range * 1.3 and dist > 0.01 \
 						and facing.dot(to_player.normalized()) > 0.25:
@@ -12211,10 +12312,55 @@ func _try_cast(key: String, mana_cost: float, cooldown: float) -> bool:
 
 
 
+func _juice() -> Node3D:
+	if spell_juice == null or not is_instance_valid(spell_juice):
+		spell_juice = SpellJuiceRef.new()
+		add_child(spell_juice)
+	return spell_juice
+
+
+## Beat 7 aftermath ticks: burning ground DoT, chill re-slow, spark zap.
+func _update_spell_zones(delta: float) -> void:
+	if spell_juice == null or not is_instance_valid(spell_juice):
+		return
+	for zone in spell_juice.zones():
+		zone.tick -= delta
+		if float(zone.tick) > 0.0:
+			continue
+		zone.tick = 0.5
+		for enemy in enemies.duplicate():
+			if enemy.get("dead", false):
+				continue
+			var d: Vector3 = enemy.node.position - zone.pos
+			d.y = 0
+			if d.length() > float(zone.radius):
+				continue
+			match str(zone.kind):
+				"fire":
+					var burn := 7.0 + level * 0.8
+					enemy.hp -= burn
+					enemy.bar_ghost_delay = 0.28
+					enemy["last_player_hit"] = elapsed
+					_damage_number(enemy.node.position + Vector3(0, 2.3, 0),
+						burn, Color(1.0, 0.55, 0.18))
+					_juice().hit_enemy(enemy.node, "fire")
+					if enemy.hp <= 0.0:
+						_kill_enemy(enemy, true)
+				"frost":
+					enemy.slow_timer = maxf(float(enemy.get("slow_timer", 0.0)), 1.2)
+				"lightning":
+					enemy.hp -= 4.0 + level * 0.5
+					enemy.bar_ghost_delay = 0.28
+					enemy["last_player_hit"] = elapsed
+					if enemy.hp <= 0.0:
+						_kill_enemy(enemy, true)
+
+
 func _begin_charge() -> void:
 	charging = true
 	charge_pull = 0.0
 	charge_power = 0.12
+	_juice().begin_charge(selected_power, _launch_origin())  # beats 1+2
 	_update_crosshair()
 
 
@@ -12222,6 +12368,7 @@ func _cancel_charge() -> void:
 	charging = false
 	charge_power = 0.0
 	charge_pull = 0.0
+	_juice().end_charge(false)
 	_update_crosshair()
 
 
@@ -12362,6 +12509,7 @@ func _release_charge() -> void:
 	charge_power = 0.0
 	charge_pull = 0.0
 	crosshair_pulse = 7.0
+	_juice().end_charge(true)  # core pops as it launches
 	_launch_power(power)
 	_update_crosshair()
 
@@ -12376,11 +12524,14 @@ func _launch_power(power: float) -> void:
 				return
 			_play_anim(player_anim, "Spellcast_Raise", 1.25)
 			_play_sfx("frost_nova")
+			_juice().cast_sound("frost")
 			_spawn_arc_projectile("frost", power)
 		"lightning":
 			if not _try_cast("lightning", 35.0 * _mod("lightning_mana_mult"), 6.0 * _mod("lightning_cooldown_mult")):
 				return
 			_play_anim(player_anim, "Spellcast_Shoot", 1.4)
+			_juice().cast_pop(_launch_origin(), "lightning")
+			_juice().cast_sound("lightning")
 			_strike_lightning_at(Vector3(sim.landing.x, 0, sim.landing.z))
 		"dash":
 			_dash_slash(lerpf(6.0, 18.0, power))
@@ -12389,6 +12540,7 @@ func _launch_power(power: float) -> void:
 				return
 			_play_anim(player_anim, "Spellcast_Shoot", 1.3)
 			_play_sfx("fireball_cast")
+			_juice().cast_sound("fire")
 			_spawn_arc_projectile("fire", power)
 
 
@@ -12410,6 +12562,8 @@ func _spawn_arc_projectile(kind: String, power: float) -> void:
 	light.light_energy = 2.2
 	light.omni_range = 9.0
 	node.add_child(light)
+	_juice().attach_trail(node, kind)
+	node.scale = Vector3.ONE * 0.55  # core swell in flight (beat 2)
 	projectiles.append({"node": node, "vel": _launch_velocity(power),
 		"origin": node.position, "vel0": _launch_velocity(power), "age": 0.0,
 		"ttl": 4.5, "target": {}, "gravity": true, "kind": kind})
@@ -12420,8 +12574,10 @@ func _cast_fireball() -> void:
 		return
 	_play_anim(player_anim, "Spellcast_Shoot", 1.3)
 	_play_sfx("fireball_cast")
+	_juice().cast_sound("fire")
 	_face_aim()
 	var facing := _aim_direction()
+	_juice().cast_pop(player.position + Vector3(0, 1.5, 0) + facing * 0.9, "fire")
 	var node := Node3D.new()
 	node.position = player.position + Vector3(0, 1.5, 0) + facing * 0.9
 	add_child(node)
@@ -12436,34 +12592,12 @@ func _cast_fireball() -> void:
 	light.light_energy = 2.2
 	light.omni_range = 9.0
 	node.add_child(light)
-	var trail := CPUParticles3D.new()
-	trail.amount = 36
-	trail.lifetime = 0.45
-	trail.local_coords = false
-	trail.direction = -facing
-	trail.spread = 24.0
-	trail.initial_velocity_min = 1.0
-	trail.initial_velocity_max = 2.6
-	trail.gravity = Vector3(0, 2.5, 0)
-	trail.color = Color(1.0, 0.55, 0.15)
-	trail.scale_amount_min = 0.35
-	trail.scale_amount_max = 0.7
-	var quad := QuadMesh.new()
-	quad.size = Vector2(0.8, 0.8)
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	mat.albedo_color = Color(1.0, 0.6, 0.2)
-	mat.albedo_texture = load("res://assets/vfx/flame_03.png")
-	quad.material = mat
-	trail.mesh = quad
-	node.add_child(trail)
+	_juice().attach_trail(node, "fire")  # beat 3 trail+ghosts
+	node.scale = Vector3.ONE * 0.55
 	# Converge on the crosshair point (locked enemy chest or aim ray point).
 	var proj_vel: Vector3 = (aim_point - node.position).normalized() * 27.0
 	projectiles.append({"node": node, "vel": proj_vel, "ttl": 2.4,
-		"target": locked_target})
+		"target": locked_target, "kind": "fire", "age": 0.0})
 	crosshair_pulse = 7.0
 	_show_message("Ember Blade!")
 
@@ -12475,6 +12609,9 @@ func _explode_fireball(pos: Vector3) -> void:
 		26, 10.0, 0.55, 180.0, Vector3.UP, Vector3(0, -6, 0), 0.6)
 	_flash_light(pos, Color(1.0, 0.55, 0.2), 4.0, 14.0, 0.4)
 	_play_sfx("fireball_impact")
+	_juice().burst(pos, "fire")  # beat 4 flash+sparks+ring
+	_juice().impact_sound("fire")  # beat 6 boom
+	_juice().lingering(Vector3(pos.x, Terrain.ground_height(pos.x, pos.z, pos.y), pos.z), "fire", 3.8)  # beat 7 burning
 	for enemy in enemies.duplicate():
 		var d: Vector3 = enemy.node.position - pos
 		d.y = 0
@@ -12486,6 +12623,13 @@ func _explode_fireball(pos: Vector3) -> void:
 func _update_projectiles(delta: float) -> void:
 	for proj in projectiles.duplicate():
 		proj.ttl -= delta
+		if not proj.get("gravity", false):
+			proj["age"] = float(proj.get("age", 0.0)) + delta
+		# Beat 2: core swells with overshoot just after launch.
+		var swell_age: float = float(proj.get("age", 0.0))
+		if swell_age < 0.30 and is_instance_valid(proj.node):
+			var sf := swell_age / 0.30
+			proj.node.scale = Vector3.ONE * (0.55 + 0.75 * sin(sf * PI * 0.72))
 		if proj.get("gravity", false):
 			# Catapult arc: analytic ballistic flight, exactly as previewed
 			# (frame-rate independent, landing matches the preview ring).
@@ -12528,6 +12672,8 @@ func _cast_frost_nova() -> void:
 		return
 	_play_anim(player_anim, "Spellcast_Raise", 1.25)
 	_face_aim()
+	_juice().cast_pop(player.position + Vector3(0, 1.5, 0), "frost")
+	_juice().cast_sound("frost")
 	_frost_nova_at(player.position)
 
 
@@ -12552,6 +12698,9 @@ func _frost_nova_at(centre: Vector3) -> void:
 	add_child(ring)
 	effects.append({"node": ring, "ttl": 0.65, "max_ttl": 0.65, "grow": 11.0})
 	_flash_light(pos, Color(0.5, 0.8, 1.0), 3.0, 13.0, 0.45)
+	_juice().burst(pos, "frost")
+	_juice().impact_sound("frost")
+	_juice().lingering(centre, "frost", 4.2)  # beat 7 chill aftermath
 	for enemy in enemies.duplicate():
 		var d: Vector3 = enemy.node.position - centre
 		d.y = 0
@@ -12583,40 +12732,34 @@ func _cast_lightning() -> void:
 		return
 	_play_anim(player_anim, "Spellcast_Shoot", 1.4)
 	_face_aim()
+	_juice().cast_pop(player.position + Vector3(0, 1.5, 0), "lightning")
+	_juice().cast_sound("lightning")
 	_strike_lightning_at(target.node.position)
 
 
 func _strike_lightning_at(base: Vector3) -> void:
 	_play_sfx("lightning_strike")
 	_play_sfx("lightning_zap", 1.05)
-	# Jagged bolt: stacked emissive segments from sky to the strike point.
-	var prev := base + Vector3(0, 22.0, 0)
-	for i in 7:
-		var tt := float(i + 1) / 7.0
-		var point := base + Vector3(randf_range(-0.9, 0.9) * (1.0 - tt),
-			22.0 * (1.0 - tt), randf_range(-0.9, 0.9) * (1.0 - tt))
-		if i == 6:
-			point = base + Vector3(0, 0.6, 0)
-		var seg := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.14
-		cyl.bottom_radius = 0.14
-		cyl.height = prev.distance_to(point)
-		cyl.radial_segments = 6
-		cyl.material = _emissive(Color(0.75, 0.88, 1.0), 4.5)
-		seg.mesh = cyl
-		seg.position = (prev + point) * 0.5
-		add_child(seg)
-		seg.look_at(point, Vector3.RIGHT)
-		seg.rotate_object_local(Vector3.RIGHT, PI / 2.0)
-		effects.append({"node": seg, "ttl": 0.32, "max_ttl": 0.32, "grow": 0.0})
-		prev = point
+	# 7-step bolt (scripts/lightning_fx.gd): sharp-corner squiggle,
+	# thick at bends / thin between, broad soft glow + narrower bright
+	# glow + tapered forks/arcs/sparks + white-hot core, 4 variants
+	# swapped every 2 frames, flash->thin->break->fade in ~0.25 s.
+	# Self-animates and frees itself; damage/glow/particles below stay.
+	var bolt := LightningFxRef.new()
+	bolt.name = "StormEdgeBolt"
+	add_child(bolt)
+	bolt.strike(base + Vector3(randf_range(-1.5, 1.5), 22.0,
+		randf_range(-1.5, 1.5)), base + Vector3(0, 0.4, 0),
+		{"duration": 0.26, "base_width": 0.17, "auto_free": true})
 	_glow_sprite(self, base + Vector3(0, 1.4, 0), Color(0.8, 0.9, 1.0, 0.95),
 		"res://assets/vfx/flare_01.png", 6.0)
 	_vfx_particles(base + Vector3(0, 1.0, 0), Color(0.7, 0.85, 1.0),
 		"res://assets/vfx/spark_05.png", 42, 9.0, 0.6, 180.0, Vector3.UP,
 		Vector3(0, -9, 0), 0.65)
 	_flash_light(base + Vector3(0, 2.5, 0), Color(0.7, 0.85, 1.0), 5.0, 18.0, 0.35)
+	_juice().burst(base + Vector3(0, 0.6, 0), "lightning", 1.15)
+	_juice().impact_sound("lightning")
+	_juice().lingering(base, "lightning", 3.2)  # beat 7 sparking aftermath
 	for enemy in enemies.duplicate():
 		var d: Vector3 = enemy.node.position - base
 		d.y = 0
@@ -12649,7 +12792,12 @@ func _dash_slash(power_dist := 0.0) -> void:
 	dash_hit.clear()
 	attack_timer = 0.3
 	_play_anim(player_anim, "2H_Melee_Attack_Spin", 1.6)
+	_player_swipe(str(WEAPON_REGISTRY[clampi(appearance.weapon, 0, WEAPON_REGISTRY.size() - 1)].kind),
+		str(WEAPON_REGISTRY[clampi(appearance.weapon, 0, WEAPON_REGISTRY.size() - 1)].name), 2, 0.5)
 	_play_sfx("dash_slash")
+	_juice().cast_pop(player.position + Vector3(0, 1.2, 0), "dash")
+	_juice().cast_sound("dash")
+	_juice().attach_trail(player, "dash", 0.55)  # beat 3 dash trail
 	_vfx_particles(player.position + Vector3(0, 1.1, 0), Color(0.55, 0.85, 1.0),
 		"res://assets/vfx/circle_05.png", 24, 4.5, 0.45, 180.0, Vector3.UP,
 		Vector3.ZERO, 0.8)
@@ -13124,6 +13272,7 @@ func _update_duel_opponent(adv: Dictionary, delta: float) -> void:
 	elif adv.attack_cd <= 0.0:
 		adv.attack_cd = 1.15
 		_play_anim(adv.anim, "1H_Melee_Attack_Slice_Diagonal", 1.3)
+		_actor_swipe(node, Color(1.0, 0.75, 0.4, 0.9), 1.35, 0.34, 0.24)
 		_hurt_player(5.0 + float(adv.get("level", 10)) * 0.65,
 			to_player.normalized(), "duel")
 
@@ -13161,6 +13310,7 @@ func _update_guards(delta: float) -> void:
 			elif guard.attack_cd <= 0.0:
 				guard.attack_cd = 1.2
 				_play_anim(guard.anim, "1H_Melee_Attack_Chop", 1.25)
+				_actor_swipe(node, Color(0.85, 0.9, 1.0, 0.9), 1.4, 0.34, 0.24)
 				_hurt_player(13.0, to_player.normalized(), "warden")
 		else:
 			if str(guard.cursor) != "green":
@@ -13822,6 +13972,7 @@ func _switch_key() -> void:
 	var to_enemy: Vector3 = target.node.position - adv.node.position
 	adv.node.rotation.y = atan2(to_enemy.x, to_enemy.z)
 	_play_anim(adv.anim, "1H_Melee_Attack_Slice_Diagonal", 1.5)
+	_actor_swipe(adv.node, Color(1.0, 0.85, 0.35, 0.95), 1.4, 0.4, 0.3)
 	_burst(adv.node.position + Vector3(0, 1.5, 0), Color(1.0, 0.85, 0.35))
 	_burst(target.node.position + Vector3(0, 1.5, 0), Color(1.0, 0.70, 0.25))
 	_damage_enemy(target, randf_range(15.0, 23.0)
@@ -14001,6 +14152,7 @@ func _update_companion(adv: Dictionary, delta: float) -> void:
 			_burst(node.position + Vector3(0, 1.8, 0),
 				BBPartyRef.role_color("tank"))
 			_play_anim(adv.anim, "1H_Melee_Attack_Chop", 0.9)
+			_actor_swipe(node, Color(1.0, 0.8, 0.4, 0.9), 1.35, 0.34, 0.24)
 			_chat_system("%s taunts the monster off %s!" % [nm, player_name])
 			if not prey.is_empty():
 				_companion_move(adv, prey.node.position, speed, delta)
@@ -14023,6 +14175,8 @@ func _update_companion(adv: Dictionary, delta: float) -> void:
 					_play_anim(adv.anim,
 						"Spellcast_Shoot" if role == "healer"
 						else "1H_Melee_Attack_Slice_Diagonal", 1.3)
+				if role != "healer":
+					_actor_swipe(node, BBPartyRef.role_color(role), 1.35, 0.34, 0.24)
 					_damage_enemy(prey, randf_range(9.0, 16.0)
 						* float(entry.get("dmg", 1.0))
 						* (0.8 + float(adv.level) * 0.035),

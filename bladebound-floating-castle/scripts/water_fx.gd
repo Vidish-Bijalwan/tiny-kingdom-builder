@@ -159,6 +159,12 @@ static func feature_list() -> Array:
 		"registered water bodies registry (level/depth/current queries)",
 		"apply_river()/apply_lake() material swap for Terrain meshes",
 		"time-of-day sky palettes driving reflection colour",
+		"Reel A displacement cliffs (terrain vertex + height/normal detail)",
+		"Reel A planar reflection water (fake mirrored env/shore, lake+river)",
+		"Reel A flow map distortion (two-phase, river + waterfall sheet)",
+		"Reel A turbulence waterfall strands (domain-warped fall sheet)",
+		"Reel A particle spray at falls (ballistic plunge-base emitter)",
+		"Reel A texture splatting moss on stone (terrain splat layer)",
 	]
 
 
@@ -204,6 +210,8 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, unshaded;
 uniform float speed = 2.6;
 uniform float strength = 0.92;
+uniform float turbulence = 1.0;       // Reel A strand warp amount
+uniform float flow_map_strength = 1.0;  // Reel A flow-map distortion
 varying vec2 wuv;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vnoise(vec2 p) {
@@ -216,9 +224,32 @@ float vnoise(vec2 p) {
 void vertex() { wuv = UV; }
 void fragment() {
 	// UV.y: 0 at lip, 1 at plunge pool. Streaks race downward.
-	float streak = vnoise(vec2(wuv.x * 22.0, wuv.y * 3.0 - TIME * speed));
-	float streak2 = vnoise(vec2(wuv.x * 47.0 + 8.0, wuv.y * 6.0 - TIME * speed * 1.5));
-	float body = smoothstep(0.28, 0.72, streak * 0.65 + streak2 * 0.35);
+	// Reel A flow map: procedural flow field points down-sheet and
+	// converges toward centre; two-phase sampling (crossfaded phases)
+	// distorts streaks along it without stretching, classic flow-map.
+	vec2 flow = normalize(vec2((0.5 - wuv.x) * 0.55, 1.0));
+	float phase = fract(TIME * speed * 0.22);
+	vec2 fuv = vec2(wuv.x * 22.0, wuv.y * 3.0);
+	vec2 foff = flow * flow_map_strength * vec2(3.0, 1.4);
+	float streak = mix(vnoise(fuv - foff * phase),
+		vnoise(fuv - foff * (phase - 1.0)), phase);
+	// Reel A turbulence: fbm domain warp grows down the fall, tearing
+	// the sheet into separated strands with per-strand speed variation.
+	float turb = vnoise(vec2(wuv.x * 9.0, wuv.y * 2.2 - TIME * speed * 0.8))
+		* 0.65 + vnoise(vec2(wuv.x * 23.0 + 4.0,
+		wuv.y * 5.0 - TIME * speed * 1.3)) * 0.35;
+	float warp = (turb - 0.5) * 0.16 * turbulence
+		* smoothstep(0.05, 0.85, wuv.y);
+	float strand_id = floor((wuv.x + warp) * 26.0);
+	float strand_speed = 0.75 + hash(vec2(strand_id, 3.7)) * 0.7;
+	float strand = vnoise(vec2((wuv.x + warp) * 26.0,
+		wuv.y * 1.6 - TIME * speed * strand_speed));
+	float gaps = smoothstep(0.30, 0.62, strand
+		+ (1.0 - wuv.y) * 0.35);  // solid at lip, strands below
+	float streak2 = vnoise(vec2((wuv.x + warp) * 47.0 + 8.0,
+		wuv.y * 6.0 - TIME * speed * 1.5));
+	float body = smoothstep(0.28, 0.72, streak * 0.55 + streak2 * 0.30
+		+ strand * 0.30) * mix(1.0, gaps, 0.55 * turbulence);
 	float edge = smoothstep(0.0, 0.16, wuv.x) * smoothstep(1.0, 0.84, wuv.x);
 	float head = smoothstep(0.0, 0.10, wuv.y);
 	float foot = smoothstep(0.72, 1.0, wuv.y);  // foam burst at base
@@ -290,6 +321,185 @@ void fragment() {
 	COLOR = vec4(col, strength * (0.62 + 0.30 * (1.0 - vig)));
 }
 """
+
+## Reel A water: WV presets + planar reflection (fake mirrored env:
+## reflected-view gradient, mirrored shore smear, sun disc) + flow-map
+## distortion (procedural flow field, two-phase sampling). Applied to
+## river/lake/falls pool+lip+stream; other bodies keep WV presets.
+const REEL_WATER_SHADER := """
+shader_type spatial;
+render_mode blend_mix, depth_prepass_alpha, cull_disabled,
+	diffuse_burley, specular_schlick_ggx;
+uniform vec4 shallow_color : source_color = vec4(0.16, 0.42, 0.48, 0.78);
+uniform vec4 deep_color : source_color = vec4(0.03, 0.16, 0.28, 0.94);
+uniform vec4 sky_color : source_color = vec4(0.55, 0.72, 0.88, 1.0);
+uniform vec2 flow_dir = vec2(0.83, 0.55);
+uniform float flow_speed = 0.22;
+uniform float wave_scale = 14.0;
+uniform float wave_height = 0.0;
+uniform float foam_amount = 0.55;
+uniform float reflection_strength = 0.55;
+uniform float planar_reflection_strength = 0.7;
+uniform float flow_map_strength = 0.8;
+uniform float caustic_strength = 0.35;
+uniform float ice_amount = 0.0;
+uniform float rain_ripple = 0.0;
+uniform float glint_strength = 0.5;
+uniform int uv_mode = 0;
+varying vec2 wuv;
+varying vec3 wp;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+		mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+void vertex() {
+	wuv = UV;
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	VERTEX.y += sin(TIME * 1.4 + wp.x * 0.35 + wp.z * 0.27) * wave_height;
+}
+void fragment() {
+	vec2 p;
+	float edge;
+	float centre;
+	if (uv_mode == 1) {
+		p = vec2(wuv.x * 3.0, wuv.y * 0.14);
+		edge = smoothstep(0.32, 0.5, abs(wuv.x - 0.5));
+		centre = 1.0 - abs(wuv.x - 0.5) * 2.0;
+	} else if (uv_mode == 2) {
+		p = wp.xz * wave_scale * 0.08;
+		edge = 0.0;
+		centre = 0.45;
+	} else {
+		p = wuv * wave_scale;
+		float r = length(wuv - 0.5) * 2.0;
+		edge = smoothstep(0.80, 0.995, r);
+		centre = clamp(1.0 - r, 0.0, 1.0);
+	}
+	// Reel A flow map: procedural flow field. River bends downstream
+	// around the channel centre; lake drifts along flow_dir, rotated
+	// by low-frequency noise. Two-phase sampling crossfades phases so
+	// the pattern advects along the field without stretching.
+	vec2 fd = normalize(flow_dir + vec2(0.0001));
+	if (uv_mode == 1) {
+		fd = normalize(vec2(sin(wuv.y * 0.07) * 0.30
+			+ (vnoise(vec2(wuv.y * 0.045, 1.7)) - 0.5) * 0.8
+			+ (wuv.x - 0.5) * 0.35, 1.0));
+	} else {
+		float ang = (vnoise(p * 0.16 + 6.1) - 0.5) * 1.5;
+		float ca = cos(ang);
+		float sa = sin(ang);
+		fd = mat2(vec2(ca, -sa), vec2(sa, ca)) * fd;
+	}
+	float phase = fract(TIME * flow_speed * 0.85);
+	vec2 foff = fd * flow_map_strength;
+	float n1 = mix(vnoise(p - foff * phase),
+		vnoise(p - foff * (phase - 1.0)), phase);
+	float n2 = mix(vnoise(p * 2.3 - foff * phase * 1.7 + 4.7),
+		vnoise(p * 2.3 - foff * (phase - 1.0) * 1.7 + 4.7), phase);
+	float n = n1 * 0.62 + n2 * 0.38;
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.2);
+	vec4 col = mix(deep_color, shallow_color,
+		clamp(n * 0.72 + edge * 0.38 - centre * 0.22, 0.0, 1.0));
+	// Reel A planar reflection (fake mirrored env): reflect the view
+	// ray about the wave-perturbed plane normal; sample an analytic
+	// mirrored environment — zenith/horizon sky gradient, dark shore
+	// silhouette smeared near the horizon, sun disc. No render target.
+	vec3 wn = normalize(vec3((n1 - 0.5) * 0.42, 1.0, (n2 - 0.5) * 0.42));
+	vec3 refl = reflect(normalize(wp - CAMERA_POSITION_WORLD), wn);
+	vec3 zenith = sky_color.rgb * vec3(0.42, 0.62, 1.05);
+	vec3 env = mix(sky_color.rgb, zenith,
+		pow(clamp(refl.y, 0.0, 1.0), 0.55));
+	float shore_n = vnoise(vec2(atan(refl.x, refl.z) * 7.0,
+		(wp.x + wp.z) * 0.035));
+	vec3 shore = mix(vec3(0.08, 0.14, 0.09), vec3(0.24, 0.21, 0.15),
+		shore_n);
+	env = mix(shore, env, smoothstep(-0.04, 0.24, refl.y));
+	env += vec3(1.0, 0.94, 0.80)
+		* pow(max(dot(refl, normalize(vec3(-0.45, 0.60, -0.38))), 0.0), 90.0)
+		* 0.85;
+	col.rgb = mix(col.rgb, env, clamp(fres * planar_reflection_strength
+		+ planar_reflection_strength * 0.10, 0.0, 0.92)
+		* (0.35 + reflection_strength));
+	float ca = vnoise(p * 3.1 + vec2(TIME * 0.35, -TIME * 0.27))
+		* vnoise(p * 3.9 - vec2(TIME * 0.29, TIME * 0.22) + 9.1);
+	col.rgb += vec3(0.75, 0.92, 0.95) * pow(ca, 2.0)
+		* caustic_strength * (0.25 + edge * 0.75);
+	col.rgb += vec3(1.0, 0.97, 0.88) * pow(n, 9.0) * glint_strength * 0.35;
+	float pulse = 0.16 * sin(TIME * 1.6 + p.y * 1.7 + p.x * 0.8);
+	float foam = edge * smoothstep(0.42, 0.8, n + pulse) * foam_amount;
+	foam += smoothstep(0.80, 0.94, n) * foam_amount * 0.30 * centre;
+	if (rain_ripple > 0.001) {
+		vec2 gp = p * 2.6;
+		vec2 cell = floor(gp);
+		float h = hash(cell);
+		vec2 cpos = vec2(hash(cell + 17.0), hash(cell + 43.0)) * 0.6 + 0.2;
+		float rphase = fract(TIME * 0.65 + h);
+		float ring = smoothstep(0.07, 0.0,
+			abs(length(fract(gp) - cpos) - rphase * 0.42)) * (1.0 - rphase);
+		col.rgb = mix(col.rgb, vec3(0.92, 0.97, 1.0), ring * rain_ripple * 0.5);
+		foam += ring * rain_ripple * 0.25;
+	}
+	float ice_n = vnoise(p * 1.35 + 7.3) + edge * 0.30;
+	float ice_mask = smoothstep(1.02 - ice_amount, 1.20 - ice_amount, ice_n)
+		* step(0.001, ice_amount);
+	float crack = smoothstep(0.030, 0.0, abs(vnoise(p * 2.4 + 3.1) - 0.5))
+		* ice_mask;
+	vec3 ice_col = mix(vec3(0.62, 0.78, 0.88), vec3(0.90, 0.95, 0.99),
+		vnoise(p * 4.0));
+	col.rgb = mix(col.rgb, vec3(0.42, 0.60, 0.70),
+		ice_amount * 0.5 * (1.0 - ice_mask));
+	col.rgb = mix(col.rgb, ice_col, ice_mask * 0.92);
+	col.rgb = mix(col.rgb, vec3(0.98), crack * 0.35);
+	foam *= 1.0 - ice_mask;
+	col.rgb = mix(col.rgb, vec3(0.94, 0.97, 0.97), clamp(foam, 0.0, 1.0));
+	ALBEDO = col.rgb;
+	float alpha = clamp(mix(col.a, 0.97, ice_mask) + foam * 0.5
+		- edge * 0.10, 0.0, 1.0);
+	if (uv_mode == 0) {
+		float r2 = length(wuv - 0.5) * 2.0;
+		alpha *= 1.0 - smoothstep(0.76, 1.0, r2) * 0.97;
+	}
+	ALPHA = alpha;
+	ROUGHNESS = mix(mix(0.06, 0.30, n), 0.5, ice_mask);
+	SPECULAR = mix(0.7, 0.35, ice_mask);
+	NORMAL_MAP = vec3(n1 - 0.5, n2 - 0.5, 1.0) * (0.35 * (1.0 - ice_mask))
+		+ vec3(0.0, 0.0, 0.65);
+}
+"""
+
+var _reel_mats: Dictionary = {}
+
+
+## Reel A material for a WV preset kind: copies preset params, adds
+## planar-reflection / flow-map strengths per body.
+func reel_water_material(kind: String) -> ShaderMaterial:
+	if _reel_mats.has(kind):
+		return _reel_mats[kind]
+	var src := WV.water_material(kind)
+	var m := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = REEL_WATER_SHADER
+	m.shader = sh
+	for param in ["shallow_color", "deep_color", "sky_color", "flow_dir",
+			"flow_speed", "wave_scale", "foam_amount",
+			"reflection_strength", "caustic_strength", "glint_strength",
+			"uv_mode"]:
+		var v: Variant = src.get_shader_parameter(param)
+		if v != null:
+			m.set_shader_parameter(param, v)
+	var planar: float = {"lake": 0.95, "river": 0.65, "pool": 0.40,
+		"pond": 0.85}.get(kind, 0.6)
+	var flow: float = {"lake": 0.55, "river": 1.15, "pool": 1.30,
+		"pond": 0.35}.get(kind, 0.7)
+	m.set_shader_parameter("planar_reflection_strength", planar)
+	m.set_shader_parameter("flow_map_strength", flow)
+	_reel_mats[kind] = m
+	return m
+
 
 var _mat_cache: Dictionary = {}
 
@@ -365,7 +575,7 @@ func _rock(parent: Node, pos: Vector3, scale_v: Vector3, rot_y: float,
 ## downstream, bank foam, whitecaps, sky reflection, rain rings).
 func apply_river(river_mi: MeshInstance3D) -> MeshInstance3D:
 	if river_mi and river_mi.mesh:
-		river_mi.mesh.surface_set_material(0, WV.water_material("river"))
+		river_mi.mesh.surface_set_material(0, reel_water_material("river"))
 		river_mi.name = "RiverWater"
 	return river_mi
 
@@ -374,7 +584,7 @@ func apply_river(river_mi: MeshInstance3D) -> MeshInstance3D:
 ## coordinator has one obvious wiring point for both bodies.
 func apply_lake(lake_mi: MeshInstance3D) -> MeshInstance3D:
 	if lake_mi and lake_mi.mesh:
-		lake_mi.mesh.surface_set_material(0, WV.water_material("lake"))
+		lake_mi.mesh.surface_set_material(0, reel_water_material("lake"))
 		lake_mi.name = "LakeWater"
 	return lake_mi
 
@@ -453,7 +663,7 @@ func build_waterfall(parent: Node, base: Vector3, facing: Vector3,
 	# Lip rock + source pool + stream strip feeding the fall.
 	_rock(root, Vector3(0, height + 0.25, -1.9),
 		Vector3(width * 0.66, 0.85, 2.3), 0.2, Color(0.80, 0.83, 0.78))
-	var lip_pool := _disc(width * 0.42, WV.water_material("pond"))
+	var lip_pool := _disc(width * 0.42, reel_water_material("pond"))
 	lip_pool.name = "WaterfallLipPool"
 	lip_pool.position = Vector3(0, height + 0.38, -2.7)
 	lip_pool.scale = Vector3(1.0, 1.0, 1.25)
@@ -462,7 +672,7 @@ func build_waterfall(parent: Node, base: Vector3, facing: Vector3,
 	stream.name = "WaterfallSourceStream"
 	var sp := PlaneMesh.new()
 	sp.size = Vector2(width * 0.52, 2.6)
-	sp.material = WV.water_material("river")
+	sp.material = reel_water_material("river")
 	stream.mesh = sp
 	stream.position = Vector3(0, height + 0.40, -1.45)
 	stream.rotation.x = deg_to_rad(7.0)
@@ -477,13 +687,15 @@ func build_waterfall(parent: Node, base: Vector3, facing: Vector3,
 		var mat := _shader_mat("fall", FALL_SHADER).duplicate() as ShaderMaterial
 		mat.set_shader_parameter("speed", 2.6 + layer * 0.7)
 		mat.set_shader_parameter("strength", 0.92 - layer * 0.30)
+		mat.set_shader_parameter("turbulence", 1.0 - layer * 0.35)
+		mat.set_shader_parameter("flow_map_strength", 1.0 + layer * 0.4)
 		mat.render_priority = 4 + layer
 		sheet.mesh.surface_set_material(0, mat)
 		sheet.position = Vector3(0, height + 0.45, -0.25 - layer * 0.38)
 		sheet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(sheet)
 	# Plunge foam pool + collar + wet band.
-	var pool := _disc(width * 1.05, WV.water_material("pool"))
+	var pool := _disc(width * 1.05, reel_water_material("pool"))
 	pool.name = "WaterfallFoamPool"
 	pool.position = Vector3(0, 0.07, 0.9)
 	pool.scale = Vector3(1.0, 1.0, 1.25)
@@ -495,6 +707,12 @@ func build_waterfall(parent: Node, base: Vector3, facing: Vector3,
 	mist.name = "WaterfallMist"
 	mist.position = Vector3(0, 0.5, 1.1)
 	root.add_child(mist)
+	# Reel A particle spray: ballistic droplets kicked up where the
+	# sheet hits the plunge pool (distinct from the buoyant mist).
+	var spray := _spray_emitter(width)
+	spray.name = "WaterfallSpray"
+	spray.position = Vector3(0, 0.25, 1.0)
+	root.add_child(spray)
 	# Spatial sound hook: looped river ambience, distance falloff.
 	var player := AudioStreamPlayer3D.new()
 	player.name = "WaterfallAudio"
@@ -513,7 +731,7 @@ func build_waterfall(parent: Node, base: Vector3, facing: Vector3,
 	player.play()
 	var pool_centre := base + facing.normalized() * 0.9 + Vector3(0, 0.07, 0)
 	_waterfall = {"root": root, "base": base, "pool": pool_centre,
-		"radius": width * 1.1, "height": height, "mist": mist,
+		"radius": width * 1.1, "height": height, "mist": mist, "spray": spray,
 		"audio": player, "facing": facing.normalized()}
 	register_body(pool_centre, width * 1.1, "pool",
 		facing.normalized(), 1.3)
@@ -580,6 +798,33 @@ func _mist_emitter(radius: float, amount: int, alpha: float) -> CPUParticles3D:
 	p.color_ramp = ramp
 	p.mesh = _soft_quad(2.4, Color.WHITE)
 	p.visibility_aabb = AABB(Vector3(-14, -4, -14), Vector3(28, 18, 28))
+	return p
+
+
+## Reel A falls spray: fast ballistic droplets, gravity arc, short
+## life, small bright quads. One draw, distance-gated with the mist.
+func _spray_emitter(width: float) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	p.amount = 56
+	p.lifetime = 0.85
+	p.preprocess = 0.85
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(width * 0.34, 0.12, 0.55)
+	p.direction = Vector3(0.0, 1.0, 0.45)  # up + out with the fall
+	p.spread = 34.0
+	p.gravity = Vector3(0.0, -9.8, 0.0)
+	p.initial_velocity_min = 2.6
+	p.initial_velocity_max = 5.2
+	p.damping_min = 0.4
+	p.damping_max = 0.9
+	p.scale_amount_min = 0.10
+	p.scale_amount_max = 0.30
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(0.96, 0.99, 1.0, 0.80))
+	ramp.set_color(1, Color(0.92, 0.97, 0.99, 0.0))
+	p.color_ramp = ramp
+	p.mesh = _soft_quad(0.55, Color.WHITE)
+	p.visibility_aabb = AABB(Vector3(-10, -3, -10), Vector3(20, 14, 20))
 	return p
 
 
@@ -1238,6 +1483,9 @@ func ice_at(pos: Vector3) -> float:
 func set_rain(amount01: float) -> void:
 	_rain = clampf(amount01, 0.0, 1.0)
 	WV.set_water_rain(_rain)
+	for kind in _reel_mats:
+		(_reel_mats[kind] as ShaderMaterial).set_shader_parameter(
+			"rain_ripple", _rain)
 
 
 func set_wetness(amount01: float) -> void:
@@ -1257,6 +1505,9 @@ func set_time_of_day(tod: float) -> void:
 	_tod = tod
 	var sky := _sky_color(tod)
 	WV.apply_water_sky(sky)
+	for kind in _reel_mats:
+		(_reel_mats[kind] as ShaderMaterial).set_shader_parameter(
+			"sky_color", sky)
 	if _glint:
 		var day := clampf(sin(tod * TAU - PI * 0.5) * 0.5 + 0.5, 0.0, 1.0)
 		(_glint.mesh.material as ShaderMaterial) \
@@ -1287,6 +1538,11 @@ func _apply_puddle_visual() -> void:
 
 func _apply_ice_visual() -> void:
 	WV.set_water_ice(_ice)
+	var ice_scale := {"lake": 0.55, "river": 0.16, "pool": 0.05,
+		"pond": 0.8}
+	for kind in _reel_mats:
+		(_reel_mats[kind] as ShaderMaterial).set_shader_parameter(
+			"ice_amount", _ice * float(ice_scale.get(kind, 0.3)))
 	for patch in _ice_patches:
 		var node: MeshInstance3D = patch.node
 		node.visible = _ice > 0.03
@@ -1504,6 +1760,7 @@ func _update_life(delta: float, focus: Vector3) -> void:
 	if not _waterfall.is_empty():
 		var near := (_waterfall.base as Vector3).distance_to(focus) < 110.0
 		(_waterfall.mist as CPUParticles3D).emitting = near
+		(_waterfall.spray as CPUParticles3D).emitting = near
 		var audio := _waterfall.audio as AudioStreamPlayer3D
 		if near and not audio.playing:
 			audio.play()

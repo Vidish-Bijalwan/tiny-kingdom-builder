@@ -18,6 +18,13 @@ window/size/viewport_height=720
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 
+[physics]
+
+; Jolt is built into Godot 4.4+ (user runs 4.8); see docs/REPOS.md.
+; Currently inert: the game uses analytic colliders, no physics bodies.
+; On the 4.3 VM this names an unknown engine and Godot falls back.
+3d/physics_engine="Jolt Physics"
+
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
