@@ -23,6 +23,8 @@ rituals are original to Bladebound.
 | Onboarding | Live | Objective chain in `main.gd` (`_onboard_stage`): talk to blacksmith → defeat 3 starter skeletons → main quest accepted; objective banner/tracker/compass share one source (`_update_objective`) | Starts on dive-in; chat system lines announce updates |
 | Safe minimap | Live | Circular minimap + parchment full map (`map_canvas.gd`), safe-zone ring (`SAFE_CENTER`/`SAFE_RADIUS`) drawn on both, click minimap → full map, click map → waypoint | `_build_minimap`, `_update_minimap`, `_toggle_map`, `_update_safe_rings` |
 
+| Skill slots / mastery | Live | `skill_slots.gd`: 12 slots unlock Lv1–20, 26 combat/passive/non-combat skills, train-by-use 0–1000 while equipped, milestones 100/300/600/1000, mastery chains (Katana, Dual Blades, …), identity modifiers at mastery 0 | `K` → `_toggle_skills` (slots panel, tab to skill tree); `_train_skill` hooks on melee/bow/dash/sprint/dodge/craft/brew/cook; weapon damage, speed, regen wired; save key `skill_slots`; see `docs/SKILL-SLOTS-V1.md` |
+
 ## Missing / partial (honest)
 
 - **Flowing Sky not wired** (above): vendored + helper exists, live sky is

@@ -9,6 +9,11 @@ extends Node3D
 ##           Main menu (Lane U3): Tab or middle-mouse swipe-down — circular
 ##           categories, equipment body diagram, items/weight, battle results
 ##           (M stays the world map; Tab was the free key — see docs/MENU-EQUIPMENT.md)
+##           Party/raid (Lane V2): E recruit adventurer (max 6 companions) · R Switch
+##           aggro swap · Shift+R order · F2 party/raid frames · F4 form/disband raid
+##           Skills [K] (Lane V1): 12 skill slots (unlock by level), combat/
+##           passive/non-combat skills train by use 0-1000 while equipped,
+##           mastery chains unlock Katana/Dual Blades/etc; tab to skill tree.
 ##           Traversal (Lane T3): W into handhold cliffs climb (stamina) · V/hold-Space
 ##           glider · X grapple anchors · H horse (whistle/mount) · E boat/cart/shrines
 ##           (attune to unlock, gold to fast-travel) · Ctrl/C dive while swimming
@@ -28,6 +33,7 @@ const BBShopScreenRef = preload("res://scripts/shop_screen.gd")
 const BBCraftingScreen = preload("res://scripts/crafting_screen.gd")
 const BBEconomyDepthRef = preload("res://scripts/economy_depth.gd")  # Lane S3
 const BBSkillTreeRef = preload("res://scripts/skill_tree.gd")
+const BBSkillSlotsRef = preload("res://scripts/skill_slots.gd")  # Lane V1
 const SC = preload("res://scripts/scale_config.gd")
 const Terrain = preload("res://scripts/terrain.gd")
 const SurfaceFxRef = preload("res://scripts/surface_fx.gd")
@@ -53,6 +59,7 @@ const BBStoryRef = preload("res://scripts/story.gd")  # Lane T2 story/quests dep
 const BBSurvivalRef = preload("res://scripts/survival.gd")  # Lane U1 survival/status
 const BBPvpRef = preload("res://scripts/pvp_duels.gd")  # Lane U2 cursors/havens/duels/law
 const BBMenuEquipmentRef = preload("res://scripts/menu_equipment.gd")  # Lane U3 gesture menu/equipment/results
+const BBPartyRef = preload("res://scripts/party_raid.gd")  # Lane V2 party/raid/Switch
 # Round-4 integration state (surface/calendar/clock/dive/floor edge).
 var surface_fx
 var calendar
@@ -304,6 +311,9 @@ var crafting_screen: CanvasLayer
 var skill_tree
 var skill_mods := {}
 var skill_tree_screen: Control
+var skill_slots  # Lane V1: 12 slots + mastery (skill_slots.gd)
+var slot_mods := {}
+var skill_slots_screen: Control
 # Lane S2: Labyrinth Tower dungeon interior (scripts/dungeon.gd).
 var dungeon
 var tower_door_pos := Vector3(30, 0, -47.4)  # floor-1 tower door (+Z face)
@@ -343,6 +353,17 @@ var housing
 var social
 # Lane U2: colour cursors / safe havens / NPC duels / crime / wardens+jail.
 var pvp  # BBPvpRef instance (rules+state; this file owns nodes/HP/UI)
+# Lane V2: party/raid/Switch (rules+state in party_raid.gd).
+var party  # BBPartyRef instance
+var _party_hud: Panel
+var _party_hud_title: Label
+var _party_hud_rows: Control
+var _party_hud_sig := ""
+var _party_hud_timer := 0.0
+var _raid_strip: Label
+var _party_panel: Panel
+var _party_panel_content: Control
+var _raid_col_labels: Array = []
 var guards: Array = []  # {node, anim, label, diamond, name, hp, max_hp, cursor, home, patrol, wp, attack_cd, respawn}
 var _villager_seq := 0
 var _player_diamond: MeshInstance3D
@@ -463,7 +484,10 @@ func _ready() -> void:
 func _init_swarm_systems() -> void:
 	audio = AudioDirectorRef.new()
 	add_child(audio)
-	audio.set_music_context("town")
+	audio.set_music_zone("town")
+	UiKitRef.ui_sound_hook = func(kind: String, pitch: float) -> void:
+		if audio:
+			audio.play_ui(kind, pitch)
 	quests = BBQuestsRef.new()
 	# Lane T2: story depth — branching choices/flags, faction standing,
 	# named-NPC schedules + dialogue trees (scripts/story.gd).
@@ -537,14 +561,29 @@ func _init_swarm_systems() -> void:
 	add_child(crafting_screen)
 	crafting_screen.free_brew_requested.connect(_on_free_brew)
 	crafting_screen.closed.connect(func(): _refresh_panel_hud(); _update_hud())
-	crafting_screen.upgraded.connect(func(_t, _n): _update_hud())
+	crafting_screen.upgraded.connect(func(_t, _n):
+		_train_skill("craft")
+		_update_hud())
 	skill_tree = BBSkillTreeRef.new(level)
 	skill_mods = skill_tree.modifiers()
 	skill_tree.modifiers_changed.connect(func(m): skill_mods = m; _apply_character_stats())
 	skill_tree_screen = skill_tree.make_screen({
-		"close": func(): _refresh_panel_hud()})
+		"close": func(): _refresh_panel_hud(),
+		"slots": func(): _show_skill_slots()})
 	skill_tree_screen.visible = false
 	ui_layer.add_child(skill_tree_screen)
+	# Lane V1: skill slots/mastery panel, tabbed with the skill tree on [K].
+	skill_slots = BBSkillSlotsRef.new(level)
+	slot_mods = skill_slots.modifiers()
+	skill_slots.modifiers_changed.connect(func(m):
+		slot_mods = m
+		_apply_character_stats())
+	skill_slots_screen = skill_slots.make_screen({
+		"close": func(): _refresh_panel_hud(),
+		"tree": func(): _show_skill_tree(),
+		"changed": func(): _update_hud()})
+	skill_slots_screen.visible = false
+	ui_layer.add_child(skill_slots_screen)
 	# Lane R3: housing + social state; panels built on open.
 	housing = BBHousingRef.new()
 	social = BBSocialRef.new()
@@ -575,6 +614,7 @@ func _init_swarm_systems() -> void:
 	traversal.build_hud(hud_layer)
 	glider_node = traversal.build_glider(player)
 	_chat_system("Main menu [Tab] · Quest log [J] · Standing & story [Y] · Stall [B] · Trade contract [T] · Pause [Esc] · Help [F1]")
+	_chat_system("Skills [K]: 12 skill slots — equipped skills train by use to 1000 mastery; tab to the skill tree")
 	_chat_system("Traversal: climb handhold cliffs [W] · glider [V] · grapple [X] · horse [H] · boat/cart/shrines [E]")
 	# Lane U1: survival/status layer + compact meters under the player
 	# frame, cooking pots on the authored campfires, starter kit so a
@@ -590,6 +630,7 @@ func _init_swarm_systems() -> void:
 			inventory[starter[0]] = int(starter[1])
 	_chat_system("Survival: eat [6] · elixir [N] · cure [7] · heal crystal [8] · teleport crystal [9] · repair [0] · bedroll [Z] · status [P] · cook [E] at campfires · sleep [E] at the Tavern bed")
 	_init_pvp()  # Lane U2 (after hud/ui layers + adventurers exist)
+	_init_party()  # Lane V2 party/raid/Switch
 
 
 func _mod(key: String) -> float:
@@ -706,6 +747,8 @@ func _open_crafting(mode: String, spot: Dictionary = {}) -> void:
 	skills_layer.visible = false
 	if skill_tree_screen:
 		skill_tree_screen.visible = false
+	if skill_slots_screen:
+		skill_slots_screen.visible = false
 	crafting_screen.weapon_label_text = WEAPON_REGISTRY[appearance.weapon].name
 	crafting_screen.armour_label_text = SHIELD_REGISTRY[appearance.shield].name
 	if mode == "alchemy" and not spot.is_empty():
@@ -717,6 +760,7 @@ func _open_crafting(mode: String, spot: Dictionary = {}) -> void:
 
 
 func _on_free_brew() -> void:
+	_train_skill("brew")  # Lane V1: alchemy trains by use
 	var spot: Dictionary = crafting_screen.get_meta("spot", {})
 	if spot.is_empty() or elapsed < float(spot.cooldown):
 		crafting_screen.show_feedback("The brew needs time to bubble again...", false)
@@ -2272,6 +2316,12 @@ func _add_xp(amount: int) -> void:
 		mana = mana_max
 		if skill_tree:
 			skill_tree.set_level(level)
+		if skill_slots:
+			var new_slots: int = skill_slots.set_level(level)
+			if new_slots > 0:
+				_show_message("New skill slot unlocked! (%d/%d — press [K])"
+					% [skill_slots.unlocked_slot_count(), 12])
+				_chat_system(skill_slots.summary_line())
 		_level_up_moment()
 	_update_hud()
 
@@ -2470,12 +2520,20 @@ func _nearest_interact() -> Dictionary:
 			or str(quest_target.get("action", "")) != "talk_only"):
 		best = quest_target
 		best_dist = 0.0
-	# Lane U2: challenge a nearby adventurer (quest/door/shop prompts win).
+	# Lane U2/V2: nearby adventurer — recruit (E) or duel (U);
+	# quest/door/shop prompts above still win.
 	if best.is_empty() and pvp and not pvp.duel_busy():
 		var rival := _nearest_adventurer(BBPvpRef.DUEL_RANGE)
 		if not rival.is_empty():
-			best = {"kind": "duel", "npc": rival,
-				"prompt": "[E] Challenge %s (Lv%d) to a duel" % [rival.name, int(rival.level)]}
+			if party and party.is_companion(str(rival.name)):
+				best = {"kind": "party", "npc": rival,
+					"prompt": "[E] Party — %s (%s) · [F2] manage · [R] Switch" % [rival.name, BBPartyRef.role_of(str(rival.name)).capitalize()]}
+			elif party and not party.party_full():
+				best = {"kind": "recruit", "npc": rival,
+					"prompt": "[E] Recruit %s (Lv%d %s) · [U] duel" % [rival.name, int(rival.level), BBPartyRef.role_of(str(rival.name)).capitalize()]}
+			else:
+				best = {"kind": "duel", "npc": rival,
+					"prompt": "[E] Challenge %s (Lv%d) to a duel" % [rival.name, int(rival.level)]}
 	# E4 harvest nodes only win when nothing else is in reach, so doors,
 	# vendors and animals keep priority on the shared E key.
 	if best.is_empty() and ecosystem:
@@ -2745,7 +2803,7 @@ func _interact() -> void:
 					"" if str(target.action) == "talk_only"
 						else str(target.action), time_of_day)
 				if audio:
-					audio.play_ui("ui_click")
+					audio.play_ui("click")
 			else:
 				_story_action(str(target.action),
 					{"npc_id": "", "def": target.get("def", {})})
@@ -2792,6 +2850,8 @@ func _interact() -> void:
 			skills_layer.visible = false
 			if skill_tree_screen:
 				skill_tree_screen.visible = false
+			if skill_slots_screen:
+				skill_slots_screen.visible = false
 			_economy_daily_tick()
 			shop_screen.open(target.vendor_id, self)
 			_refresh_panel_hud()
@@ -2801,10 +2861,15 @@ func _interact() -> void:
 			_play_sfx("door_open_1", 0.8)
 		"duel":
 			_open_duel_panel(target.npc)
+		"recruit":  # Lane V2
+			_recruit_adventurer(target.npc)
+		"party":  # Lane V2
+			_toggle_party_panel()
 		"campfire":
 			var cooked: Dictionary = survival.cook_best(inventory)
 			_show_message(str(cooked.get("msg", "")))
 			if bool(cooked.get("ok", false)):
+				_train_skill("cook")  # V1: cooking trains by use
 				_add_xp(int(cooked.get("xp", 0)))
 				_play_sfx("loot_potion", 0.8)
 				_burst(player.position + Vector3(0, 1.2, 0),
@@ -2862,7 +2927,7 @@ func _enter_dungeon() -> void:
 	_spawn_dungeon_guards(1)
 	_play_sfx("door_open_1", 0.7)
 	if audio:
-		audio.set_music_context("night")  # shrine loop = dungeon mood
+		audio.set_music_zone("dungeon")  # shrine loop, sub-layer + drips
 	_show_message(str(result.get("msg", "")))
 	_chat_system("Entered the Labyrinth Tower (Floor %d). Keys open the way up." % floor_num)
 	_update_minimap()
@@ -2908,7 +2973,7 @@ func _dungeon_interact() -> void:
 			grounded = true
 			_play_sfx("door_open_1", 0.8)
 			if audio:
-				audio.set_music_context("town")
+				audio.set_music_zone("town")
 	_update_hud()
 	_update_minimap()
 
@@ -2963,7 +3028,8 @@ func _spawn_dungeon_boss() -> void:
 	_show_message("THE TOWER WARDEN AWAKENS!")
 	_chat_system("The Tower Warden guards the boss chest. Good luck, climber.")
 	if audio:
-		audio.set_music_context("boss")
+		audio.set_music_zone("boss")
+		audio.notify_combat_event(0.5)
 
 
 func _clear_dungeon_enemies() -> void:
@@ -3095,7 +3161,8 @@ func _apply_character_stats() -> void:
 	mana_max = c.mana + float(skill_mods.get("max_mana_bonus", 0.0))
 	stamina_max = 100.0 + float(skill_mods.get("max_stamina_bonus", 0.0))
 	mana = minf(mana, mana_max)
-	speed_mult = c.speed * _mod("move_speed_mult")
+	speed_mult = c.speed * _mod("move_speed_mult") \
+		* float(slot_mods.get("move_speed_mult", 1.0))  # V1 sprinting
 
 
 func _code_weapon(code: String) -> Node3D:
@@ -5494,6 +5561,8 @@ func _rpc_chat(line: String) -> void:
 
 
 func _update_party() -> void:
+	if party:
+		_refresh_party_hud()
 	if not party_label:
 		return
 	var lines := ["PARTY", "◆ %s  Lv%d (you)" % [player_name, level]]
@@ -5502,7 +5571,7 @@ func _update_party() -> void:
 	party_label.text = "\n".join(lines)
 	var sig := "\n".join(lines) + "|%d|%.2f|%.2f" % [level, player_hp / maxf(1.0, player_max_hp), mana / maxf(1.0, mana_max)]
 	if party_frames_ui:
-		party_frames_ui.visible = remote_players.size() > 0 \
+		party_frames_ui.visible = not party and remote_players.size() > 0 \
 			and game_state == "playing"
 	if party_frames_ui and sig != _party_cache:
 		_party_cache = sig
@@ -5514,7 +5583,7 @@ func _update_party() -> void:
 				"level": 1, "hp_frac": 1.0, "mp_frac": 1.0, "glyph": "◆"})
 		var fresh := UiKitRef.make_party_frames(members, PARTY_W)
 		fresh.position = party_frames_ui.position
-		fresh.visible = remote_players.size() > 0 and game_state == "playing"
+		fresh.visible = not party and remote_players.size() > 0 and game_state == "playing"
 		party_frames_ui.get_parent().add_child(fresh)
 		party_frames_ui.queue_free()
 		party_frames_ui = fresh
@@ -5661,7 +5730,9 @@ func _spawn_adventurers() -> void:
 			"hp": 90.0 + float(spec[1]) * 9.0,
 			"max_hp": 90.0 + float(spec[1]) * 9.0, "cursor": "green",
 			"diamond": _make_cursor_diamond(node, 2.62), "respawn": 0.0,
-			"kind": "adventurer"})
+			"kind": "adventurer", "role": BBPartyRef.role_of(str(spec[0])),
+			"mp": 100.0, "heal_cd": 0.0, "taunt_cd": 0.0,
+			"down_timer": 0.0})
 
 
 func _update_adventurers(delta: float) -> void:
@@ -5674,6 +5745,9 @@ func _update_adventurers(delta: float) -> void:
 			continue
 		if pvp and pvp.duel_busy() and pvp.duel.get("opponent", {}) == adv:
 			_update_duel_opponent(adv, delta)
+			continue
+		if party and party.is_companion(str(adv.name)):
+			_update_companion(adv, delta)  # Lane V2 companion AI
 			continue
 		# Haven rest: adventurers mend while nobody is duelling them.
 		if float(adv.hp) < float(adv.max_hp) and not _safe_zone_at(node.position).is_empty():
@@ -5922,7 +5996,7 @@ func _refresh_panel_hud() -> void:
 		or (skills_layer and skills_layer.visible) \
 		or (shop_screen and shop_screen.is_open) \
 		or (crafting_screen and crafting_screen.is_open()) \
-		or (skill_tree_screen and skill_tree_screen.visible) \
+		or ((skill_tree_screen and skill_tree_screen.visible) or (skill_slots_screen and skill_slots_screen.visible)) \
 		or (housing_screen and housing_screen.visible) \
 		or (guild_screen and guild_screen.visible) \
 		or (friends_screen and friends_screen.visible) \
@@ -5941,6 +6015,8 @@ func _toggle_inventory() -> void:
 		shop_screen.close()
 	if skill_tree_screen and skill_tree_screen.visible:
 		skill_tree_screen.close()
+	if skill_slots_screen and skill_slots_screen.visible:
+		skill_slots_screen.close()
 	var open := not inventory_layer.visible
 	inventory_layer.visible = open
 	skills_layer.visible = false
@@ -6111,18 +6187,53 @@ func _show_battle_results(kill_name: String) -> void:
 
 
 
+## Lane V1: [K] opens the skill-slots panel; its tab strip switches
+## to the skill tree and back. K/Esc on either panel closes it.
 func _toggle_skills() -> void:
 	if shop_screen and shop_screen.is_open:
 		shop_screen.close()
 	inventory_layer.visible = false
 	skills_layer.visible = false
-	if skill_tree_screen.visible:
+	if skill_slots_screen.visible:
+		skill_slots_screen.close()
+	elif skill_tree_screen.visible:
 		skill_tree_screen.close()
 	else:
-		if skill_tree:
-			skill_tree.set_level(level)
+		_show_skill_slots()
+	_refresh_panel_hud()
+
+
+func _show_skill_slots() -> void:
+	if skill_tree_screen:
+		skill_tree_screen.visible = false
+	if skill_slots:
+		skill_slots.set_level(level)
+	if skill_slots_screen:
+		skill_slots_screen.open()
+	_refresh_panel_hud()
+
+
+func _show_skill_tree() -> void:
+	if skill_slots_screen:
+		skill_slots_screen.visible = false
+	if skill_tree:
+		skill_tree.set_level(level)
+	if skill_tree_screen:
 		skill_tree_screen.open()
 	_refresh_panel_hud()
+
+
+## Lane V1 train-by-use hook: silent unless a milestone/unlock lands.
+func _train_skill(event: String, ctx := {}) -> void:
+	if not skill_slots:
+		return
+	var result: Dictionary = skill_slots.train_event(event, ctx)
+	var msg := str(result.get("msg", ""))
+	if msg != "":
+		_show_message(msg)
+		_chat_system(msg)
+		if audio:
+			audio.play_ui("quest_complete")
 
 # ---- Lane R3: housing / guild / friends panels -------------------------
 # Shift+H housing (H stays horse), G guild, O friends. Panels pause the
@@ -6161,6 +6272,8 @@ func _r3_open(kind: String) -> void:
 	skills_layer.visible = false
 	if skill_tree_screen:
 		skill_tree_screen.visible = false
+	if skill_slots_screen:
+		skill_slots_screen.visible = false
 	var panel: Control
 	match kind:
 		"housing":
@@ -6524,13 +6637,13 @@ func _update_horse(delta: float) -> void:
 
 func _trav_common(delta: float) -> void:
 	# Shared per-frame upkeep for branch modes (vehicle/climb/grapple).
-	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * (survival.mana_regen_mult() if survival else 1.0) * delta)
+	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * float(slot_mods.get("mana_regen_mult", 1.0)) * (survival.mana_regen_mult() if survival else 1.0) * delta)
 	for key in cooldowns:
 		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
 	attack_timer = maxf(0.0, attack_timer - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
 	if player_hp < player_max_hp:
-		player_hp = minf(player_max_hp, player_hp + delta * 1.2) if not survival or survival.hp_regen_allowed() else player_hp
+		player_hp = minf(player_max_hp, player_hp + delta * (1.2 + float(slot_mods.get("hp_regen_per_sec", 0.0)))) if not survival or survival.hp_regen_allowed() else player_hp
 	_update_bars(delta)
 
 
@@ -8181,8 +8294,15 @@ func _layout_hud() -> void:
 	var v := get_viewport().get_visible_rect().size
 	# Lane U2 zones: cursor chip under the player frame, haven/duel
 	# banners top-centre below the boss bar, panels centred.
+	if _party_hud:
+		_party_hud.position = Vector2(16, 16.0 + PLAYER_FRAME_SIZE.y + 52.0)
+	if _party_panel:
+		_party_panel.position = (v - _party_panel.size) * 0.5
 	if _cursor_chip:
-		_cursor_chip.position = Vector2(20, 16.0 + PLAYER_FRAME_SIZE.y + 50.0)  # below U1 survival meters
+		var chip_y := 16.0 + PLAYER_FRAME_SIZE.y + 50.0  # below U1 survival meters
+		if _party_hud and _party_hud.visible:
+			chip_y += _party_hud.size.y + 6.0
+		_cursor_chip.position = Vector2(20, chip_y)
 		_cursor_chip.size = Vector2(430, 22)
 	if _haven_banner:
 		_haven_banner.position = Vector2((v.x - 760.0) * 0.5, 150)
@@ -8390,7 +8510,11 @@ func _set_bars_visible(v: bool) -> void:
 		if ui:
 			ui.visible = v
 	if party_frames_ui:
-		party_frames_ui.visible = v and remote_players.size() > 0
+		party_frames_ui.visible = v and not party and remote_players.size() > 0
+	if _party_hud:
+		_party_hud.visible = v and party and not party.companions.is_empty()
+	if _raid_strip:
+		_raid_strip.visible = party and party.raid_active
 	if minimap_canvas:
 		minimap_canvas.visible = v
 	if minimap_hint:
@@ -8592,7 +8716,7 @@ func _update_crosshair() -> void:
 		or (skills_layer and skills_layer.visible) \
 		or (shop_screen and shop_screen.is_open) \
 		or (crafting_screen and crafting_screen.is_open()) \
-		or (skill_tree_screen and skill_tree_screen.visible) \
+		or ((skill_tree_screen and skill_tree_screen.visible) or (skill_slots_screen and skill_slots_screen.visible)) \
 		or (housing_screen and housing_screen.visible) \
 		or (guild_screen and guild_screen.visible) \
 		or (friends_screen and friends_screen.visible)
@@ -8680,15 +8804,17 @@ func _process(delta: float) -> void:
 			and not (traversal and traversal.travel_panel_open()) \
 			and not (shop_screen and shop_screen.is_open) \
 			and not (crafting_screen and crafting_screen.is_open()) \
-			and not (skill_tree_screen and skill_tree_screen.visible) \
+			and not ((skill_tree_screen and skill_tree_screen.visible) or (skill_slots_screen and skill_slots_screen.visible)) \
 			and not (_duel_panel and _duel_panel.visible) \
 			and not (_law_panel and _law_panel.visible) \
+			and not (_party_panel and _party_panel.visible) \
 			and not _chat_active:
 		_update_player(delta)
 		_update_enemies(delta)
 		_update_villages(delta)
 		_update_animals(delta)
 		_update_adventurers(delta)
+		_update_party_system(delta)  # Lane V2
 		_update_pvp(delta)
 		_minimap_timer -= delta
 		if _minimap_timer <= 0.0:
@@ -8833,20 +8959,58 @@ func _update_swarm(delta: float) -> void:
 						"waterfall", "spring_trickle"]:
 					water_dist = minf(water_dist,
 						(1.0 - float(cue.get("gain", 0.0))) * 45.0)
+			# Lane V3: ambient zone from place/habitat, adaptive music
+			# zone + combat state (director resolves boss>combat>zone;
+			# dungeon/boss are no longer overridden by this tick).
+			var in_dungeon: bool = dungeon != null and dungeon.active
+			var near_palace := player.position.distance_to(
+				Vector3(-430, 0, 352)) < 90.0
+			var zone := "meadow"
+			if in_dungeon:
+				zone = "dungeon"
+			elif not inside_house.is_empty():
+				zone = "inn"
+			elif near_palace:
+				zone = "palace"
+			elif habitat in ["forest_floor", "bog"]:
+				zone = "forest" if habitat == "forest_floor" else "bog"
+			elif habitat in ["shore", "open_water"]:
+				zone = "shore"
+			elif habitat in ["alpine_rock", "snowfield", "scree"]:
+				zone = "mountain"
+			elif player.position.length() <= 110.0:
+				zone = "town"
+			audio.set_ambient_zone(zone)
 			audio.set_ambience(day_f, forest01, water_dist,
 				float(wp.get("rain01", 0.0)),
-				not inside_house.is_empty())
+				not inside_house.is_empty() or in_dungeon)
 			audio.check_bell(time_of_day, Vector3(0, 8, 16))
 			var ctx := "town"
-			if player.position.distance_to(Vector3(-430, 0, 352)) < 90.0:
+			if in_dungeon:
+				ctx = "dungeon"
+			elif near_palace:
 				ctx = "palace"
 			elif player.position.length() > 110.0:
-				ctx = "field"
-			if day_f < 0.25:
-				ctx = "night"
+				ctx = "explore"
+				if day_f < 0.25:
+					ctx = "night"
 			if ctx != _music_context:
 				_music_context = ctx
-				audio.set_music_context(ctx)
+				audio.set_music_zone(ctx)
+			var aggro_n := 0
+			var nearest := INF
+			var boss_aggro := false
+			for e in enemies:
+				if not is_instance_valid(e.node) or float(e.hp) <= 0.0:
+					continue
+				var d: float = e.node.position.distance_to(player.position)
+				var aggro_r := 27.0 if e.boss else 18.0
+				if d < aggro_r or (float(e.hp) < float(e.max_hp) and d < 42.0):
+					aggro_n += 1
+					nearest = minf(nearest, d)
+					boss_aggro = boss_aggro or bool(e.boss)
+			audio.set_combat_state(aggro_n, nearest, boss_aggro,
+				player_hp / maxf(player_max_hp, 1.0))
 	if quests and game_state == "playing":
 		_quest_events(quests.check_visit(player.position))
 		if calendar and calendar.day_of_year() != _bounty_day:
@@ -9000,6 +9164,7 @@ func _update_player(delta: float) -> void:
 		(mounted and horse_energy > 0.0)
 		or (not mounted and not exhausted and stamina > 0.0))
 	if sprinting and not mounted:
+		_train_skill("sprint", {"mult": delta})  # V1: sprinting by distance
 		stamina = maxf(0.0, stamina - 22.0 * (survival.stamina_drain_mult() if survival else 1.0) * delta)
 		stamina_regen_delay = 0.8
 		if stamina <= 0.0:
@@ -9009,10 +9174,10 @@ func _update_player(delta: float) -> void:
 	elif not sprinting:
 		stamina_regen_delay = maxf(0.0, stamina_regen_delay - delta)
 		if stamina_regen_delay <= 0.0 and not gliding:
-			stamina = minf(stamina_max, stamina + 16.0 * _mod("stamina_regen_mult") * (survival.stamina_regen_mult() if survival else 1.0) * delta)
+			stamina = minf(stamina_max, stamina + 16.0 * _mod("stamina_regen_mult") * float(slot_mods.get("stamina_regen_mult", 1.0)) * (survival.stamina_regen_mult() if survival else 1.0) * delta)
 		if exhausted and stamina > 30.0:
 			exhausted = false
-	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * (survival.mana_regen_mult() if survival else 1.0) * delta)
+	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * float(slot_mods.get("mana_regen_mult", 1.0)) * (survival.mana_regen_mult() if survival else 1.0) * delta)
 	for key in cooldowns:
 		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
 	cast_timer = maxf(0.0, cast_timer - delta)
@@ -9248,7 +9413,7 @@ func _update_player(delta: float) -> void:
 	attack_timer = maxf(0.0, attack_timer - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
 	if player_hp < player_max_hp:
-		player_hp = minf(player_max_hp, player_hp + delta * 1.2) if not survival or survival.hp_regen_allowed() else player_hp
+		player_hp = minf(player_max_hp, player_hp + delta * (1.2 + float(slot_mods.get("hp_regen_per_sec", 0.0)))) if not survival or survival.hp_regen_allowed() else player_hp
 	_update_bars(delta)
 	# Cape: flare BACKWARD (positive rotation.x swings the hem behind the
 	# body; the old negative sign rotated it forward through the torso).
@@ -9320,13 +9485,19 @@ func _update_combat_feel(delta: float) -> void:
 
 
 func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
-		burst_color: Color, by_player := true) -> void:
+		burst_color: Color, by_player := true, attacker_name := "") -> void:
 	# Lane 6 idle-XP fix: only player-caused damage credits rewards.
 	# NPC adventurers pass by_player=false; a kill is credited to the
 	# player only on a player killing blow or if the player damaged the
 	# enemy within the last 15 s (tag/assist window, anti kill-steal).
 	if by_player:
 		enemy["last_player_hit"] = elapsed
+	if party:  # Lane V2 threat: leader/companion damage builds aggro
+		if by_player:
+			party.add_threat(_enemy_key(enemy), "player", damage, "leader")
+		elif attacker_name != "":
+			party.add_threat(_enemy_key(enemy), attacker_name, damage,
+				BBPartyRef.role_of(attacker_name))
 	var crit := randf() < 0.12
 	if crit:
 		damage *= 1.6
@@ -9387,7 +9558,7 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 	enemy.node.position += knockback * (0.3 if enemy.boss else 1.0)
 	_burst(enemy.node.position + Vector3(0, 1.0, 0), burst_color)
 	if enemy.hp <= 0.0:
-		var credited: bool = by_player or \
+		var credited: bool = by_player or attacker_name != "" or \
 			elapsed - float(enemy.get("last_player_hit", -999.0)) <= 15.0
 		_kill_enemy(enemy, credited)
 	_update_hud()
@@ -9435,7 +9606,8 @@ func _attack() -> void:
 		arrow.look_at(target_point)
 		player_projectiles.append({"node": arrow,
 			"vel": (target_point - arrow.position).normalized() * 34.0,
-			"damage": (20.0 + level * 4.0) * (survival.damage_mult() if survival else 1.0), "ttl": 1.6})
+			"damage": (20.0 + level * 4.0) * (skill_slots.damage_mult_for_kind("bow") if skill_slots else 1.0) * (survival.damage_mult() if survival else 1.0), "ttl": 1.6})
+		_train_skill("ranged_hit")  # V1: bow trains by use
 		BBEconomyDepthRef.wear_gear(economy_state, "weapon", 0.25)  # U1: bow wear
 		_play_sfx("dash_slash", 1.6)
 		_update_hud()
@@ -9450,7 +9622,7 @@ func _attack() -> void:
 		var reach := 3.4 if enemy.boss else 2.7
 		if to_enemy.length() < reach and facing.dot(to_enemy.normalized()) > 0.25:
 			hit_any = true
-			var damage := (16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)) * float(BBEconomyRef.UPGRADE_TIERS[clampi(weapon_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].damage_mult) * BBEconomyDepthRef.gear_effectiveness(economy_state, "weapon") * float(survival.damage_mult() if survival else 1.0)
+			var damage: float = (16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)) * (skill_slots.damage_mult_for_kind(str(weapon.kind)) if skill_slots else 1.0) * float(BBEconomyRef.UPGRADE_TIERS[clampi(weapon_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].damage_mult) * BBEconomyDepthRef.gear_effectiveness(economy_state, "weapon") * float(survival.damage_mult() if survival else 1.0)
 			var _ench: Dictionary = BBEconomyDepthRef.enchant_effect(economy_state, "weapon")
 			if str(_ench.stat) in ["burn_dps", "chain_damage"]:
 				damage += float(_ench.value)
@@ -9473,6 +9645,7 @@ func _attack() -> void:
 			hit_any = true
 			_hit_npc(npc, 16.0 + level * 4.0)
 	if hit_any:
+		_train_skill("melee_hit", {"kind": str(weapon.kind)})  # V1 mastery
 		var _dur_before := float(BBEconomyDepthRef.gear(economy_state, "weapon").durability)
 		var _dur_after := BBEconomyDepthRef.wear_gear(economy_state, "weapon", 0.35)
 		if _dur_before >= 25.0 and _dur_after < 25.0:
@@ -9485,6 +9658,8 @@ func _attack() -> void:
 
 
 func _kill_enemy(enemy: Dictionary, credited := true) -> void:
+	if party:
+		party.clear_enemy(_enemy_key(enemy))  # Lane V2 aggro table
 	# credited=false: NPC-only kill. Enemy still dies/respawns, but no
 	# XP orbs, loot, quest progress or kill stats for the player.
 	var death_pos: Vector3 = enemy.node.position
@@ -9580,14 +9755,24 @@ func _update_enemies(delta: float) -> void:
 		var to_player: Vector3 = player.position - node.position
 		to_player.y = 0
 		var dist := to_player.length()
+		var player_dist := dist
 		var aggro := 26.0 if enemy.boss else 17.0
+		# Lane V2: melee target is the aggro holder (Switch/taunt can
+		# move it to a companion); villain specials still aim at leader.
+		var aggro_comp: Dictionary = _enemy_aggro_target(enemy, player_dist, aggro)
+		var target_pos := player.position
+		if not aggro_comp.is_empty():
+			target_pos = aggro_comp.node.position
+			to_player = target_pos - node.position
+			to_player.y = 0
+			dist = to_player.length()
 		var attack_range := 2.9 if enemy.boss else 1.7
 		enemy.attack_cd = maxf(0.0, enemy.attack_cd - delta)
 		enemy.slow_timer = maxf(0.0, enemy.get("slow_timer", 0.0) - delta)
 		enemy["stagger_timer"] = maxf(0.0,
 			float(enemy.get("stagger_timer", 0.0)) - delta)
 		_update_enemy_bar(enemy, delta, dist)
-		if enemy.get("wild", false) and dist > 135.0:
+		if enemy.get("wild", false) and player_dist > 135.0:
 			enemies.erase(enemy)
 			if locked_target == enemy:
 				locked_target = {}
@@ -9597,13 +9782,13 @@ func _update_enemies(delta: float) -> void:
 				enemy.telegraph.finish()
 			node.queue_free()
 			continue
-		if dist > 75.0 and not enemy.boss:
+		if minf(dist, player_dist) > 75.0 and not enemy.boss:
 			continue
 		var eff_speed: float = enemy.speed * (0.35 if enemy.slow_timer > 0.0 else 1.0)
 		var phase_data: Dictionary = EnemyAIRef.boss_phase(
 			enemy.hp / maxf(enemy.max_hp, 1.0)) if enemy.boss else {}
 		if enemy.has("villain"):
-			if dist < 30.0 and not enemy.introduced:
+			if player_dist < 30.0 and not enemy.introduced:
 				enemy.introduced = true
 				_banner_timer = 3.6
 				if level_banner:
@@ -9685,27 +9870,30 @@ func _update_enemies(delta: float) -> void:
 				_play_sfx("enemy_attack")
 				if dist <= attack_range * 1.3 and dist > 0.01 \
 						and facing.dot(to_player.normalized()) > 0.25:
-					_hurt_player(enemy.damage, -to_player)
+					if aggro_comp.is_empty():
+						_hurt_player(enemy.damage, -to_player)
+					else:
+						_hurt_companion(aggro_comp, enemy.damage, -to_player)
 		elif fleeing and dist < aggro * 1.6:
 			var flee_dir := EnemyAIRef.flee_direction(node.position,
-				player.position, enemy.home)
+				target_pos, enemy.home)
 			node.position += flee_dir * eff_speed * 1.38 * delta
 			node.rotation.y = lerp_angle(node.rotation.y,
 				atan2(flee_dir.x, flee_dir.z), 1.0 - exp(-7.0 * delta))
 			_play_anim(enemy.anim, "Running_A", 1.25)
-		elif dist < aggro:
+		elif dist < aggro or (not aggro_comp.is_empty() and dist < aggro * 1.8):
 			var has_token: bool = bool(tokens.get(enemy_index, enemy.boss))
-			var move_target := player.position
+			var move_target := target_pos
 			var speed_mult := 1.0
 			if not slot_info.is_empty() and int(slot_info.count) > 1 \
 					and dist > attack_range + 0.4:
-				move_target = EnemyAIRef.flank_target(player.position,
+				move_target = EnemyAIRef.flank_target(target_pos,
 					float(slot_info.slot_angle), int(slot_info.count), dist)
 			if not has_token and dist < 4.2 and not enemy.boss:
 				# Circle at striking distance, waiting for a token.
 				var strafe := EnemyAIRef.strafe_direction(node.position,
-					player.position, int(slot_info.get("slot", 0)))
-				var radial: Vector3 = (node.position - player.position)
+					target_pos, int(slot_info.get("slot", 0)))
+				var radial: Vector3 = (node.position - target_pos)
 				radial.y = 0.0
 				var hold := radial.normalized() * clampf(
 					(3.1 - dist) * 1.4, -1.0, 1.0) if dist > 0.01 else Vector3.ZERO
@@ -9922,7 +10110,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.keycode == KEY_ESCAPE and skills_layer and skills_layer.visible:
 			_toggle_skills()
 			return
-		if (shop_screen and shop_screen.is_open) or (crafting_screen and crafting_screen.is_open()) or (skill_tree_screen and skill_tree_screen.visible):
+		if (shop_screen and shop_screen.is_open) or (crafting_screen and crafting_screen.is_open()) or ((skill_tree_screen and skill_tree_screen.visible) or (skill_slots_screen and skill_slots_screen.visible)):
 			return
 		if lore_open and event.keycode in [KEY_E, KEY_ESCAPE, KEY_ENTER]:
 			lore_open = false
@@ -9935,6 +10123,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if event.keycode == KEY_ESCAPE and ((_duel_panel and _duel_panel.visible) or (_law_panel and _law_panel.visible)):
 			_close_pvp_panels()
+			return
+		if event.keycode in [KEY_ESCAPE, KEY_F2] and _party_panel and _party_panel.visible:
+			_close_party_panel()
 			return
 		match event.keycode:
 			KEY_ESCAPE:
@@ -9988,6 +10179,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_X: _fire_grapple()  # Lane T3 grapple
 			KEY_U: _duel_key()  # Lane U2 challenge nearest adventurer
 			KEY_L: _toggle_law_panel()  # Lane U2 cursor/law/fine/surrender
+			KEY_R:  # Lane V2 Switch (dead+R respawn handled in _process)
+				if event.shift_pressed: _cycle_party_order()
+				else: _switch_key()
+			KEY_F2: _toggle_party_panel()  # Lane V2 party/raid frames
+			KEY_F4: _toggle_raid()  # Lane V2 form/disband raid
 			KEY_F1: _toggle_help()
 			KEY_F3:
 				if fps_widget:
@@ -10035,7 +10231,7 @@ func _menu_open() -> bool:
 		or _chat_active \
 		or (shop_screen and shop_screen.is_open) \
 		or (crafting_screen and crafting_screen.is_open()) \
-		or (skill_tree_screen and skill_tree_screen.visible) \
+		or ((skill_tree_screen and skill_tree_screen.visible) or (skill_slots_screen and skill_slots_screen.visible)) \
 		or (housing_screen and housing_screen.visible) \
 		or (guild_screen and guild_screen.visible) \
 		or (friends_screen and friends_screen.visible) \
@@ -10059,10 +10255,16 @@ func _focus_first_button(root: Node) -> void:
 
 
 func _close_ui_screens() -> void:
+	var was_open := false
 	for scr in [pause_screen, quest_log_screen, help_screen, settings_screen,
 			standing_screen]:
 		if scr:
+			was_open = was_open or scr.visible
 			scr.visible = false
+	if audio:
+		audio.set_menu_duck(false)  # V3: duck was set on pause, never lifted
+		if was_open:
+			audio.play_ui("back")
 	get_tree().paused = false
 	if game_state == "playing":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -10123,6 +10325,9 @@ func _on_setting_changed(id: String, value: Variant) -> void:
 		"music": audio.set_bus_volume_linear("Music", float(value))
 		"sfx": audio.set_bus_volume_linear("SFX", float(value))
 		"ambient": audio.set_bus_volume_linear("Ambient", float(value))
+		"ui": audio.set_bus_volume_linear("UI", float(value))
+		"audio_preset": audio.set_mixer_preset(
+			str(value).to_lower().replace(" ", "_"))
 		"quality": auto_quality.set_preset(str(value).to_lower())
 
 
@@ -10194,6 +10399,7 @@ func _save_game() -> void:
 		"calendar": calendar.to_dict() if calendar else {},
 		"dive_appearance": dive_appearance, "dive_language": dive_language,
 		"skill_tree": skill_tree.to_dict() if skill_tree else {},
+		"skill_slots": skill_slots.to_dict() if skill_slots else {},
 		"housing": housing.to_dict() if housing else {},
 		"dungeon": dungeon.to_dict() if dungeon else {},
 		"social": social.to_dict() if social else {},
@@ -10201,7 +10407,8 @@ func _save_game() -> void:
 		"horse_energy": horse_energy, "pvp": pvp.to_dict() if pvp else {},
 		"rested_xp_mult": rested_xp_mult,
 		"rested_left_sec": maxf(0.0, rested_until - elapsed),
-		"survival": survival.to_dict() if survival else {}}
+		"survival": survival.to_dict() if survival else {},
+		"party": party.to_dict() if party else {}}
 	var save_res: Dictionary = BBSaveSystemRef.save_game(1, state)
 	var ok: bool = bool(save_res.get("ok", false))
 	_show_message("Game saved (slot 1)." if ok else "Save failed.")
@@ -10245,6 +10452,9 @@ func _load_game() -> void:
 	if skill_tree and state.has("skill_tree"):
 		skill_tree.from_dict(state.skill_tree, level)
 		skill_mods = skill_tree.modifiers()
+	if skill_slots and state.has("skill_slots"):
+		skill_slots.from_dict(state.skill_slots, level)
+		slot_mods = skill_slots.modifiers()
 	_apply_character_stats()
 	if story and state.has("story"):
 		story.from_dict(state.story)
@@ -10272,6 +10482,21 @@ func _load_game() -> void:
 	rested_until = elapsed + float(state.get("rested_left_sec", 0.0))
 	if survival and state.get("survival") is Dictionary:
 		survival.from_dict(state.survival)
+	if party and state.get("party") is Dictionary:
+		party.from_dict(state.party)
+		for adv in adventurers:
+			if party.is_companion(str(adv.name)):
+				adv.label.text = "◆ %s\nLv%d · %s" % [adv.name,
+					int(adv.level),
+					BBPartyRef.role_of(str(adv.name)).capitalize()]
+				adv.node.position = _formation_slot_pos(
+					party.slot_of(str(adv.name)))
+				adv["down_timer"] = 0.0
+				if float(adv.hp) <= 0.0:
+					adv.hp = float(adv.max_hp) * 0.5
+			else:
+				adv.label.text = "◆ %s\nLv%d" % [adv.name, int(adv.level)]
+		_refresh_party_hud(true)
 	_show_message("Save loaded — Level %d, %d gold." % [level, gold])
 	_update_hud()
 
@@ -10282,6 +10507,7 @@ func _dodge_roll() -> void:
 	if not CombatFXRef.dodge_can_cancel(attack_timer):
 		return
 	attack_timer = 0.0  # cancel recovery, never the swing itself
+	_train_skill("dodge")  # V1: acrobatics/shield footwork
 	stamina -= 15.0
 	stamina_regen_delay = 0.8
 	dodge_timer = 0.42
@@ -11025,6 +11251,7 @@ func _dash_slash(power_dist := 0.0) -> void:
 		"res://assets/vfx/circle_05.png", 24, 4.5, 0.45, 180.0, Vector3.UP,
 		Vector3.ZERO, 0.8)
 	_show_message("Dash Slash!")
+	_train_skill("sword_skill", {"kind": str(WEAPON_REGISTRY[clampi(appearance.weapon, 0, WEAPON_REGISTRY.size() - 1)].kind)})
 	_update_bars()
 
 
@@ -11091,11 +11318,15 @@ func _all_npcs() -> Array:
 	return adventurers + villagers + guards
 
 
-func _nearest_adventurer(max_dist: float) -> Dictionary:
+func _nearest_adventurer(max_dist: float,
+		exclude_companions := false) -> Dictionary:
 	var best: Dictionary = {}
 	var best_d := max_dist
 	for adv in adventurers:
 		if float(adv.get("respawn", 0.0)) > 0.0:
+			continue
+		if exclude_companions and party \
+				and party.is_companion(str(adv.name)):
 			continue
 		var d: float = player.position.distance_to(adv.node.position)
 		if d < best_d:
@@ -11272,6 +11503,9 @@ func _open_duel_panel(npc: Dictionary) -> void:
 	if pvp.duel_busy():
 		_show_message("A duel is already under way.")
 		return
+	if party and party.is_companion(str(npc.name)):
+		_show_message("%s is in your party — no duelling companions. Dismiss them [F2] first." % npc.name)
+		return
 	_duel_target = npc
 	_duel_panel_title.text = "Challenge %s · Lv%d" % [npc.name,
 		int(npc.get("level", 1))]
@@ -11286,7 +11520,7 @@ func _duel_key() -> void:
 	if _duel_panel and _duel_panel.visible:
 		_close_pvp_panels()
 		return
-	var rival := _nearest_adventurer(BBPvpRef.DUEL_RANGE + 1.5)
+	var rival := _nearest_adventurer(BBPvpRef.DUEL_RANGE + 1.5, true)
 	if rival.is_empty():
 		_show_message("No adventurer close enough to challenge — stand by one and press [U].")
 		return
@@ -11399,6 +11633,9 @@ func _finish_duel(winner: String, reason: String) -> void:
 ## a cursor (the duel panel says blades and bows decide duels).
 func _hit_npc(npc: Dictionary, damage: float) -> void:
 	if not pvp or float(npc.get("respawn", 0.0)) > 0.0:
+		return
+	if party and party.is_companion(str(npc.name)):
+		_show_message("%s is in your party — your blade stays sheathed. [R] Switch instead." % npc.name)
 		return
 	var is_duel_opp: bool = pvp.duel_busy() \
 		and pvp.duel.get("opponent", {}) == npc
@@ -11692,6 +11929,728 @@ func _refresh_cursor_visuals() -> void:
 		_cursor_chip.add_theme_color_override("font_color",
 			BBPvpRef.cursor_color(c))
 
+
+
+# ---- Lane V2: party / raid / Switch --------------------------------------
+# Rules/state in scripts/party_raid.gd; this section owns companion
+# bodies (the recruited town adventurers), enemy aggro targeting,
+# the party HUD, raid strip and the [F2] party/raid panel.
+# Keys: [E] recruit near an adventurer · [R] Switch (aggro swap) ·
+# Shift+[R] party order · [F2] party/raid panel · [F4] form/disband raid.
+
+func _init_party() -> void:
+	party = BBPartyRef.new()
+	_party_hud = _panel(hud_layer, Vector2(16, 180), Vector2(228, 40),
+		Color(0.07, 0.06, 0.05, 0.78))
+	_party_hud_title = _label(_party_hud, Vector2(8, 2), 12)
+	_party_hud_title.size = Vector2(212, 18)
+	_party_hud_title.clip_text = true
+	_party_hud_title.add_theme_color_override("font_color",
+		Color(1.0, 0.88, 0.45))
+	_party_hud_rows = Control.new()
+	_party_hud_rows.position = Vector2(0, 22)
+	_party_hud_rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_party_hud.add_child(_party_hud_rows)
+	_party_hud.visible = false
+	_raid_strip = _label(_party_hud, Vector2(8, 30), 11)
+	_raid_strip.size = Vector2(212, 18)
+	_raid_strip.clip_text = true
+	_raid_strip.add_theme_color_override("font_color",
+		Color(0.75, 0.90, 1.0))
+	_raid_strip.add_theme_constant_override("outline_size", 5)
+	_raid_strip.add_theme_color_override("font_outline_color",
+		Color(0.02, 0.03, 0.02, 0.95))
+	_raid_strip.visible = false
+	_party_panel = _panel(ui_layer, Vector2(260, 70), Vector2(760, 580),
+		Color(0.10, 0.08, 0.06, 0.96))
+	_party_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_party_panel_content = Control.new()
+	_party_panel_content.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_party_panel_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_party_panel.add_child(_party_panel_content)
+	_party_panel.visible = false
+	_chat_system("Party: [E] recruit an adventurer (max %d companions) · [R] Switch aggro · Shift+[R] order · [F2] party/raid · [F4] raid." % BBPartyRef.MAX_COMPANIONS)
+	_refresh_party_hud(true)
+	_layout_hud()
+
+
+func _companion_dict(name: String) -> Dictionary:
+	for adv in adventurers:
+		if str(adv.name) == name:
+			return adv
+	return {}
+
+
+func _enemy_key(enemy: Dictionary) -> String:
+	if not enemy.has("party_key"):
+		enemy["party_key"] = "e%d" % enemy.node.get_instance_id()
+	return str(enemy.party_key)
+
+
+func _alive_party_ids() -> Array:
+	var ids := ["player"]
+	if party:
+		for name in party.companions:
+			var adv := _companion_dict(str(name))
+			if not adv.is_empty() \
+					and float(adv.get("down_timer", 0.0)) <= 0.0 \
+					and float(adv.hp) > 0.0:
+				ids.append(str(name))
+	return ids
+
+
+## Companion dict holding this enemy's aggro, or {} for the leader.
+## Seeds leader threat when a monster first aggros so Switch has a
+## table to transfer; threat beyond the leash is ignored.
+func _enemy_aggro_target(enemy: Dictionary, player_dist: float,
+		aggro_range: float) -> Dictionary:
+	if not party or party.companions.is_empty():
+		enemy["aggro_id"] = "player"
+		return {}
+	var key := _enemy_key(enemy)
+	if player_dist < aggro_range \
+			and party.threat_of(key, "player") <= 0.0 \
+			and party.top_threat(key, _alive_party_ids()) == "":
+		party.add_threat(key, "player", 6.0, "leader")
+	var top = party.top_threat(key, _alive_party_ids())
+	if top == "" or top == "player":
+		enemy["aggro_id"] = "player"
+		return {}
+	var adv := _companion_dict(top)
+	if adv.is_empty() or adv.node.position.distance_to(
+			enemy.node.position) > BBPartyRef.AGGRO_LEASH:
+		enemy["aggro_id"] = "player"
+		return {}
+	enemy["aggro_id"] = top
+	return adv
+
+
+func _party_members_data() -> Array:
+	var aggro_ids := {}
+	for enemy in enemies:
+		var aid := str(enemy.get("aggro_id", ""))
+		if aid != "":
+			aggro_ids[aid] = true
+	var members := [{"name": player_name, "role": "leader",
+		"level": level, "hp_frac": player_hp / maxf(1.0, player_max_hp),
+		"mp_frac": mana / maxf(1.0, mana_max), "downed": dead,
+		"leader": true, "aggro": aggro_ids.has("player")}]
+	if party:
+		for name in party.companions:
+			var adv := _companion_dict(str(name))
+			if adv.is_empty():
+				continue
+			members.append({"name": str(name),
+				"role": BBPartyRef.role_of(str(name)),
+				"level": int(adv.level),
+				"hp_frac": float(adv.hp) / maxf(1.0, float(adv.max_hp)),
+				"mp_frac": float(adv.get("mp", 100.0)) / 100.0,
+				"downed": float(adv.get("down_timer", 0.0)) > 0.0,
+				"down_left": float(adv.get("down_timer", 0.0)),
+				"leader": false, "aggro": aggro_ids.has(str(name))})
+	for peer_id in remote_players:
+		members.append({"name": remote_players[peer_id].label.text.replace("\n", " "),
+			"role": "support", "level": 1, "hp_frac": 1.0, "mp_frac": 1.0,
+			"downed": false, "leader": false, "aggro": false})
+	return members
+
+
+func _refresh_party_hud(force := false) -> void:
+	if not party or not _party_hud:
+		return
+	var members := _party_members_data()
+	var show: bool = game_state == "playing" \
+		and (not party.companions.is_empty() or not remote_players.is_empty())
+	var sig := "%s|%s|%d|%d" % [str(show), party.order,
+		int(ceilf(party.switch_cooldown_left())),
+		1 if party.raid_active else 0]
+	for m in members:
+		sig += "|%s:%d:%d:%d:%d" % [m.name, int(float(m.hp_frac) * 50.0),
+			int(float(m.mp_frac) * 20.0), 1 if m.aggro else 0,
+			int(ceilf(float(m.get("down_left", 0.0))))]
+	if sig == _party_hud_sig and not force:
+		return
+	_party_hud_sig = sig
+	_party_hud.visible = show
+	if party_frames_ui:
+		party_frames_ui.visible = false  # custom compact frames own this
+	if not show:
+		if _raid_strip:
+			_raid_strip.visible = false
+		_layout_hud()
+		return
+	var cd = party.switch_cooldown_left()
+	_party_hud_title.text = "PARTY A %d/%d · %s · [R]%s" % [
+		members.size(), BBPartyRef.MAX_PARTY_MEMBERS,
+		party.order.capitalize(),
+		" %.0fs" % ceilf(cd) if cd > 0.0 else " READY"]
+	for child in _party_hud_rows.get_children():
+		child.queue_free()
+	var y := 0.0
+	for m in members:
+		var role := str(m.role)
+		var name_lbl := _label(_party_hud_rows, Vector2(8, y), 12)
+		name_lbl.size = Vector2(148, 15)
+		name_lbl.clip_text = true
+		name_lbl.text = "%s %s Lv%d" % [BBPartyRef.role_glyph(role),
+			m.name, int(m.level)]
+		name_lbl.add_theme_color_override("font_color",
+			BBPartyRef.role_color(role))
+		var state_lbl := _label(_party_hud_rows, Vector2(158, y), 11)
+		state_lbl.size = Vector2(64, 15)
+		if bool(m.downed):
+			state_lbl.text = "DOWN %.0fs" % ceilf(float(m.get("down_left", 0.0)))
+			state_lbl.add_theme_color_override("font_color",
+				Color(1.0, 0.35, 0.30))
+		elif bool(m.aggro):
+			state_lbl.text = "◉ AGGRO"
+			state_lbl.add_theme_color_override("font_color",
+				Color(1.0, 0.45, 0.35))
+		else:
+			state_lbl.text = "%d%%" % int(float(m.hp_frac) * 100.0)
+			state_lbl.add_theme_color_override("font_color",
+				Color(0.85, 0.88, 0.80))
+		var hp_bg := ColorRect.new()
+		hp_bg.position = Vector2(8, y + 16)
+		hp_bg.size = Vector2(150, 6)
+		hp_bg.color = Color(0.10, 0.10, 0.12, 0.9)
+		hp_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_party_hud_rows.add_child(hp_bg)
+		var hp_fill2 := ColorRect.new()
+		hp_fill2.position = hp_bg.position
+		hp_fill2.size = Vector2(150.0 * clampf(float(m.hp_frac), 0.0, 1.0), 6)
+		hp_fill2.color = Color(0.90, 0.25, 0.20).lerp(
+			Color(0.35, 0.85, 0.40), clampf(float(m.hp_frac), 0.0, 1.0))
+		hp_fill2.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_party_hud_rows.add_child(hp_fill2)
+		var mp_fill2 := ColorRect.new()
+		mp_fill2.position = Vector2(162, y + 17)
+		mp_fill2.size = Vector2(52.0 * clampf(float(m.mp_frac), 0.0, 1.0), 5)
+		mp_fill2.color = Color(0.30, 0.55, 1.0)
+		mp_fill2.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_party_hud_rows.add_child(mp_fill2)
+		y += 28.0
+	_party_hud.size = Vector2(228, 26.0 + y
+		+ (20.0 if party.raid_active else 0.0))
+	if _raid_strip:
+		_raid_strip.position = Vector2(8, 24.0 + y)
+	if _raid_strip:
+		_raid_strip.visible = party.raid_active
+		if party.raid_active:
+			var parts: Array = []
+			for frame in party.raid_frames(members):
+				var alive := 0
+				for fm in frame.members:
+					if not bool(fm.downed):
+						alive += 1
+				parts.append("%s%d/%d" % [frame.letter, alive,
+					(frame.members as Array).size()])
+			_raid_strip.text = "RAID %s · [F2]" % " ".join(parts)
+	_layout_hud()
+
+
+func _update_party_system(delta: float) -> void:
+	if not party:
+		return
+	var in_combat := false
+	for enemy in enemies:
+		if enemy.node.position.distance_to(player.position) < 26.0 \
+				and (float(enemy.hp) < float(enemy.max_hp)
+				or str(enemy.get("aggro_id", "")) != ""):
+			in_combat = true
+			break
+	party.tick(delta, in_combat)
+	_party_hud_timer -= delta
+	if _party_hud_timer <= 0.0:
+		_party_hud_timer = 0.25
+		_refresh_party_hud()
+		if _party_panel and _party_panel.visible:
+			_refresh_raid_columns()
+
+
+func _recruit_adventurer(adv: Dictionary) -> bool:
+	if not party or adv.is_empty():
+		return false
+	if float(adv.get("respawn", 0.0)) > 0.0:
+		_show_message("%s is in no state to join a party." % adv.name)
+		return false
+	if pvp and pvp.duel_busy() and pvp.duel.get("opponent", {}) == adv:
+		_show_message("Finish the duel with %s first." % adv.name)
+		return false
+	var dist: float = player.position.distance_to(adv.node.position)
+	if dist > BBPartyRef.RECRUIT_RANGE:
+		_show_message("%s is %.0fm away — get within %.0fm to recruit." % [
+			adv.name, dist, BBPartyRef.RECRUIT_RANGE])
+		return false
+	var res: Dictionary = party.recruit(str(adv.name))
+	_show_message(str(res.msg))
+	if not bool(res.ok):
+		_play_sfx("ui_click", 0.7)
+		return false
+	adv["down_timer"] = 0.0
+	adv["heal_cd"] = 0.0
+	adv["taunt_cd"] = 0.0
+	if not adv.has("mp"):
+		adv["mp"] = 100.0
+	adv.label.text = "◆ %s\nLv%d · %s" % [adv.name, int(adv.level),
+		BBPartyRef.role_of(str(adv.name)).capitalize()]
+	_chat_system(str(res.msg))
+	_chat_system("%s: \"%s\"" % [adv.name,
+		str(BBPartyRef.roster_entry(str(adv.name)).get("blurb", ""))])
+	_play_sfx("levelup", 1.05)
+	_burst(adv.node.position + Vector3(0, 1.6, 0), Color(0.55, 0.95, 0.65))
+	_refresh_party_hud(true)
+	if _party_panel and _party_panel.visible:
+		_refresh_party_panel()
+	return true
+
+
+func _dismiss_companion(name: String) -> bool:
+	if not party:
+		return false
+	var res: Dictionary = party.dismiss(name)
+	_show_message(str(res.msg))
+	if not bool(res.ok):
+		return false
+	var adv := _companion_dict(name)
+	if not adv.is_empty():
+		adv.label.text = "◆ %s\nLv%d" % [name, int(adv.level)]
+		adv.target = adv.home
+		adv["down_timer"] = 0.0
+		if float(adv.hp) <= 0.0:
+			adv.hp = float(adv.max_hp) * 0.5
+	_chat_system(str(res.msg))
+	_refresh_party_hud(true)
+	if _party_panel and _party_panel.visible:
+		_refresh_party_panel()
+	return true
+
+
+func _party_panel_button(name: String) -> void:
+	if party and party.is_companion(name):
+		_dismiss_companion(name)
+	else:
+		_recruit_adventurer(_companion_dict(name))
+
+
+func _toggle_party_panel() -> void:
+	if not _party_panel:
+		return
+	if _party_panel.visible:
+		_close_party_panel()
+		return
+	_refresh_party_panel()
+	_party_panel.visible = true
+	_layout_hud()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_play_sfx("ui_click")
+
+
+func _close_party_panel() -> void:
+	if _party_panel:
+		_party_panel.visible = false
+	if game_state == "playing" and not dead:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _toggle_raid() -> void:
+	if not party:
+		return
+	var res: Dictionary = party.disband_raid() if party.raid_active \
+		else party.form_raid()
+	_show_message(str(res.msg))
+	_chat_system(str(res.msg))
+	_play_sfx("levelup", 0.9)
+	_refresh_party_hud(true)
+	if _party_panel and _party_panel.visible:
+		_refresh_party_panel()
+
+
+func _cycle_party_order() -> void:
+	if not party:
+		return
+	var ord = party.cycle_order()
+	_show_message("Party order: %s" % str(BBPartyRef.ORDER_LABELS[ord]))
+	_chat_system("Party order — %s" % str(BBPartyRef.ORDER_LABELS[ord]))
+	_play_sfx("ui_click", 1.15)
+	_refresh_party_hud(true)
+	if _party_panel and _party_panel.visible:
+		_refresh_party_panel()
+
+
+func _raid_column_text(frame: Dictionary) -> String:
+	var lines := ["%s · %s" % [frame.letter,
+		str(frame.name).split(" ")[0]]]
+	for m in frame.members:
+		lines.append("%s %s %d%%" % [BBPartyRef.role_glyph(str(m.role)),
+			str(m.name).substr(0, 9),
+			int(float(m.hp_frac) * 100.0)])
+	return "\n".join(lines)
+
+
+func _refresh_raid_columns() -> void:
+	if not party or _raid_col_labels.is_empty():
+		return
+	var frames = party.raid_frames(_party_members_data())
+	for i in mini(frames.size(), _raid_col_labels.size()):
+		(_raid_col_labels[i] as Label).text = _raid_column_text(frames[i])
+
+
+func _refresh_party_panel() -> void:
+	if not party or not _party_panel_content:
+		return
+	for child in _party_panel_content.get_children():
+		child.queue_free()
+	_raid_col_labels.clear()
+	var title := _label(_party_panel_content, Vector2(24, 14), 24)
+	title.text = "◆ Party & Raid"
+	var status := _label(_party_panel_content, Vector2(24, 48), 15)
+	status.size = Vector2(712, 24)
+	status.text = "%s · Switch [R] · Order Shift+[R] · Raid [F4]" \
+		% party.status_line()
+	var y := 84.0
+	for adv in adventurers:
+		var nm := str(adv.name)
+		var entry := BBPartyRef.roster_entry(nm)
+		var role := BBPartyRef.role_of(nm)
+		var dist: float = player.position.distance_to(adv.node.position)
+		var row := _label(_party_panel_content, Vector2(24, y), 16)
+		row.size = Vector2(500, 24)
+		row.clip_text = true
+		row.text = "%s %s · Lv%d · %s (%s) · HP %d/%d · %.0fm" % [
+			BBPartyRef.role_glyph(role), nm, int(adv.level),
+			str(entry.get("class_label", "")), role.capitalize(),
+			int(float(adv.hp)), int(float(adv.max_hp)), dist]
+		row.add_theme_color_override("font_color",
+			BBPartyRef.role_color(role))
+		var blurb := _label(_party_panel_content, Vector2(24, y + 23), 12)
+		blurb.size = Vector2(500, 18)
+		blurb.clip_text = true
+		blurb.text = str(entry.get("blurb", ""))
+		blurb.add_theme_color_override("font_color",
+			Color(0.78, 0.76, 0.68))
+		var b := _pvp_button(_party_panel_content, Vector2(548, y), Vector2(188, 40), "")
+		if party.is_companion(nm):
+			b.text = "Dismiss (slot %d)" % (party.slot_of(nm) + 1)
+		elif party.party_full():
+			b.text = "Party full (%d)" % BBPartyRef.MAX_COMPANIONS
+			b.disabled = true
+		elif dist > BBPartyRef.RECRUIT_RANGE:
+			b.text = "Too far (%.0fm)" % dist
+			b.disabled = true
+		else:
+			b.text = "Recruit"
+		b.pressed.connect(_party_panel_button.bind(nm))
+		y += 46.0
+	var order_b := _pvp_button(_party_panel_content, Vector2(24, y + 6),
+		Vector2(232, 42), "Order: %s" % party.order.capitalize())
+	order_b.pressed.connect(_cycle_party_order)
+	var raid_b := _pvp_button(_party_panel_content, Vector2(264, y + 6),
+		Vector2(232, 42), "Disband raid [F4]" if party.raid_active
+		else "Form raid [F4]")
+	raid_b.pressed.connect(_toggle_raid)
+	var close_b := _pvp_button(_party_panel_content, Vector2(504, y + 6),
+		Vector2(232, 42), "Close [F2]")
+	close_b.pressed.connect(_close_party_panel)
+	var raid_title := _label(_party_panel_content, Vector2(24, y + 58), 17)
+	raid_title.text = "Raid frames — %d parties, %d climbers" % [
+		party.raid_party_count(), party.raid_member_count()] \
+		if party.raid_active else "Raid frames — no raid formed ([F4] gathers parties A–H)"
+	if party.raid_active:
+		var frames = party.raid_frames(_party_members_data())
+		for i in frames.size():
+			var col := _label(_party_panel_content,
+				Vector2(18 + i * 92, y + 86), 11)
+			col.size = Vector2(90, 120)
+			col.clip_text = true
+			col.text = _raid_column_text(frames[i])
+			col.add_theme_color_override("font_color",
+				Color(0.88, 0.90, 0.84) if i > 0 else Color(1.0, 0.88, 0.45))
+			_raid_col_labels.append(col)
+
+
+## [R] Switch: nearest ready companion dashes to the leader's target,
+## strikes it and takes its aggro (see party_raid.gd do_switch).
+func _switch_key() -> void:
+	if not party or party.companions.is_empty():
+		_show_message("No party yet — recruit an adventurer with [E], then [R] Switch swaps aggro.")
+		return
+	if dead or game_state != "playing":
+		return
+	var target: Dictionary = {}
+	if not locked_target.is_empty() and enemies.has(locked_target):
+		target = locked_target
+	else:
+		var best_d := 28.0
+		for enemy in enemies:
+			var d: float = player.position.distance_to(enemy.node.position)
+			if d < best_d:
+				best_d = d
+				target = enemy
+	if target.is_empty():
+		_show_message("Switch needs a monster in reach — get closer or lock on (hold RMB).")
+		return
+	var candidates: Array = []
+	for name in party.companions:
+		var adv := _companion_dict(str(name))
+		if adv.is_empty():
+			continue
+		candidates.append({"name": str(name),
+			"dist": player.position.distance_to(adv.node.position),
+			"hp_frac": float(adv.hp) / maxf(1.0, float(adv.max_hp)),
+			"downed": float(adv.get("down_timer", 0.0)) > 0.0})
+	var pick = party.pick_switch_companion(candidates)
+	if pick == "":
+		_show_message("No companion ready to Switch (cooldown %.0fs / hurt / too far)." \
+			% ceilf(party.switch_cooldown_left()))
+		_play_sfx("ui_click", 0.7)
+		return
+	var res: Dictionary = party.do_switch(_enemy_key(target), pick)
+	if not bool(res.ok):
+		_show_message(str(res.msg))
+		return
+	var adv := _companion_dict(pick)
+	var entry := BBPartyRef.roster_entry(pick)
+	var from_player: Vector3 = player.position - target.node.position
+	from_player.y = 0.0
+	if from_player.length() < 0.1:
+		from_player = Vector3(0, 0, 1)
+	adv.node.position = target.node.position \
+		+ from_player.normalized() * 2.1
+	adv.node.position.y = Terrain.ground_height(adv.node.position.x,
+		adv.node.position.z, adv.node.position.y)
+	var to_enemy: Vector3 = target.node.position - adv.node.position
+	adv.node.rotation.y = atan2(to_enemy.x, to_enemy.z)
+	_play_anim(adv.anim, "1H_Melee_Attack_Slice_Diagonal", 1.5)
+	_burst(adv.node.position + Vector3(0, 1.5, 0), Color(1.0, 0.85, 0.35))
+	_burst(target.node.position + Vector3(0, 1.5, 0), Color(1.0, 0.70, 0.25))
+	_damage_enemy(target, randf_range(15.0, 23.0)
+		* float(entry.get("dmg", 1.0)), to_enemy.normalized() * 0.5,
+		Color(1.0, 0.85, 0.35), false, pick)
+	stamina = minf(stamina_max, stamina + 20.0)
+	_show_message(str(res.msg))
+	_chat_system("%s calls SWITCH — %s takes the aggro!" % [player_name, pick])
+	_play_sfx("sword_swing", 1.25)
+	_refresh_party_hud(true)
+
+
+func _hurt_companion(adv: Dictionary, amount: float,
+		from_dir: Vector3) -> void:
+	if float(adv.get("down_timer", 0.0)) > 0.0 or float(adv.hp) <= 0.0:
+		return
+	if pvp and pvp.in_safe:
+		return  # haven ward covers the whole party
+	var role := BBPartyRef.role_of(str(adv.name))
+	var dealt := amount * (0.62 if role == "tank" else 0.9)
+	adv.hp = float(adv.hp) - dealt
+	adv.node.position += from_dir.normalized() * 0.35
+	_damage_number(adv.node.position + Vector3(0, 2.5, 0), dealt,
+		Color(1.0, 0.55, 0.45))
+	_burst(adv.node.position + Vector3(0, 1.3, 0), Color(0.95, 0.4, 0.3))
+	if float(adv.hp) <= 0.0:
+		adv.hp = 0.0
+		adv["down_timer"] = 18.0
+		_play_anim(adv.anim, "Death_A")
+		if party:
+			for key in party.threat:
+				(party.threat[key] as Dictionary).erase(str(adv.name))
+		_show_message("%s is DOWN — recovering in 18s. Cover them!" % adv.name)
+		_chat_system("%s is down! The party fights on." % adv.name)
+		_play_sfx("hurt", 0.7)
+	else:
+		_play_anim(adv.anim, "Hit_A", 1.3)
+	_refresh_party_hud()
+
+
+func _heal_party_member(member_id: String, amount: float) -> float:
+	if member_id == "player":
+		var before := player_hp
+		player_hp = minf(player_max_hp, player_hp + amount)
+		_burst(player.position + Vector3(0, 1.6, 0), Color(0.45, 0.95, 0.55))
+		_damage_number(player.position + Vector3(0, 2.7, 0),
+			player_hp - before, Color(0.45, 0.95, 0.55))
+		_update_hud()
+		return player_hp - before
+	var adv := _companion_dict(member_id)
+	if adv.is_empty() or float(adv.get("down_timer", 0.0)) > 0.0:
+		return 0.0
+	var before2 := float(adv.hp)
+	adv.hp = minf(float(adv.max_hp), before2 + amount)
+	_burst(adv.node.position + Vector3(0, 1.6, 0), Color(0.45, 0.95, 0.55))
+	_damage_number(adv.node.position + Vector3(0, 2.5, 0),
+		float(adv.hp) - before2, Color(0.45, 0.95, 0.55))
+	_refresh_party_hud()
+	return float(adv.hp) - before2
+
+
+func _formation_slot_pos(slot: int) -> Vector3:
+	var off := BBPartyRef.formation_offset(slot)
+	var forward := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
+	var right := forward.cross(Vector3.UP)
+	return player.position + right * off.x - forward * off.z
+
+
+func _companion_move(adv: Dictionary, dest: Vector3, speed: float,
+		delta: float, run_anim := "Running_A") -> float:
+	var node: Node3D = adv.node
+	var to_dest: Vector3 = dest - node.position
+	to_dest.y = 0.0
+	var dist := to_dest.length()
+	if dist > 0.45:
+		var step := minf(dist, speed * delta)
+		node.position += to_dest.normalized() * step
+		node.rotation.y = lerp_angle(node.rotation.y,
+			atan2(to_dest.x, to_dest.z), 1.0 - exp(-8.0 * delta))
+		_play_anim(adv.anim, run_anim if speed > 3.4 else "Walking_A", 1.0)
+	else:
+		_play_anim(adv.anim, "Idle")
+	node.position.y = dungeon.floor_y_at(node.position) \
+		if dungeon and dungeon.active else Terrain.ground_height(
+		node.position.x, node.position.z, node.position.y)
+	return dist
+
+
+## Companion AI body: decision from party_raid.decide_ai, movement
+## and strikes here. Follow formation / attack / heal / taunt /
+## retreat / hold, with catch-up teleport so nobody is left behind.
+func _update_companion(adv: Dictionary, delta: float) -> void:
+	var node: Node3D = adv.node
+	var nm := str(adv.name)
+	var role := BBPartyRef.role_of(nm)
+	var entry := BBPartyRef.roster_entry(nm)
+	adv.attack_cd = maxf(0.0, float(adv.attack_cd) - delta)
+	adv["heal_cd"] = maxf(0.0, float(adv.get("heal_cd", 0.0)) - delta)
+	adv["taunt_cd"] = maxf(0.0, float(adv.get("taunt_cd", 0.0)) - delta)
+	adv["mp"] = minf(100.0, float(adv.get("mp", 100.0)) + delta * 4.0)
+	if float(adv.get("down_timer", 0.0)) > 0.0:
+		adv["down_timer"] = float(adv.down_timer) - delta
+		if float(adv.down_timer) <= 0.0:
+			adv.hp = float(adv.max_hp) * 0.5
+			node.position = _formation_slot_pos(party.slot_of(nm))
+			_play_anim(adv.anim, "Idle")
+			_show_message("%s is back on their feet!" % nm)
+			_chat_system("%s recovers and rejoins the fight." % nm)
+			_refresh_party_hud(true)
+		return
+	# Gentle mend out of combat / in a haven (not a combat heal).
+	if float(adv.hp) < float(adv.max_hp) and (pvp and pvp.in_safe):
+		adv.hp = minf(float(adv.max_hp), float(adv.hp) + 5.0 * delta)
+	var dist_leader: float = node.position.distance_to(player.position)
+	if dist_leader > BBPartyRef.FOLLOW_TELEPORT and party.order != "hold":
+		node.position = _formation_slot_pos(party.slot_of(nm))
+		dist_leader = node.position.distance_to(player.position)
+	# Prey: leader's lock first, else nearest monster near the party.
+	var prey: Dictionary = {}
+	var prey_dist := -1.0
+	if not locked_target.is_empty() and enemies.has(locked_target):
+		prey = locked_target
+		prey_dist = node.position.distance_to(prey.node.position)
+	else:
+		var leash := 34.0 if party.order == "attack" else 24.0
+		var player_leash := 32.0 if party.order == "attack" else 18.0
+		var best := leash
+		for enemy in enemies:
+			if enemy.node.position.distance_to(player.position) > player_leash:
+				continue  # don't peel off to distant monsters on Follow
+			var d: float = node.position.distance_to(enemy.node.position)
+			if d < best:
+				best = d
+				prey = enemy
+				prey_dist = d
+	var enemy_on_leader := not prey.is_empty() \
+		and str(prey.get("aggro_id", "")) == "player"
+	# Lowest ally for the healer (leader included).
+	var lowest_id := "player"
+	var lowest_frac := player_hp / maxf(1.0, player_max_hp)
+	for name2 in party.companions:
+		var ally := _companion_dict(str(name2))
+		if ally.is_empty() or float(ally.get("down_timer", 0.0)) > 0.0:
+			continue
+		var frac := float(ally.hp) / maxf(1.0, float(ally.max_hp))
+		if frac < lowest_frac:
+			lowest_frac = frac
+			lowest_id = str(name2)
+	var decision := BBPartyRef.decide_ai(
+		{"role": role, "hp_frac": float(adv.hp) / maxf(1.0, float(adv.max_hp)),
+			"downed": false},
+		{"order": party.order, "enemy_dist": prey_dist,
+			"dist_to_leader": dist_leader,
+			"lowest_ally_frac": lowest_frac,
+			"heal_ready": float(adv.heal_cd) <= 0.0
+				and float(adv.mp) >= 18.0,
+			"taunt_ready": float(adv.taunt_cd) <= 0.0,
+			"enemy_on_leader": enemy_on_leader})
+	var speed := float(entry.get("speed", 4.8))
+	match str(decision.action):
+		"heal":
+			adv["heal_cd"] = BBPartyRef.HEAL_CD
+			adv["mp"] = float(adv.mp) - 18.0
+			var healed := _heal_party_member(lowest_id,
+				float(entry.get("heal", 24.0))
+				* (0.8 + float(adv.level) * 0.04))
+			_play_anim(adv.anim, "Spellcast_Raise", 1.2)
+			if party and not prey.is_empty():
+				party.add_threat(_enemy_key(prey), nm, healed, role)
+			if healed > 1.0:
+				_chat_system("%s heals %s (+%d HP)." % [nm,
+					player_name if lowest_id == "player" else lowest_id,
+					int(healed)])
+		"taunt":
+			adv["taunt_cd"] = BBPartyRef.TAUNT_CD
+			if party and not prey.is_empty():
+				party.add_threat(_enemy_key(prey), nm, 90.0, role)
+			_burst(node.position + Vector3(0, 1.8, 0),
+				BBPartyRef.role_color("tank"))
+			_play_anim(adv.anim, "1H_Melee_Attack_Chop", 0.9)
+			_chat_system("%s taunts the monster off %s!" % [nm, player_name])
+			if not prey.is_empty():
+				_companion_move(adv, prey.node.position, speed, delta)
+		"attack":
+			if prey.is_empty():
+				_companion_move(adv,
+					_formation_slot_pos(party.slot_of(nm)), speed, delta)
+				return
+			var reach := 7.5 if role == "healer" else 2.4
+			var to_prey: Vector3 = prey.node.position - node.position
+			to_prey.y = 0.0
+			if prey_dist > reach:
+				_companion_move(adv, prey.node.position,
+					speed * (1.25 if dist_leader > 14.0 else 1.0), delta)
+			else:
+				node.rotation.y = lerp_angle(node.rotation.y,
+					atan2(to_prey.x, to_prey.z), 1.0 - exp(-8.0 * delta))
+				if float(adv.attack_cd) <= 0.0:
+					adv.attack_cd = 1.15
+					_play_anim(adv.anim,
+						"Spellcast_Shoot" if role == "healer"
+						else "1H_Melee_Attack_Slice_Diagonal", 1.3)
+					_damage_enemy(prey, randf_range(9.0, 16.0)
+						* float(entry.get("dmg", 1.0))
+						* (0.8 + float(adv.level) * 0.035),
+						to_prey.normalized() * 0.4,
+						BBPartyRef.role_color(role), false, nm)
+				elif float(adv.attack_cd) < 0.7:
+					_play_anim(adv.anim, "Idle")
+			node.position.y = dungeon.floor_y_at(node.position) \
+				if dungeon and dungeon.active else Terrain.ground_height(
+				node.position.x, node.position.z, node.position.y)
+		"retreat":
+			_companion_move(adv,
+				_formation_slot_pos(party.slot_of(nm)),
+				speed * 1.2, delta)
+		"hold":
+			_play_anim(adv.anim, "Idle")
+			node.position.y = Terrain.ground_height(node.position.x,
+				node.position.z, node.position.y)
+		_:  # follow
+			var slot_pos := _formation_slot_pos(party.slot_of(nm))
+			var d_slot: float = node.position.distance_to(slot_pos)
+			_companion_move(adv, slot_pos,
+				speed * (1.45 if d_slot > 10.0 else 1.0), delta)
+			if d_slot <= 0.6:
+				node.rotation.y = lerp_angle(node.rotation.y,
+					atan2(-sin(cam_yaw), -cos(cam_yaw)),
+					1.0 - exp(-4.0 * delta))
 
 
 func _build_moon() -> void:

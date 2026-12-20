@@ -580,6 +580,21 @@ class Screen:
 			{"serif": true, "align": HORIZONTAL_ALIGNMENT_CENTER})
 		seal_mark.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		_place(seal_mark, 1192, 10, 46, 46)
+		# Lane V1 tab strip (only when main wires the slots panel):
+		# Skill Slots | Skill Tree (active), left of the ribbon.
+		if callbacks.has("slots"):
+			var tab_slots := UiKitRef.button("◈ Skill Slots",
+				Vector2(140, 36), false, 14)
+			tab_slots.pressed.connect(func() -> void:
+				var cb = callbacks.get("slots", null)
+				if cb is Callable and cb.is_valid():
+					visible = false  # main shows slots; no recapture
+					cb.call())
+			_place(tab_slots, 24, 18, 140, 36)
+			var tab_tree := UiKitRef.button("✦ Skill Tree",
+				Vector2(140, 36), true, 14)
+			# active tab: accent style, not disabled (no grey-out)
+			_place(tab_tree, 170, 18, 140, 36)
 		_points_label = UiKitRef.label("", 17, Color(0.42, 0.30, 0.12),
 			{"serif": true, "align": HORIZONTAL_ALIGNMENT_CENTER})
 		_place(_points_label, 40, 57, 1200, 24)

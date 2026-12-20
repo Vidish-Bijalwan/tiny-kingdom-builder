@@ -31,10 +31,11 @@ Open `project.godot` in Godot 4 and press F5. Create your climber
   auto-quality · **F5** save · **F9** load
 - **E** interact: doors, gates, lore plaques, pet animals, portals, **shop counters** (General Store / Blacksmith / Tavern interiors — buy/sell, night closing), **alchemy set** (crafting recipes + free cauldron gift), **anvil** by the blacksmith (weapon/armour upgrades)
 - **M** or click minimap: parchment world map (drag pan, wheel zoom,
-  click = waypoint, right-click clears) · **I** inventory · **K** skill tree (25 nodes, 1 point/level, free respec)
+  click = waypoint, right-click clears) · **I** inventory · **K** skills — 12 skill slots (combat/passive/non-combat, train by use 0–1000, mastery chains unlock Katana/Dual Blades), tab to skill tree (25 nodes, 1 point/level, free respec)
 - **H** whistle/mount horse (walk/trot/gallop gaits, horse energy, Space hop) · **Enter** chat · **Esc** pause / close panel (mouse is freed in menus, recaptured on close)
 - **Traversal**: hold **W** into glowing-handhold cliffs to climb (stamina; Shift fast, Space leap off, mantle at the top) · **V** or hold Space while falling = glider (W dive, S flare, A/D bank, updraft columns lift + refill stamina) · **X** grapple to glowing anchor rings · **E** board the Lakeside rowboat / horse carts (W/S throttle, A/D steer, Space brake) · **E** at shrines attunes them (unlock + heal + XP), then fast-travel between attuned shrines for gold by distance · swimming has wading/swimming/deep tiers, **Ctrl/C** dives with a breath meter, Space surfaces or leaps out
 - **U** challenge a nearby adventurer to a duel (First-Strike / Half-Loss / Full-Loss, 3-2-1 count) · **L** cursor & law panel. ◆ cursor over every head: green law-abiding, yellow duel/caution, orange criminal, red killer. Safe havens (towns/villages) ward all HP loss; striking green in the wilds stains your cursor — wardens arrest criminals into the Emberfall Lockup, or pay the fine / wait it out to restore green
+- **Party/raid**: **E** near a town adventurer recruits them (leader + max 6 companions; tank/DPS/healer AI — follow formation, attack, heal, taunt) · **R** Switch (companion dashes in and takes the monster's aggro) · Shift+**R** party order · **F2** party/raid frames panel · **F4** form/disband raid (8 parties A–H) — see `docs/PARTY-RAID-V2.md`
 - **Survival** (compact FOOD/REST meters + status chips under the player
   frame): hunger and fatigue drain as you play (faster sprinting, fighting
   and at night). **6** eat best food · **N** elixir · **7** cure (antidote

@@ -114,6 +114,9 @@ const RARITY_COLORS := {
 const RARITY_ORDER := ["common", "uncommon", "rare", "epic", "legendary",
 	"mythic", "quest"]
 
+## Lane V3: main sets this to func(kind, pitch): audio.play_ui(kind, pitch).
+## Every kit button/slider/toggle then sounds without callers wiring it.
+static var ui_sound_hook: Callable
 static var _font_cache := {}
 static var _tex_cache := {}
 
@@ -1157,6 +1160,12 @@ static func button(text: String, min_size := Vector2(220, 44),
 	b.add_theme_constant_override("outline_size", 4)
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 		b.add_theme_stylebox_override(state, plaque_style(state, accent))
+	b.mouse_entered.connect(func() -> void:
+		if not b.disabled and ui_sound_hook.is_valid():
+			ui_sound_hook.call("hover", 1.0))
+	b.pressed.connect(func() -> void:
+		if ui_sound_hook.is_valid():
+			ui_sound_hook.call("click", 1.0))
 	return b
 
 
@@ -2977,6 +2986,8 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 		val_l.custom_minimum_size.x = 64
 		h.add_child(val_l)
 		slider.value_changed.connect(func(val: float) -> void:
+			if ui_sound_hook.is_valid():
+				ui_sound_hook.call("slider", 0.8 + val * 0.5)
 			val_l.text = fmt % val
 			s.value_changed.emit(id, val)
 			var cb = callbacks.get(id, null)
@@ -2996,6 +3007,8 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 		check.add_theme_font_size_override("font_size", 15)
 		check.text = "On" if check.button_pressed else "Off"
 		check.toggled.connect(func(on: bool) -> void:
+			if ui_sound_hook.is_valid():
+				ui_sound_hook.call("toggle_on" if on else "toggle_off", 1.0)
 			check.text = "On" if on else "Off"
 			s.value_changed.emit(id, on)
 			var cb = callbacks.get(id, null)
@@ -3032,6 +3045,9 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 	add_slider.call("music", "Music", 0.0, 1.0, 0.01, "%0.2f", 0.8)
 	add_slider.call("sfx", "Sound effects", 0.0, 1.0, 0.01, "%0.2f", 0.9)
 	add_slider.call("ambient", "Ambience", 0.0, 1.0, 0.01, "%0.2f", 0.8)
+	add_slider.call("ui", "Interface sounds", 0.0, 1.0, 0.01, "%0.2f", 0.8)
+	add_choice.call("audio_preset", "Audio preset",
+		["Balanced", "Music Focus", "Quiet Night", "Combat"])
 	rows.add_child(label("DISPLAY & QUALITY", 14, GOLD,
 		{"title": true, "spacing": 2.0}))
 	add_choice.call("resolution", "Resolution",
