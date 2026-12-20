@@ -13,13 +13,14 @@ extends RefCounted
 ## onward. (Promoted from theme preview in the content round; quest ids
 ## f3_first_frost / f3_sleetmother_preview are kept for save compat.)
 ##
-## Content round 2 adds Floor 4 "Verdant Ruins" as a PREVIEW zone:
-## Fernshade Camp + Vinebridge Post settlements, Keeper Yara + Tinker
-## Bram, 3 side quests, restockable ruin fauna, Orun the Vine Sentinel
-## (mini-boss, authored telegraph profile below) and Vesskar, the
-## Rootbound King, as boss preview at the gate arena. It is playable
-## end to end, but deliberately shorter than floors 2/3 — a preview,
-## not a full 6-quest chain.
+## Floor 4 "Verdant Ruins" is a full live zone (promoted from the
+## content-round-2 preview): Fernshade Camp + Vinebridge Post
+## settlements, Keeper Yara + Tinker Bram, a 6-quest chain (the three
+## preview quest ids are kept for save compat; three quests are
+## inserted before the boss), restockable ruin fauna, Orun the Vine
+## Sentinel (mini-boss, authored telegraph profile below) and
+## Vesskar, the Rootbound King, as Floor Boss at the gate arena —
+## his death opens the gate onward, return portal steps to Floor 3.
 ##
 ## Data-first like content_pack.gd: quests merge into BBQuests via
 ## quests.gd; main.gd owns spawning/colliders/portal state and calls
@@ -36,6 +37,9 @@ const FLOOR2_CENTRE := Vector3(700, 0, 0)
 const FLOOR3_CENTRE := Vector3(1400, 0, 0)
 const FLOOR4_CENTRE := Vector3(2100, 0, 0)
 const ZONE_RADIUS := 62.0
+## Skeletons main.gd spawns per floor-zone entry; validate() budgets
+## quest kill totals against this + fauna plan counts (one visit).
+const SKELETON_SPAWNS_PER_ENTRY := 12
 
 ## Quest givers stand in the camps; giver_pos in QUESTS must match these
 ## bodies exactly or the [E] prompt floats away from the NPC.
@@ -82,7 +86,7 @@ const BOSSES := {
 		"accent": Color(0.65, 0.95, 1.0),
 		"lore": "Sleetmother froze the lake with one lullaby and has been singing the climbers to sleep ever since."},
 	4: {"id": "vesskar_rootbound_king", "name": "Vesskar",
-		"title": "the Rootbound King, Floor 4 Boss (Preview)",
+		"title": "the Rootbound King, Floor 4 Boss",
 		"model": "Barbarian", "scale": 1.70, "hp": 1900.0,
 		"damage": 40.0, "xp": 950, "tint": Color(0.24, 0.42, 0.24),
 		"accent": Color(0.55, 1.0, 0.45),
@@ -175,8 +179,8 @@ const FLOOR4_FAUNA: Array = [
 			Vector3(26, 0, -36), Vector3(-44, 0, 16)]},
 ]
 
-## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 preview side
-## quests (3). Kill/visit only — every
+## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 chain (6).
+## Kill/visit only — every
 ## objective is fed by systems main already runs (animal/villain/boss
 ## kills, check_visit). First quest has no prereq: a climber who rushed
 ## the Floor 1 boss without the main chain must not soft-lock here; the
@@ -388,7 +392,7 @@ const QUESTS: Array = [
 		"category": "floor4", "floor": 4,
 		"title": "First Footprints", "giver": "Keeper Yara",
 		"giver_pos": Vector3(2078, 0, 20), "prereq": "",
-		"story": "The Verdant Ruins swallow footprints within a day. Keeper Yara of Fernshade Camp wants the lily pond checked and the fernback boars in the understory thinned before the preview road is trusted.",
+		"story": "The Verdant Ruins swallow footprints within a day. Keeper Yara of Fernshade Camp wants the lily pond checked and the fernback boars in the understory thinned before the gate road is trusted.",
 		"objectives": [
 			{"type": "visit", "target": "lily_pond", "count": 1,
 				"radius": 16.0, "label": "Check the lily pond west of the gate road",
@@ -417,12 +421,64 @@ const QUESTS: Array = [
 				"elixir_swift": 1}, "reputation": {"aurelion": 30}},
 		"dialogue": {"offer": ["Colonnade, north-west. Orun's vine-lash paints a green ring first — when you see it, move."],
 			"progress": ["Watch the ground, not the spear. The ring is the honest part."],
-			"complete": ["Sentinel retired, stones surveyed. Yara will want to hear the king's name next."]}},
+			"complete": ["Sentinel retired, stones surveyed. Next: the ziggurat, north-east. Something jade nests in its steps."]}},
+	{"id": "f4_serpents_at_the_ziggurat", "kind": "side", "village": "aurelion",
+		"category": "floor4", "floor": 4,
+		"title": "Serpents at the Ziggurat", "giver": "Tinker Bram",
+		"giver_pos": Vector3(2124, 0, 12), "prereq": "f4_sentinel_of_vines",
+		"story": "Jade serpents nest in the Rootbound Ziggurat's mossy steps, north-east, and their venom has already put one Vinebridge porter to sleep standing up. Bram wants the steps surveyed and the nest thinned.",
+		"objectives": [
+			{"type": "visit", "target": "rootbound_ziggurat", "count": 1,
+				"radius": 16.0, "label": "Survey the Rootbound Ziggurat in the north-east",
+				"pos": Vector3(2140, 0, -30)},
+			{"type": "kill", "target": "jade_serpent", "count": 2,
+				"label": "Thin the jade serpents nesting in the ziggurat steps",
+				"pos": Vector3(2132, 0, -24)}],
+		"rewards": {"gold": 760, "xp": 980, "items": {"antidote": 2,
+				"elixir_swift": 1}, "reputation": {"aurelion": 30}},
+		"dialogue": {"offer": ["Ziggurat, north-east. Green on green — watch the steps, not the doorway. The doorway only glows."],
+			"progress": ["If it shines like wet jade, it is not moss. Step back, then strike."],
+			"complete": ["Steps clear, porter awake. Yara has been watching the sporecaps glow — she will want your eyes next."]}},
+	{"id": "f4_sporecap_hollow", "kind": "side", "village": "aurelion",
+		"category": "floor4", "floor": 4,
+		"title": "The Sporecap Hollow", "giver": "Keeper Yara",
+		"giver_pos": Vector3(2078, 0, 20),
+		"prereq": "f4_serpents_at_the_ziggurat",
+		"story": "South-west of Fernshade, the sporecap mushrooms of the Hollow glow brighter every night — and ruin skeletons have started standing in the ring, facing inward, waiting. Yara wants the Hollow checked and its watchers broken.",
+		"objectives": [
+			{"type": "visit", "target": "sporecap_hollow", "count": 1,
+				"radius": 14.0, "label": "Reach the Sporecap Hollow south-west of Fernshade Camp",
+				"pos": Vector3(2062, 0, 36)},
+			{"type": "kill", "target": "skeleton", "count": 3,
+				"label": "Break the skeleton watchers in the sporecap ring",
+				"pos": Vector3(2066, 0, 30)}],
+		"rewards": {"gold": 820, "xp": 1060, "items": {"aether_shard": 1,
+				"mp_potion": 2}, "reputation": {"aurelion": 35}},
+		"dialogue": {"offer": ["South-west, where the caps glow teal. If the skeletons are facing the ring, do not stand in the middle of it."],
+			"progress": ["The Hollow hums after rain. Bones hum back. Break the harmony."],
+			"complete": ["The glow is settling and nothing stands in the ring. Bram wants one patrol before anyone knocks on the throne."]}},
+	{"id": "f4_rootbound_patrol", "kind": "side", "village": "aurelion",
+		"category": "floor4", "floor": 4,
+		"title": "Rootbound Patrol", "giver": "Tinker Bram",
+		"giver_pos": Vector3(2124, 0, 12), "prereq": "f4_sporecap_hollow",
+		"story": "Before anyone faces Vesskar, the gate road itself must hold. Bram orders one full patrol: fernback boars in the understory and a jade serpent on the road's east flank.",
+		"objectives": [
+			{"type": "kill", "target": "fernback_boar", "count": 2,
+				"label": "Patrol: thin fernback boars in the understory",
+				"pos": Vector3(2070, 0, -12)},
+			{"type": "kill", "target": "jade_serpent", "count": 1,
+				"label": "Patrol: clear the jade serpent from the road's east flank",
+				"pos": Vector3(2124, 0, -8)}],
+		"rewards": {"gold": 900, "xp": 1180, "items": {"hp_potion": 2,
+				"elixir_might": 1}, "reputation": {"aurelion": 40}},
+		"dialogue": {"offer": ["Vesskar can wait one patrol. Roads first — roads are how climbers come home."],
+			"progress": ["Both sides of the road, all the way north. Count your antidotes before he counts them for you."],
+			"complete": ["Road held. Now the Rootbound King has nowhere to hide behind. Yara will say his name for you."]}},
 	{"id": "f4_rootbound_king", "kind": "side", "village": "aurelion",
 		"category": "floor4", "floor": 4,
 		"title": "Vesskar, the Rootbound King", "giver": "Keeper Yara",
-		"giver_pos": Vector3(2078, 0, 20), "prereq": "f4_sentinel_of_vines",
-		"story": "Vesskar holds the Floor 4 gate arena, rooted to a throne the jungle grew through. This is a preview of the climb to come — end the old king's watch and the gate opens.",
+		"giver_pos": Vector3(2078, 0, 20), "prereq": "f4_rootbound_patrol",
+		"story": "Vesskar holds the Floor 4 gate arena, rooted to a throne the jungle grew through. End the old king's watch and the gate to the next floor opens.",
 		"objectives": [
 			{"type": "kill", "target": "vesskar_rootbound_king", "count": 1,
 				"label": "Defeat Vesskar, the Rootbound King, at the gate arena",
@@ -471,8 +527,8 @@ static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 	return plan
 
 
-## Mini-boss spawn plan [{data, pos, floor}] for a floor (Floor 4
-## preview: Orun). main re-crowns a fallen mini-boss on floor entry.
+## Mini-boss spawn plan [{data, pos, floor}] for a floor (Floor 4:
+## Orun). main re-crowns a fallen mini-boss on floor entry.
 static func mini_boss_plan(floor_num: int) -> Array:
 	var plan: Array = []
 	for boss in MINI_BOSSES:
@@ -1029,9 +1085,10 @@ static func _build_frostreach(root: Node3D, centre: Vector3,
 		ribbon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
-## Floor 4 preview dressing: jungle-swallowed ruins. Fernshade Camp (W)
+## Floor 4 dressing: jungle-swallowed ruins. Fernshade Camp (W)
 ## + Vinebridge Post (E) settlements, lily pond, Broken Colonnade (NW,
-## Orun), Rootbound Ziggurat (NE), kapok canopy, boss arena at the gate.
+## Orun), Rootbound Ziggurat (NE), Sporecap Hollow (SW), kapok
+## canopy, boss arena at the gate.
 static func _build_verdant_ruins(root: Node3D, centre: Vector3,
 		colliders: Array) -> void:
 	var rng := RandomNumberGenerator.new()
@@ -1232,7 +1289,32 @@ static func _build_verdant_ruins(root: Node3D, centre: Vector3,
 			Color(0.34, 0.27, 0.18), 6)
 		_box(root, pole + Vector3(0.75, 3.9, 0), Vector3(1.5, 1.9, 0.07),
 			Color(0.20, 0.58, 0.30))
-	# Boss arena at the gate: root ring, green braziers, preview label.
+	# Sporecap Hollow (SW): authored glowing mushroom ring the quest
+	# visits — tall teal caps around a moss disc, idol shard centre.
+	var hollow := Vector3(-38, 0, 36)
+	_cyl(root, hollow + Vector3(0, 0.08, 0), 6.4, 6.9, 0.14,
+		Color(0.20, 0.40, 0.24), 28).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 11:
+		var ha := TAU * float(i) / 11.0
+		var hp: Vector3 = hollow + Vector3(cos(ha), 0, sin(ha)) \
+			* rng.randf_range(4.4, 5.8)
+		var hh := rng.randf_range(1.1, 2.0)
+		_cyl(root, hp + Vector3(0, hh * 0.5, 0), 0.16, 0.26, hh,
+			Color(0.90, 0.86, 0.74), 7)
+		var hcap := _sphere(root, hp + Vector3(0, hh + 0.25, 0),
+			rng.randf_range(0.7, 1.05), Color.WHITE, Vector3(1.2, 0.55, 1.2))
+		hcap.mesh.material = _emissive(Color(0.40, 0.95, 0.75), 1.4)
+		colliders.append({"pos": centre + hp, "radius": 0.5})
+	var shard := _box(root, hollow + Vector3(0, 0.9, 0),
+		Vector3(0.9, 1.9, 0.9), stone_dark, 0.4)
+	shard.rotation.z = 0.16
+	_sphere(root, hollow + Vector3(0.3, 1.7, 0.4), 0.18,
+		Color.WHITE).mesh.material = _emissive(Color(0.55, 1.0, 0.60), 1.8)
+	colliders.append({"pos": centre + hollow, "radius": 1.1})
+	_label(root, "SPORECAP HOLLOW", hollow + Vector3(0, 4.6, 0),
+		Color(0.70, 1.0, 0.85), 0.012)
+	# Boss arena at the gate: root ring, green braziers.
 	for i in 12:
 		var a := TAU * float(i) / 12.0
 		if absf(wrapf(a - PI * 0.5, -PI, PI)) < 0.30:
@@ -1250,11 +1332,11 @@ static func _build_verdant_ruins(root: Node3D, centre: Vector3,
 		var flame := _sphere(root, Vector3(sx, 1.9, -36), 0.5, Color.WHITE,
 			Vector3(0.85, 1.4, 0.85))
 		flame.mesh.material = _emissive(Color(0.50, 1.0, 0.45), 2.8)
-	_label(root, "VESSKAR'S ARENA · PREVIEW", Vector3(0, 7.8, -42),
+	_label(root, "VESSKAR'S ARENA", Vector3(0, 7.8, -42),
 		Color(0.75, 1.0, 0.65), 0.014)
 	_signpost(root, Vector3(4.5, 0, 30),
 		["← Fernshade Camp", "Vinebridge Post →",
-			"Gate · Vesskar (Preview) ↑"])
+			"Gate · Vesskar ↑"])
 
 ## Self-check used by tests: quests/bosses/fauna/NPC anchors consistent.
 static func validate(known_quest_ids: Array = []) -> Array[String]:
@@ -1284,7 +1366,7 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			var local: Vector3 = obj.pos - centre_for_floor(int(def.floor))
 			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
 				errors.append("quest %s objective outside zone" % def.id)
-	var min_quests := {2: 6, 3: 6, 4: 3}  # floor 4 is a preview zone
+	var min_quests := {2: 6, 3: 6, 4: 6}  # full chain on every floor
 	for floor_num in [2, 3, 4]:
 		if quest_ids_for_floor(floor_num).size() < int(min_quests[floor_num]):
 			errors.append("floor %d quest chain too short (%d)"
@@ -1329,4 +1411,30 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			if obj.type == "kill" and not killable.has(obj.target):
 				errors.append("quest %s kill target %s has no spawner"
 					% [def.id, obj.target])
+	# Fauna fit: a floor's whole chain must be completable in one visit
+	# (fauna restocks only on entry) — summed kill counts per target may
+	# not exceed that target's per-entry spawn count. Bosses/mini-bosses
+	# spawn once; skeletons use main's per-entry budget.
+	for floor_num in [2, 3, 4]:
+		var budget: Dictionary = fauna_targets(floor_num)
+		budget["skeleton"] = SKELETON_SPAWNS_PER_ENTRY
+		budget[str(boss_def(floor_num).id)] = 1
+		for boss in MINI_BOSSES:
+			if int(boss.floor) == floor_num:
+				budget[str(boss.id)] = 1
+		if floor_num == 2:
+			budget["sahra_dust_crowned"] = 1
+		var totals: Dictionary = {}
+		for def in QUESTS:
+			if int(def.floor) != floor_num:
+				continue
+			for obj in def.objectives:
+				if obj.type == "kill":
+					totals[obj.target] = int(totals.get(obj.target, 0)) \
+						+ int(obj.count)
+		for target in totals:
+			if int(totals[target]) > int(budget.get(target, 0)):
+				errors.append("floor %d chain kills %d x %s, only %d spawn"
+					% [floor_num, int(totals[target]), target,
+						int(budget.get(target, 0))])
 	return errors

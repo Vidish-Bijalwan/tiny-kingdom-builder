@@ -1,4 +1,4 @@
-# Floors 2–3 (Round 7 Lane W1)
+# Floors 2–4 (Round 7 Lane W1 + Floor 4 promotion)
 
 ## Floor 2 — Amber Wilds (full zone, live)
 Savanna + red canyon at centre (700, 0, 0), radius 62 (guard-rail ring).
@@ -38,9 +38,34 @@ Frozen lake + snow pine + aurora at centre (1400, 0, 0).
 - **Boss**: Sleetmother (1520 HP, paralysing lullaby shard). Death
   opens the gate onward.
 
+## Floor 4 — Verdant Ruins (full zone, live)
+Jungle-swallowed ruins at centre (2100, 0, 0), promoted from the
+content-round-2 preview (theme status `preview` → `live`).
+- **Settlements**: Fernshade Camp (west, Keeper Yara) and Vinebridge
+  Post (east, Tinker Bram) — tents, campfires, banners, named NPC
+  bodies at their quest `giver_pos`, enterable lodges.
+- **Landmarks**: Lily Pond, Broken Colonnade, Rootbound Ziggurat,
+  Sporecap Hollow (SW glowing mushroom ring), kapok canopy, vine
+  bridge, boss arena at the gate, Labyrinth Tower (NE), signposts.
+- **Fauna** (restocked per species on entry): fernback boar ×6,
+  jade serpent ×4, ruin macaque ×4, mossback tortoise ×2,
+  sunwing parrot ×3. Passive/neutral species are never quest targets.
+- **Quests** (6, chain): First Footprints → The Sentinel of Vines
+  (Orun) → Serpents at the Ziggurat → The Sporecap Hollow →
+  Rootbound Patrol → Vesskar, the Rootbound King. The three preview
+  quest ids keep their slots for save compat (an already-active king
+  quest stays active; the new quests open off the sentinel). Kill
+  totals fit one visit's spawns with slack (boars 4/6, serpents 3/4,
+  skeletons 3/12) — `floor_zones.validate()` now budgets every
+  floor's chain against per-entry spawn counts.
+- **Boss**: Vesskar, the Rootbound King (1900 HP, rootbound quake,
+  9 m telegraph). Death opens the gate onward; return portal steps
+  down to Floor 3. Orun the Vine Sentinel re-crowns on re-entry.
+
 ## Content round additions (Floor 1 + loot)
 - 3 side quests: The Reedwater Poacher (Maren), The Scarecrow King
-  (Odda), Lanterns for the Pine Road (Sella) — 72 quests total.
+  (Odda), Lanterns for the Pine Road (Sella) — 72 quests then, 78 with
+  the full Floor 4 chain.
 - 2 mini-bosses with authored telegraphs (ring radius = ability
   `radius_m`, windup = `telegraph_sec`): Mirela, the Reedwater
   Poacher (root snare, Mirror Lake) and Fenwick, the Scarecrow King
@@ -68,6 +93,10 @@ the portal without teleporting.
 `tests/floors_test.tscn` — data validation, quest chain via public
 API, full in-game flow Floor 1 boss → Floor 2 → Ambermaw → Floor 3 →
 save/load restore → return portals 3→2→1.
+`tests/content_round2_test.tscn` — Verdant Ruins live chain (all 6
+quests in-game), fauna fit, old-preview-save compat, Vesskar gate
+transit to Floor 5, return portal 4→3, quantized JPGs incl.
+`bladebound-floor4-sporecap-hollow.jpg`.
 `tests/content_round_test.tscn` — Frostreach chain/givers/kill-fit,
 Floor 1 side quests, mini-boss telegraph radius in-game, loot rolls +
 in-game granting, respawn-on-re-entry, Pell accept→turn-in flow.

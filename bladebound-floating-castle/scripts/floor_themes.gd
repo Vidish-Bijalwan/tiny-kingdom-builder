@@ -21,9 +21,9 @@ extends RefCounted
 ## Floor 1 mirrors the live game (Verdant Town plains + forest, palette from
 ## main._floor_palette). Floor 2 Amber Wilds is LIVE (round 7 Lane W1:
 ## full zone in scripts/floor_zones.gd). Floor 3 Frostreach is LIVE.
-## Floor 4 Verdant Ruins is an authored PREVIEW zone (content round 2:
-## settlement + NPCs + 3 side quests + mini-boss + boss preview in
-## floor_zones.gd; status stays "preview" until a full chain is authored).
+## Floor 4 Verdant Ruins is LIVE (promoted from the content-round-2
+## preview: full 6-quest chain + mini-boss + named Floor Boss in
+## floor_zones.gd, return portal to Floor 3).
 ## All names are original to Bladebound.
 
 ## Top rail height. Player jump apex is 0.96 m (scale_config JUMP_VEL 6.5 at
@@ -149,8 +149,8 @@ const THEMES: Dictionary = {
 		"ambience": "amb_wind (cold) / distant owl",
 	},
 	4: {
-		"floor": 4, "name": "Verdant Ruins", "status": "preview",
-		"epithet": "Jungle-swallowed stone and rootbound kings (preview)",
+		"floor": 4, "name": "Verdant Ruins", "status": "live",
+		"epithet": "Jungle-swallowed stone and rootbound kings",
 		"biome": "jungle_ruins",
 		"palette": {
 			"ground": Color(0.16, 0.34, 0.18), "tree": Color(0.12, 0.42, 0.22),
@@ -182,7 +182,8 @@ const THEMES: Dictionary = {
 			"notes": "Humid and still; spore motes glow after rain."},
 		"settlements": ["Fernshade Camp", "Vinebridge Post"],
 		"landmarks": ["Labyrinth Tower (ruin head)", "Broken Colonnade",
-			"Rootbound Ziggurat", "Lily Pond", "Vesskar's Arena"],
+			"Rootbound Ziggurat", "Lily Pond", "Sporecap Hollow",
+			"Vesskar's Arena"],
 		"hazards": ["world-edge fall", "jade serpent venom",
 			"rootbound arena"],
 		"ambience": "amb_birds_day / amb_rain (warm)",

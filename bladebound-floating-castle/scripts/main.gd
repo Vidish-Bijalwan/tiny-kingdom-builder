@@ -70,6 +70,10 @@ const PerfRef = preload("res://scripts/perf_core.gd")  # B3 optimization core
 const BBConfigRef = preload("res://scripts/systems/game_config.gd")  # structure round
 const BBContentRef = preload("res://scripts/systems/content_data.gd")  # structure round
 const BBArcRef = preload("res://scripts/systems/arc_math.gd")  # structure round
+const BBSaveCodecRef = preload("res://scripts/systems/save_codec.gd")  # structure round 2
+const BBAudioRef = preload("res://scripts/systems/audio_helpers.gd")  # structure round 2
+const BBEconHelpRef = preload("res://scripts/systems/economy_helpers.gd")  # structure round 2
+const BBNodeFactoryRef = preload("res://scripts/systems/node_factory.gd")  # structure round 2
 const ARC_GRAVITY := BBArcRef.GRAVITY
 const CHARACTER_REGISTRY := BBContentRef.CHARACTER_REGISTRY
 const WEAPON_REGISTRY := BBContentRef.WEAPON_REGISTRY
@@ -765,11 +769,11 @@ func _toggle_stall() -> void:
 	var listed := 0
 	for item_id in inventory.keys():
 		var def: Dictionary = BBEconomyRef.item_def(str(item_id))
-		if def.is_empty() or str(def.kind) not in ["material", "food"]:
+		if def.is_empty() or not BBEconHelpRef.is_stall_sellable(str(def.kind)):
 			continue
 		var fair := BBEconomyDepthRef.dynamic_sell_price(
 			economy_state, vendor_id, str(item_id))
-		var price := maxi(1, int(round(float(fair) * 1.15)))
+		var price := BBEconHelpRef.stall_list_price(fair)
 		var res: Dictionary = BBEconomyDepthRef.list_item(economy_state,
 			inventory, str(item_id), int(inventory[item_id]), price)
 		if bool(res.ok):
@@ -821,8 +825,8 @@ func _open_crafting(mode: String, spot: Dictionary = {}) -> void:
 	crafting_screen.armour_label_text = SHIELD_REGISTRY[appearance.shield].name
 	if mode == "alchemy" and not spot.is_empty():
 		crafting_screen.set_meta("spot", spot)
-		crafting_screen.free_brew_ready = elapsed >= float(spot.cooldown)
-		crafting_screen.free_brew_seconds_left = maxi(0, int(ceil(float(spot.cooldown) - elapsed)))
+		crafting_screen.free_brew_ready = BBEconHelpRef.brew_ready(float(spot.cooldown), elapsed)
+		crafting_screen.free_brew_seconds_left = BBEconHelpRef.brew_seconds_left(float(spot.cooldown), elapsed)
 	crafting_screen.open(mode, self)
 	_refresh_panel_hud()
 
@@ -830,10 +834,10 @@ func _open_crafting(mode: String, spot: Dictionary = {}) -> void:
 func _on_free_brew() -> void:
 	_train_skill("brew")  # Lane V1: alchemy trains by use
 	var spot: Dictionary = crafting_screen.get_meta("spot", {})
-	if spot.is_empty() or elapsed < float(spot.cooldown):
+	if spot.is_empty() or not BBEconHelpRef.brew_ready(float(spot.cooldown), elapsed):
 		crafting_screen.show_feedback("The brew needs time to bubble again...", false)
 		return
-	spot.cooldown = elapsed + 45.0
+	spot.cooldown = elapsed + BBEconHelpRef.BREW_COOLDOWN_SEC
 	if randf() < 0.5:
 		hp_potions += 1
 		crafting_screen.show_feedback("Cauldron gift: HP potion! (%d carried)" % hp_potions, true)
@@ -846,52 +850,25 @@ func _on_free_brew() -> void:
 	_burst(spot.pos + Vector3(0, 1.6, 0), Color(0.45, 0.95, 0.5))
 	_spawn_xp_orbs(spot.pos, 6)
 	crafting_screen.free_brew_ready = false
-	crafting_screen.free_brew_seconds_left = 45
+	crafting_screen.free_brew_seconds_left = int(BBEconHelpRef.BREW_COOLDOWN_SEC)
 	crafting_screen.refresh()
 	_update_hud()
 
 
 func _grass_ramp() -> Gradient:
-	var ramp := Gradient.new()
-	ramp.set_color(0, Color(0.09, 0.26, 0.09))
-	ramp.set_color(1, Color(0.26, 0.46, 0.19))
-	return ramp
+	return BBNodeFactoryRef.grass_ramp()
 
 
 func _mat(color: Color) -> StandardMaterial3D:
-	var key := color.to_html()
-	if _mat_cache.has(key):
-		return _mat_cache[key]
-	var m := StandardMaterial3D.new()
-	m.albedo_color = color
-	m.roughness = 0.85
-	m.metallic_specular = 0.2
-	_mat_cache[key] = m
-	return m
+	return BBNodeFactoryRef.mat(_mat_cache, color)
 
 
 func _box(parent: Node, pos: Vector3, size: Vector3, color: Color) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	mi.mesh = PerfRef.shared_box(size)  # B3 dedup: one mesh per size
-	mi.material_override = _mat(color)
-	mi.position = pos
-	if size.x * size.y * size.z < 0.08:
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.visibility_range_end = 190.0
-	parent.add_child(mi)
-	return mi
+	return BBNodeFactoryRef.box(_mat_cache, parent, pos, size, color)
 
 
 func _sphere(parent: Node, pos: Vector3, radius: float, color: Color) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	mi.mesh = PerfRef.shared_sphere(radius, 12, 6)  # B3 dedup
-	mi.material_override = _mat(color)
-	mi.position = pos
-	mi.visibility_range_end = 160.0
-	if radius < 0.35:
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	parent.add_child(mi)
-	return mi
+	return BBNodeFactoryRef.sphere(_mat_cache, parent, pos, radius, color)
 
 
 func _model(path: String, pos: Vector3, rot_y: float, scale_factor: float) -> Node3D:
@@ -2253,7 +2230,7 @@ func _enter_floor(n: int) -> void:
 					_spawn_animal(spec.data, spec.pos)
 					spawned_counts[sid2] = int(spawned_counts.get(sid2, 0)) + 1
 		var mult := 1.0 + float(n - 1) * 0.55
-		for i in 12:
+		for i in FloorZonesRef.SKELETON_SPAWNS_PER_ENTRY:
 			var a := randf() * TAU
 			_spawn_enemy(false, zone.center + Vector3(cos(a) * randf_range(16, 44), 0,
 				sin(a) * randf_range(16, 44) - 8.0), mult, false)
@@ -2270,7 +2247,7 @@ func _enter_floor(n: int) -> void:
 				break
 		if not live:
 			_spawn_villain(spec.data, spec.pos)
-	# Floor-zone mini-bosses (Floor 4 preview: Orun) — same re-crown
+	# Floor-zone mini-bosses (Floor 4: Orun) — same re-crown
 	# rule as content-pack mini-bosses, no duplicates while live.
 	for spec in FloorZonesRef.mini_boss_plan(n):
 		var live2 := false
@@ -2401,27 +2378,23 @@ func _onboard_kill() -> void:
 ## Grant rolled loot-table items to inventory (hp/mp potions sync to
 ## their counters), feed collect-quest progress, return display names.
 func _grant_loot_items(loot_items: Dictionary) -> Array:
-	var names: Array = []
-	for item_id in loot_items:
-		var count := int(loot_items[item_id])
-		if count <= 0:
-			continue
-		inventory[item_id] = int(inventory.get(item_id, 0)) + count
-		if item_id == "hp_potion":
-			hp_potions += count
-			inventory[item_id] = hp_potions
-		elif item_id == "mp_potion":
-			mp_potions += count
-			inventory[item_id] = mp_potions
-		var def: Dictionary = BBEconomyRef.item_def(str(item_id))
-		names.append("%s x%d" % [str(def.get("name", item_id)), count])
-		if quests:
-			_quest_events(quests.on_collect(str(item_id), count))
-	return names
+	# Grant loop: scripts/systems/economy_helpers.gd; item names and
+	# collect-quest events stay wired to main's registries here.
+	var granted := BBEconHelpRef.apply_grants(inventory, loot_items,
+		hp_potions, mp_potions,
+		func(item_id: String) -> String:
+			var def: Dictionary = BBEconomyRef.item_def(item_id)
+			return str(def.get("name", item_id)),
+		func(item_id: String, count: int) -> void:
+			if quests:
+				_quest_events(quests.on_collect(item_id, count)))
+	hp_potions = granted.hp_potions
+	mp_potions = granted.mp_potions
+	return granted.names
 
 
 func _drop_loot(pos: Vector3, enemy: Dictionary) -> Dictionary:
-	var gold_amount := randi_range(4, 11) + (40 if enemy.boss else 0)
+	var gold_amount := BBEconHelpRef.loot_gold(randi_range(4, 11), bool(enemy.boss))
 	var items: Array = []
 	# Content round loot tables: mini-bosses / floor bosses / skeletons
 	# roll their authored table (guaranteed + chance entries) on top of
@@ -2587,9 +2560,10 @@ func _collect_loot(item: Dictionary) -> void:
 
 
 func _spawn_xp_orbs(pos: Vector3, total: int) -> void:
-	var orb_count := clampi(int(total / 4.0), 3, 9)
-	var per := int(total / float(orb_count))
-	var remainder := total - per * orb_count
+	var split := BBEconHelpRef.orb_split(total)
+	var orb_count: int = split.count
+	var per: int = split.per
+	var remainder: int = split.remainder
 	for i in orb_count:
 		var node := Node3D.new()
 		node.position = pos + Vector3(randf_range(-0.7, 0.7), 1.1, randf_range(-0.7, 0.7))
@@ -2625,12 +2599,13 @@ func _update_xp_orbs(delta: float) -> void:
 
 
 func _add_xp(amount: int) -> void:
-	var rested := rested_xp_mult if elapsed < rested_until else 1.0
-	xp += int(round(float(amount) * _mod("xp_mult") * rested * (survival.xp_mult() if survival else 1.0)))
+	var rested := BBEconHelpRef.rested_mult_at(rested_xp_mult, elapsed, rested_until)
+	xp += BBEconHelpRef.xp_gain(amount, _mod("xp_mult"), rested,
+		survival.xp_mult() if survival else 1.0)
 	while xp >= xp_next:
 		xp -= xp_next
 		level += 1
-		xp_next = int(xp_next * 1.45)
+		xp_next = BBEconHelpRef.xp_next_after(xp_next)
 		player_max_hp += 18.0
 		player_hp = player_max_hp
 		mana = mana_max
@@ -8635,15 +8610,7 @@ func _update_dive(delta: float) -> void:
 
 func _panel(parent: Node, pos: Vector2, size: Vector2,
 		bg := Color(0.06, 0.08, 0.12, 0.78)) -> Panel:
-	var panel := Panel.new()
-	panel.position = pos
-	panel.size = size
-	# Ancient kit: parchment for light panels, tooled leather otherwise.
-	panel.add_theme_stylebox_override("panel",
-		UiKitRef.panel_style(false, bg.r > 0.5, clampf(bg.a, 0.35, 1.0)))
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(panel)
-	return panel
+	return BBNodeFactoryRef.panel(parent, pos, size, bg)
 
 
 var hotbar_slots: Array = []
@@ -9159,55 +9126,15 @@ func _update_hotbar() -> void:
 
 func _make_bar(layer: CanvasLayer, pos: Vector2, color: Color,
 		width := 264.0, height := 16.0) -> ColorRect:
-	var border := ColorRect.new()
-	border.position = pos - Vector2(2, 2)
-	border.size = Vector2(width + 4, height + 4)
-	border.color = Color(0.05, 0.05, 0.08, 0.92)
-	layer.add_child(border)
-	var bg := ColorRect.new()
-	bg.position = pos
-	bg.size = Vector2(width, height)
-	bg.color = Color(0.13, 0.12, 0.16, 0.88)
-	layer.add_child(bg)
-	var ghost := ColorRect.new()
-	ghost.position = pos + Vector2(2, 2)
-	ghost.size = Vector2(width - 4, height - 4)
-	ghost.color = Color(0.98, 0.88, 0.6, 0.9)
-	layer.add_child(ghost)
-	var fill := ColorRect.new()
-	fill.position = pos + Vector2(2, 2)
-	fill.size = Vector2(width - 4, height - 4)
-	fill.color = color
-	fill.set_meta("full_width", width - 4)
-	fill.set_meta("bg", bg)
-	fill.set_meta("border", border)
-	fill.set_meta("ghost", ghost)
-	fill.set_meta("ghost_frac", 1.0)
-	layer.add_child(fill)
-	# Segment ticks.
-	for i in range(1, 5):
-		var tick := ColorRect.new()
-		tick.position = pos + Vector2(width * i / 5.0, 1)
-		tick.size = Vector2(2, height - 2)
-		tick.color = Color(0.05, 0.05, 0.08, 0.55)
-		layer.add_child(tick)
-		fill.set_meta("tick%d" % i, tick)
-	return fill
+	return BBNodeFactoryRef.make_bar(layer, pos, color, width, height)
 
 
 func _set_bar(fill: ColorRect, frac: float) -> void:
-	if fill:
-		fill.size.x = fill.get_meta("full_width") * clampf(frac, 0.0, 1.0)
+	BBNodeFactoryRef.set_bar(fill, frac)
 
 
 func _update_bar_ghost(fill: ColorRect, frac: float, delta: float) -> void:
-	if not fill or not fill.has_meta("ghost"):
-		return
-	var ghost_frac: float = fill.get_meta("ghost_frac")
-	ghost_frac = move_toward(ghost_frac, clampf(frac, 0.0, 1.0), delta * 0.35)
-	fill.set_meta("ghost_frac", ghost_frac)
-	(fill.get_meta("ghost") as ColorRect).size.x = \
-		fill.get_meta("full_width") * ghost_frac
+	BBNodeFactoryRef.update_bar_ghost(fill, frac, delta)
 
 
 func _set_bars_visible(v: bool) -> void:
@@ -9346,16 +9273,7 @@ func _cd_text(key: String) -> String:
 
 
 func _label(parent: Node, pos: Vector2, size: int) -> Label:
-	# (shadow/outline applied below after creation)
-	var label := Label.new()
-	label.position = pos
-	label.add_theme_font_override("font", UiKitRef.body_font())
-	label.add_theme_font_size_override("font_size", size)
-	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.65))
-	label.add_theme_constant_override("shadow_offset_x", 2)
-	label.add_theme_constant_override("shadow_offset_y", 2)
-	parent.add_child(label)
-	return label
+	return BBNodeFactoryRef.label(parent, pos, size)
 
 
 func _update_nameplates() -> void:
@@ -11600,10 +11518,12 @@ func _toggle_help() -> void:
 
 
 func _save_game() -> void:
-	var state := {"character": appearance.character, "level": level, "xp": xp,
-		"gold": gold, "floor": floor_num, "floor_num": floor_num,
-		"hp": player_hp,
-		"position": [player.position.x, player.position.y, player.position.z],
+	# State shape lives in scripts/systems/save_codec.gd (BBSaveCodec);
+	# subsystem dicts are resolved here, in the original order.
+	var state := BBSaveCodecRef.build_state({
+		"character": appearance.character, "level": level, "xp": xp,
+		"gold": gold, "floor_num": floor_num, "hp": player_hp,
+		"position": player.position,
 		"inventory": inventory, "stats": stats,
 		"quests": quests.to_dict() if quests else {},
 		"story": story.to_dict() if story else {},
@@ -11620,12 +11540,12 @@ func _save_game() -> void:
 		"social": social.to_dict() if social else {},
 		"traversal": traversal.to_dict() if traversal else {},
 		"horse_energy": horse_energy, "pvp": pvp.to_dict() if pvp else {},
-		"bosses_defeated": _bosses_defeated_saved(),
-		"rested_xp_mult": rested_xp_mult,
-		"rested_left_sec": maxf(0.0, rested_until - elapsed),
+		"bosses_defeated": bosses_defeated,
+		"rested_xp_mult": rested_xp_mult, "rested_until": rested_until,
+		"elapsed": elapsed,
 		"survival": survival.to_dict() if survival else {},
 		"w2_state": w2_state,
-		"party": party.to_dict() if party else {}}
+		"party": party.to_dict() if party else {}})
 	# B3 async IO: gzip compression + write on WorkerThreadPool,
 	# F5 never hitches a frame. State snapshot is taken synchronously.
 	var task_id := BBSaveSystemRef.save_game_async(1, state)
@@ -11636,10 +11556,7 @@ func _save_game() -> void:
 
 
 func _bosses_defeated_saved() -> Dictionary:
-	var out := {}
-	for f in bosses_defeated:
-		out[str(f)] = bool(bosses_defeated[f])
-	return out
+	return BBSaveCodecRef.encode_bosses(bosses_defeated)
 
 
 ## Restore floor/portal state after load without teleporting: build the
@@ -11669,24 +11586,26 @@ func _load_game() -> void:
 	if state.is_empty():
 		_show_message("No save found in slot 1.")
 		return
-	level = int(state.get("level", level))
-	xp = int(state.get("xp", xp))
+	# Scalar decode (defaults, HP floor, clamps) lives in
+	# scripts/systems/save_codec.gd; assignments stay at their
+	# original points below so load ordering is unchanged.
+	var scalars := BBSaveCodecRef.decode_scalars(state,
+		{"level": level, "xp": xp, "gold": gold, "hp": player_hp})
+	level = scalars.level
+	xp = scalars.xp
 	# Lane W1: floor + defeated bosses must survive save/load, or a
 	# Floor 2/3 save reloads as Floor 1 with a sealed/wrong portal.
-	bosses_defeated = {}
-	var saved_bosses: Dictionary = state.get("bosses_defeated", {})
-	for f in saved_bosses:
-		bosses_defeated[int(f)] = bool(saved_bosses[f])
-	_restore_floor_state(int(state.get("floor_num",
-		state.get("floor", 1))))
-	gold = int(state.get("gold", gold))
+	bosses_defeated = BBSaveCodecRef.decode_bosses(
+		state.get("bosses_defeated", {}))
+	_restore_floor_state(scalars.floor)
+	gold = scalars.gold
 	# B1: a save written at 0 HP must not load as a walking corpse.
-	player_hp = maxf(1.0, float(state.get("hp", player_hp)))
+	player_hp = scalars.hp
 	dead = false
 	_respawning = false
-	var pos: Array = state.get("position", [])
-	if pos.size() == 3:
-		player.position = Vector3(float(pos[0]), float(pos[1]), float(pos[2]))
+	var saved_pos: Variant = BBSaveCodecRef.decode_position(state)
+	if saved_pos != null:
+		player.position = saved_pos
 	if calendar and state.has("calendar"):
 		calendar.from_dict(state.calendar)
 		if weather:
@@ -11696,10 +11615,10 @@ func _load_game() -> void:
 		for key in dive_appearance:
 			appearance[key] = dive_appearance[key]
 		_build_player()
-	weapon_tier = int(state.get("weapon_tier", 0))
+	weapon_tier = scalars.weapon_tier
 	if state.get("menu_appraised") is Dictionary:
 		menu_appraised = (state.menu_appraised as Dictionary).duplicate()
-	armor_tier = int(state.get("armor_tier", 0))
+	armor_tier = scalars.armor_tier
 	if state.get("economy_state") is Dictionary:
 		economy_state = BBEconomyDepthRef.ensure_state(
 			(state.economy_state as Dictionary).duplicate(true))
@@ -11729,12 +11648,12 @@ func _load_game() -> void:
 		social.from_dict(state.social)
 	if traversal and state.has("traversal"):
 		traversal.from_dict(state.traversal)
-	horse_energy = clampf(float(state.get("horse_energy", 100.0)), 0.0, 100.0)
+	horse_energy = scalars.horse_energy
 	if pvp and state.get("pvp") is Dictionary:
 		pvp.from_dict(state.pvp)
 		_refresh_cursor_visuals()
-	rested_xp_mult = float(state.get("rested_xp_mult", 1.0))
-	rested_until = elapsed + float(state.get("rested_left_sec", 0.0))
+	rested_xp_mult = scalars.rested_xp_mult
+	rested_until = elapsed + scalars.rested_left_sec
 	if survival and state.get("survival") is Dictionary:
 		survival.from_dict(state.survival)
 	if state.get("w2_state") is Dictionary:
@@ -11793,79 +11712,23 @@ func _dodge_roll() -> void:
 ## B1: SAO-style death shatter — flat glowing shards bursting outward
 ## and falling. Used for player/enemy/NPC/animal/companion deaths.
 func _death_shards(pos: Vector3, color: Color) -> void:
-	var particles := CPUParticles3D.new()
-	particles.position = pos
-	particles.amount = 42
-	particles.lifetime = 0.95
-	particles.one_shot = true
-	particles.explosiveness = 0.92
-	particles.direction = Vector3.UP
-	particles.spread = 180.0
-	particles.initial_velocity_min = 1.6
-	particles.initial_velocity_max = 4.2
-	particles.gravity = Vector3(0, -5.5, 0)
-	particles.angular_velocity_min = -540.0
-	particles.angular_velocity_max = 540.0
-	particles.color = color
-	particles.visibility_aabb = AABB(Vector3(-4, -3, -4), Vector3(8, 8, 8))
-	var mesh := BoxMesh.new()
-	mesh.size = Vector3(0.16, 0.03, 0.1)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mat.emission_enabled = true
-	mat.emission = color
-	mat.emission_energy_multiplier = 1.6
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mesh.material = mat
-	particles.mesh = mesh
-	add_child(particles)
-	particles.emitting = true
-	get_tree().create_timer(1.4).timeout.connect(particles.queue_free)
+	BBNodeFactoryRef.death_shards(self, pos, color)
 
 
 func _burst(pos: Vector3, color: Color) -> void:
-	var particles := CPUParticles3D.new()
-	particles.position = pos
-	particles.visibility_aabb = AABB(Vector3(-4, -3, -4), Vector3(8, 8, 8))
-	particles.amount = 22
-	particles.lifetime = 0.55
-	particles.one_shot = true
-	particles.explosiveness = 0.9
-	particles.direction = Vector3.UP
-	particles.spread = 180.0
-	particles.initial_velocity_min = 2.0
-	particles.initial_velocity_max = 4.5
-	particles.gravity = Vector3(0, -7, 0)
-	particles.color = color
-	var mesh := SphereMesh.new()
-	mesh.radius = 0.08
-	mesh.height = 0.16
-	mesh.radial_segments = 8
-	mesh.rings = 4
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mesh.material = mat
-	particles.mesh = mesh
-	add_child(particles)
-	particles.emitting = true
-	get_tree().create_timer(0.9).timeout.connect(particles.queue_free)
+	BBNodeFactoryRef.burst(self, pos, color)
 
 
 var _sfx_cache := {}
 var _step_timer := 0.0
 
 
-
 func _play_sfx(sfx_name: String, pitch := 1.0) -> void:
-	var path: String
-	if sfx_name == "footstep":
-		path = "res://assets/audio/sfx/footstep_grass_%03d.ogg" % randi_range(0, 4)
-	elif SFX_PATHS.has(sfx_name):
-		path = SFX_PATHS[sfx_name]
-	elif sfx_name.begins_with("res://"):
-		path = sfx_name
-	else:
-		path = "res://assets/audio/%s.ogg" % sfx_name
+	# Path/volume resolution: scripts/systems/audio_helpers.gd.
+	# The footstep variant draw happens only for footsteps (ternary
+	# short-circuits), preserving the global RNG sequence.
+	var path := BBAudioRef.sfx_path(sfx_name,
+		randi_range(0, 4) if sfx_name == "footstep" else 0)
 	if not _sfx_cache.has(path):
 		_sfx_cache[path] = load(path)
 	var stream: AudioStream = _sfx_cache[path]
@@ -11873,10 +11736,7 @@ func _play_sfx(sfx_name: String, pitch := 1.0) -> void:
 		return
 	var player_node := AudioStreamPlayer.new()
 	player_node.stream = stream
-	# Volume table is a const (BBConfig.SFX_VOLUMES): no dict alloc per call.
-	player_node.volume_db = BBConfigRef.SFX_FOOTSTEP_VOLUME_DB \
-		if sfx_name == "footstep" \
-		else BBConfigRef.SFX_VOLUMES.get(sfx_name, BBConfigRef.SFX_DEFAULT_VOLUME_DB)
+	player_node.volume_db = BBAudioRef.sfx_volume_db(sfx_name)
 	player_node.pitch_scale = pitch * randf_range(0.94, 1.06)
 	add_child(player_node)
 	player_node.play()
@@ -11884,22 +11744,10 @@ func _play_sfx(sfx_name: String, pitch := 1.0) -> void:
 
 
 func _start_music() -> void:
-	music_day = AudioStreamPlayer.new()
-	var day_stream: AudioStream = load("res://assets/audio/music/story_time.ogg")
-	if day_stream is AudioStreamOggVorbis:
-		day_stream.loop = true
-	music_day.stream = day_stream
-	music_day.volume_db = -60.0
-	add_child(music_day)
-	music_day.play()
-	music_night = AudioStreamPlayer.new()
-	var night_stream: AudioStream = load("res://assets/audio/music/shrine_loop.ogg")
-	if night_stream is AudioStreamOggVorbis:
-		night_stream.loop = true
-	music_night.stream = night_stream
-	music_night.volume_db = -60.0
-	add_child(music_night)
-	music_night.play()
+	music_day = BBAudioRef.make_music_player(self,
+		BBAudioRef.DAY_MUSIC_PATH)
+	music_night = BBAudioRef.make_music_player(self,
+		BBAudioRef.NIGHT_MUSIC_PATH)
 
 
 func _build_stars() -> void:
@@ -11984,68 +11832,28 @@ func _update_day_night(delta: float) -> void:
 		# ElementsFx phase moon is the one moon now; main disc stays off.
 		moon_node.visible = false
 	if music_day and music_night:
-		var night_mix := clampf(-elevation * 2.0 + 0.15, 0.0, 1.0)
-		music_day.volume_db = lerpf(-18.0, -60.0, night_mix)
-		music_night.volume_db = lerpf(-60.0, -18.0, night_mix)
+		var music_db := BBAudioRef.music_volumes(elevation)
+		music_day.volume_db = music_db.x
+		music_night.volume_db = music_db.y
 
 
 # ---- Magic powers + sword skill -------------------------------------------
 
 func _emissive(color: Color, energy := 2.5) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = color
-	m.emission_enabled = true
-	m.emission = color
-	m.emission_energy_multiplier = energy
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	return m
+	return BBNodeFactoryRef.emissive(color, energy)
 
 
 func _vfx_particles(pos: Vector3, color: Color, texture_path: String,
 		amount: int, velocity: float, lifetime: float, spread: float,
 		direction: Vector3, gravity: Vector3, particle_scale: float) -> void:
-	var particles := CPUParticles3D.new()
-	particles.position = pos
-	particles.amount = amount
-	particles.lifetime = lifetime
-	particles.one_shot = true
-	particles.explosiveness = 0.85
-	particles.direction = direction
-	particles.spread = spread
-	particles.initial_velocity_min = velocity * 0.5
-	particles.initial_velocity_max = velocity
-	particles.gravity = gravity
-	particles.color = color
-	particles.scale_amount_min = particle_scale * 0.6
-	particles.scale_amount_max = particle_scale
-	var quad := QuadMesh.new()
-	quad.size = Vector2(0.9, 0.9)
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	mat.albedo_color = color
-	mat.albedo_texture = load(texture_path)
-	quad.material = mat
-	particles.mesh = quad
-	add_child(particles)
-	particles.emitting = true
-	get_tree().create_timer(lifetime + 0.4).timeout.connect(particles.queue_free)
+	BBNodeFactoryRef.vfx_particles(self, pos, color, texture_path,
+		amount, velocity, lifetime, spread, direction, gravity,
+		particle_scale)
 
 
 func _glow_sprite(parent: Node, pos: Vector3, color: Color,
 		texture_path: String, size: float) -> Sprite3D:
-	var sprite := Sprite3D.new()
-	sprite.texture = load(texture_path)
-	sprite.position = pos
-	sprite.pixel_size = size / 512.0
-	sprite.modulate = color
-	sprite.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	sprite.shaded = false
-	sprite.no_depth_test = false
-	parent.add_child(sprite)
-	return sprite
+	return BBNodeFactoryRef.glow_sprite(parent, pos, color, texture_path, size)
 
 
 func _flash_light(pos: Vector3, color: Color, energy: float, range_m: float,

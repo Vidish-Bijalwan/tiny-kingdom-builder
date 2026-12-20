@@ -74,8 +74,11 @@ Open `project.godot` in Godot 4 and press F5. Create your climber
   the Dust-Crowned on the gate road, and Ambermaw, the Canyon King as
   Floor Boss. **Floor 3 — Frostreach** (full zone): frozen lake, snow
   pines, aurora, Lookout + Cairnkeeper camps, a 6-quest chain, frost
-  fauna and Sleetmother, Warden of Frostreach as Floor Boss. Return
-  portals step down one floor. See `docs/FLOORS-2-3.md`.
+  fauna and Sleetmother, Warden of Frostreach as Floor Boss.
+  **Floor 4 — Verdant Ruins** (full zone): jungle-swallowed ruins with
+  Fernshade Camp + Vinebridge Post, a 6-quest chain, ruin fauna, Orun
+  the Vine Sentinel, and Vesskar, the Rootbound King as Floor Boss.
+  Return portals step down one floor. See `docs/FLOORS-2-3.md`.
 - 17 named villains/mini-bosses with intro banners, telegraphed unique
   abilities, loot tables and
   enrage; animals (deer, boar, wolf, fox, rabbit, sky finch) you can pet
