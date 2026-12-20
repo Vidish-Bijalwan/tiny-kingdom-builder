@@ -655,6 +655,29 @@ func _flush_batch(batch: Dictionary, tex: Texture2D) -> void:
 	draw_mesh(mesh, tex)
 
 
+## Dashed route line player -> mark (full map + minimap, clamped).
+func _draw_route() -> void:
+	if waypoint == Vector2.INF:
+		return
+	var a := _w2s(player_pos)
+	var b := _w2s(waypoint)
+	if mode == "minimap":
+		var c := size * 0.5
+		b = c + (b - c).limit_length(size.x * 0.5 - 14.0)
+		a = c
+	var total := a.distance_to(b)
+	if total < 4.0:
+		return
+	var dir := (b - a) / total
+	var d := 0.0
+	while d < total:
+		var e := minf(d + 10.0, total)
+		draw_line(a + dir * d, a + dir * e, Color(0.1, 0.85, 0.9, 0.95), 3.5)
+		d += 17.0
+	draw_circle(b, 7.0, Color(0.1, 0.85, 0.9))
+	draw_circle(b, 3.0, Color.WHITE)
+
+
 func _draw_minimap_baked() -> void:
 	var c := size * 0.5
 	var r := size.x * 0.5 - 3.0
@@ -1005,11 +1028,13 @@ func _draw() -> void:
 			_draw_minimap_baked()
 		else:
 			_draw_minimap_procedural()
+		_draw_route()
 	else:
 		if _tex_world != null and _tex_parch != null and _tex_furn != null:
 			_draw_full_baked()
 		else:
 			_draw_full_procedural()
+	_draw_route()
 
 
 func _draw_parchment(ci: CanvasItem, rect: Rect2) -> void:

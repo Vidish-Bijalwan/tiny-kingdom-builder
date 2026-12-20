@@ -5039,7 +5039,7 @@ func _build_minimap(layer: CanvasLayer) -> void:
 	_safe_ring_map = _make_safe_ring(map_layer)
 	var help := _label(map_layer, Vector2(240, 652), 17)
 	_map_help = help
-	help.text = "Drag to pan · Wheel to zoom · Click to set waypoint · C settlement map · M / Esc closes"
+	help.text = "Click = mark + route · Right-click = clear mark · Drag pan · Wheel zoom · C settlements · M/Esc close"
 	help.size = Vector2(800, 28)
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	help.add_theme_color_override("font_color", Color(0.95, 0.88, 0.70))
@@ -5058,6 +5058,16 @@ func _build_minimap(layer: CanvasLayer) -> void:
 	_city_map_button.pressed.connect(func() -> void:
 		_set_city_map(not city_map_open))
 	map_layer.add_child(_city_map_button)
+	var clear_btn := Button.new()
+	clear_btn.position = Vector2(248, 648)
+	clear_btn.custom_minimum_size = Vector2(150, 34)
+	clear_btn.text = "Clear mark"
+	clear_btn.add_theme_font_size_override("font_size", 16)
+	clear_btn.pressed.connect(func() -> void:
+		_clear_waypoint()
+		_map_last_key = ""
+		_update_full_map())
+	map_layer.add_child(clear_btn)
 	map_layer.visible = false
 	# Lore panel + arrival banner.
 	var lore_layer := CanvasLayer.new()
@@ -5109,6 +5119,7 @@ func _update_minimap() -> void:
 		minimap_canvas.points = dungeon.minimap_points() \
 			if dungeon and dungeon.active else _map_points(true)
 	minimap_canvas.player_pos = minimap_canvas.center
+	minimap_canvas.waypoint = Vector2(waypoint_pos.x, waypoint_pos.z) if waypoint_pos != Vector3.INF else Vector2.INF
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	minimap_canvas.facing = atan2(facing.x, -facing.z)
 	minimap_canvas.queue_redraw()
@@ -5157,6 +5168,7 @@ func _toggle_map(open: bool) -> void:
 	if open:
 		_ensure_deferred("minimap")
 	map_open = open
+	get_viewport().disable_3d = open  # no 3D render behind opaque map (18 FPS fix)
 	if open and map_canvas and map_canvas.has_method("request_world_bake"):
 		map_canvas.request_world_bake()  # B3 deferred 4096px bake
 	if map_layer:
@@ -5180,8 +5192,7 @@ func _update_full_map() -> void:
 	if city_map_open:
 		_update_city_marker()
 		return
-	var key := "%s|%.3f|%s|%s|%d" % [str(map_center), map_scale,
-		str(player.position), str(waypoint_pos), enemies.size()]
+	var key := "%s|%.3f|%s" % [str(map_center), map_scale, str(waypoint_pos)]
 	if key == _map_last_key:
 		return
 	_map_last_key = key
@@ -9922,6 +9933,10 @@ func _update_compass() -> void:
 		return
 	var heading := BBHudRef.compass_heading(cam_yaw)
 	var strip := BBHudRef.compass_strip(heading)
+	if waypoint_pos != Vector3.INF:
+		var to_mark := waypoint_pos - player.position
+		to_mark.y = 0
+		strip += "  ◆ %s %dm" % [BBHudRef.compass_arrow(heading, to_mark), int(to_mark.length())]
 	if compass_label.text != strip:
 		compass_label.text = strip
 	var to_obj := _objective_pos - player.position
@@ -10172,15 +10187,20 @@ func _process(delta: float) -> void:
 			_interact_prompt = _nearest_interact().get("prompt", "")
 		if interact_label and interact_label.text != _interact_prompt:
 			interact_label.text = _interact_prompt
-	_update_projectiles(delta)
-	_update_effects(delta)
+	if not map_open:
+		_update_projectiles(delta)
+		_update_effects(delta)
 	if charging:
 		_juice().update_charge(_launch_origin(), charge_power, selected_power)
-	_update_spell_zones(delta)
-	_update_mp(delta)
-	_update_dragons(delta)
+	if not map_open:
+		_update_spell_zones(delta)
+		_update_mp(delta)
+		_update_dragons(delta)
 	if map_open:
 		_update_full_map()
+	if waypoint_pos != Vector3.INF and player and game_state == "playing" and Vector2(player.position.x - waypoint_pos.x, player.position.z - waypoint_pos.z).length() < 2.5:
+		_clear_waypoint()
+		_show_message("Mark reached.")
 	if waypoint_marker:
 		waypoint_marker.rotation.y += delta * 1.6
 		waypoint_marker.position.y = waypoint_pos.y + 2.2 + sin(elapsed * 2.4) * 0.35
