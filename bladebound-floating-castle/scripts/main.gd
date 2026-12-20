@@ -6,6 +6,9 @@ extends Node3D
 ##           Space jump · Left-click sword combo · E interact (doors/portal)
 ##           Sword skills: 1 Ember Blade · 2 Glacial Arc · 3 Storm Edge · F Dash Slash
 ##           Mouse look (can look up at sky) · hold Right-mouse aim · wheel zoom · R restart
+##           Traversal (Lane T3): W into handhold cliffs climb (stamina) · V/hold-Space
+##           glider · X grapple anchors · H horse (whistle/mount) · E boat/cart/shrines
+##           (attune to unlock, gold to fast-travel) · Ctrl/C dive while swimming
 ## World: town hub on Floor 1, chunk-streamed open world beyond it (effectively
 ##        infinite), enterable houses, boss -> portal -> next floor (repeatable).
 
@@ -34,6 +37,7 @@ const ElementsFxRef = preload("res://scripts/elements_fx.gd")
 const EcosystemRef = preload("res://scripts/ecosystem.gd")
 const EnvRound2Ref = preload("res://scripts/env_round2.gd")  # Lane R1
 const EnvRound3Ref = preload("res://scripts/env_round3.gd")  # Lane S1
+const EnvRound4Ref = preload("res://scripts/env_round4.gd")  # Lane T1
 const ContentPackRef = preload("res://scripts/content_pack.gd")  # Lane N2
 const AccessibilityRef = preload("res://scripts/accessibility.gd")  # Lane N3
 const BBHousingRef = preload("res://scripts/housing.gd")  # Lane R3
@@ -41,6 +45,8 @@ const BBSocialRef = preload("res://scripts/social_screens.gd")  # Lane R3
 const BBControllerRef = preload("res://scripts/controller_support.gd")  # Lane R3
 const EnemyAIRef = preload("res://scripts/enemy_ai.gd")  # Lane R2 combat/AI feel
 const BBDungeonRef = preload("res://scripts/dungeon.gd")  # Lane S2 Labyrinth Tower interior
+const TraversalRef = preload("res://scripts/traversal.gd")  # Lane T3 traversal/transport
+const BBStoryRef = preload("res://scripts/story.gd")  # Lane T2 story/quests depth
 # Round-4 integration state (surface/calendar/clock/dive/floor edge).
 var surface_fx
 var calendar
@@ -61,6 +67,8 @@ var env_round2
 var env_round2_counts: Dictionary = {}
 var env_round3
 var env_round3_counts: Dictionary = {}
+var env_round4
+var env_round4_counts: Dictionary = {}
 # Lane S1: E1 partial APIs consumed live (see _refresh_env_terrain).
 var env_terrain_snapshot: Dictionary = {}
 var _env_footing_factor := 1.0
@@ -293,6 +301,33 @@ var skill_tree_screen: Control
 # Lane S2: Labyrinth Tower dungeon interior (scripts/dungeon.gd).
 var dungeon
 var tower_door_pos := Vector3(30, 0, -47.4)  # floor-1 tower door (+Z face)
+# Lane T2 story state: flags/choices/factions/NPC schedules/dialogue.
+var story
+var standing_screen: Control
+# Lane T3 traversal/transport state (rules + visuals in traversal.gd).
+var traversal
+var glider_node: Node3D
+var climbing: Dictionary = {}      # active climb face or {}
+var climb_lateral := 0.0
+var climb_height := 0.0
+var gliding := false
+var glide_speed := 0.0
+var glide_heading := 0.0
+var grappling: Dictionary = {}     # active grapple point or {}
+var grapple_cooldown := 0.0
+var active_vehicle: Dictionary = {}  # boat/cart being driven or {}
+var breath := 100.0
+var submerged := false
+var swim_depth_now := -1.0
+var horse_energy := 100.0
+var horse_whistled := false
+var horse_hop_y := 0.0
+var horse_hop_vel := 0.0
+var horse_hop_armed := true
+var _trav_hud_timer := 0.0
+var _drown_msg_timer := 0.0
+var _climb_space_armed := true
+var _splash_timer := 0.0
 # Lane R3: housing / guild / friends / controller.
 var housing
 var social
@@ -395,6 +430,16 @@ func _init_swarm_systems() -> void:
 	add_child(audio)
 	audio.set_music_context("town")
 	quests = BBQuestsRef.new()
+	# Lane T2: story depth — branching choices/flags, faction standing,
+	# named-NPC schedules + dialogue trees (scripts/story.gd).
+	story = BBStoryRef.new()
+	add_child(story)
+	quests.bind_story(story)
+	quests.set_time_of_day(time_of_day)
+	story.spawn_named_npcs(self, time_of_day)
+	story.dialogue_action.connect(_story_action)
+	story.choice_applied.connect(_story_choice)
+	story.sync_pending_choices(quests)
 	weather = BBWeatherRef.new()
 	# Lane N3 accessibility: loads user://accessibility.cfg, builds the
 	# subtitle overlay, captions audio cues (barks/bell/thunder/jingles).
@@ -484,7 +529,18 @@ func _init_swarm_systems() -> void:
 	# Opening main quest is accepted only after onboarding (blacksmith
 	# -> 3 starter skeletons); boss stays late-chain (mq10).
 	_update_objective()
-	_chat_system("Quest log [J] · Stall [B] · Trade contract [T] · Pause [Esc] · Help [F1]")
+	# Lane T3: traversal/transport world (shrines, climb cliffs,
+	# grapple anchors, updrafts, boat, carts) + HUD chip + glider.
+	traversal = TraversalRef.new()
+	add_child(traversal)
+	traversal.build_world(
+		func(x: float, z: float) -> float: return Terrain.height(x, z),
+		Terrain.LAKE_WATER_Y)
+	colliders.append_array(traversal.colliders)
+	traversal.build_hud(hud_layer)
+	glider_node = traversal.build_glider(player)
+	_chat_system("Quest log [J] · Standing & story [Y] · Stall [B] · Trade contract [T] · Pause [Esc] · Help [F1]")
+	_chat_system("Traversal: climb handhold cliffs [W] · glider [V] · grapple [X] · horse [H] · boat/cart/shrines [E]")
 
 
 func _mod(key: String) -> float:
@@ -1022,6 +1078,26 @@ func _build_env_lanes(avoid: Array, height_fn: Callable) -> void:
 	add_child(env_round3)
 	colliders.append_array(env_round3.build())
 	env_round3_counts = env_round3.summary()
+	# Lane T1 environment round 4: final 127 ENVIRONMENT-500 items
+	# (126 authored sites/drivers in env_round4.gd, culled) plus #344
+	# ecosystem catalog flipped below by populating the remaining
+	# forest/mountain/cave biomes (meadow+shore already live above).
+	var forest_pop: Dictionary = ecosystem.populate(Vector3(322, 0, 318),
+		46.0, "forest", season0, 6161,
+		{"height_fn": height_fn, "density": 0.4})
+	colliders.append_array(forest_pop.get("colliders", []))
+	var mountain_pop: Dictionary = ecosystem.populate(
+		Vector3(-468, 0, 242), 42.0, "mountain", season0, 7272,
+		{"height_fn": height_fn, "density": 0.4})
+	colliders.append_array(mountain_pop.get("colliders", []))
+	var cave_pop: Dictionary = ecosystem.populate(Vector3(152, 0, -118),
+		30.0, "cave", season0, 8383,
+		{"height_fn": height_fn, "density": 0.4})
+	colliders.append_array(cave_pop.get("colliders", []))
+	env_round4 = EnvRound4Ref.new()
+	add_child(env_round4)
+	colliders.append_array(env_round4.build())
+	env_round4_counts = env_round4.summary()
 
 
 ## Lane S1: consume the 12 E1 partial data APIs at the player (2 Hz).
@@ -1177,6 +1253,16 @@ func _update_env_context(step: float, force: bool,
 			"weather_state": state, "rain01": _env_rain01,
 			"time_of_day": time_of_day, "wetness": _env_wetness,
 			"wind_exposure": _env_wind_exposure,
+			"focus": player.position if player else Vector3.ZERO})
+	if env_round4:
+		env_round4.set_context({"season": season,
+			"weather_state": state, "rain01": _env_rain01,
+			"time_of_day": time_of_day, "wetness": _env_wetness,
+			"wind_exposure": _env_wind_exposure,
+			"day_of_year": calendar.day_of_year() if calendar else 80,
+			"temperature_c": calendar.temperature_c(floor_num)
+				if calendar else 18.0,
+			"lightning_flash": _env_lightning_flash,
 			"focus": player.position if player else Vector3.ZERO})
 	if force:
 		_env_timer = 0.0
@@ -1929,6 +2015,9 @@ func _onboard_kill() -> void:
 		_onboard_stage = 2
 		if quests and quests.has_method("accept"):
 			quests.accept("mq01_first_embers")
+			if story:
+				for line in story.chapter_lines("mq01_first_embers"):
+					_chat_system(str(line))
 		_update_objective()
 		_show_message("First Steps complete! New quest: %s" % _objective_text)
 		_chat_system("Quest complete: First Steps. Next: %s" % _objective_text)
@@ -2223,6 +2312,21 @@ func _nearest_interact() -> Dictionary:
 	if dungeon and player.position.distance_to(_dungeon_tower_door_pos()) < 3.6:
 		return {"kind": "dungeon_enter",
 			"prompt": "[E] Enter the Labyrinth Tower"}
+	# Lane T3: alighting, shrines and vehicles own [E] in their radius.
+	if not active_vehicle.is_empty():
+		return {"kind": "vehicle_alight",
+			"prompt": "[E] Leave the %s" % active_vehicle.name}
+	if traversal and not mounted and climbing.is_empty():
+		var shrine: Dictionary = traversal.nearest_shrine(player.position, 3.8)
+		if not shrine.is_empty():
+			return {"kind": "shrine", "shrine": shrine,
+				"prompt": "[E] Attune %s (unlock fast travel)" % shrine.name
+					if not bool(shrine.unlocked)
+					else "[E] Fast travel — %s" % shrine.name}
+		var vehicle: Dictionary = traversal.nearest_vehicle(player.position, 4.4)
+		if not vehicle.is_empty():
+			return {"kind": "vehicle", "vehicle": vehicle,
+				"prompt": "[E] Board the %s" % vehicle.name}
 	var best: Dictionary = {}
 	var best_dist := 3.6
 	for house in houses:
@@ -2292,7 +2396,8 @@ func _nearest_interact() -> Dictionary:
 	# over doors/vendors at the same spot (accept/turn-in first, then
 	# the door/vendor prompt returns on the next approach).
 	var quest_target := _quest_giver_target()
-	if not quest_target.is_empty():
+	if not quest_target.is_empty() and (best.is_empty()
+			or str(quest_target.get("action", "")) != "talk_only"):
 		best = quest_target
 		best_dist = 0.0
 	# E4 harvest nodes only win when nothing else is in reach, so doors,
@@ -2308,41 +2413,91 @@ func _nearest_interact() -> Dictionary:
 	return best
 
 
-## Nearest quest-giver interaction within 4.2 m, or {}.
-## {kind:"quest", action:"accept"|"turn_in"|"talk", def, prompt}
+## Nearest quest-giver / named-NPC interaction within 4.2 m, or {}.
+## {kind:"quest", action:"accept"|"turn_in"|"talk"|"talk_only", def,
+##  npc_id, prompt}. Named NPCs move on day/night schedules (Lane T2), so
+## positions come from story.npc_pos(); sleeping givers prompt as asleep
+## (dialogue offers wake/leave); a pending branch choice outranks all.
 func _quest_giver_target() -> Dictionary:
 	if not quests or not player:
 		return {}
 	var best: Dictionary = {}
 	var best_d := 4.2
+	# Pending branch choice: talk to that NPC to decide.
+	if story:
+		for choice_id in story.pending_choices:
+			var cdef: Dictionary = story.choice_def(choice_id)
+			var npc_id := str(cdef.get("npc", ""))
+			var d0: float = player.position.distance_to(
+				story.npc_pos(npc_id, time_of_day))
+			if d0 < best_d:
+				best_d = d0
+				best = {"kind": "quest", "action": "talk_only", "def": {},
+					"npc_id": npc_id,
+					"prompt": "[E] ◆ %s — %s awaits your decision" % [
+						cdef.title, story.npc_def(npc_id).name]}
+		if not best.is_empty():
+			return best
 	# Active turn-in/talk outranks accepting another quest from the
 	# same giver (Maren gives mq01 + sq01 at one spot; accept-first
 	# would bury mq01's talk objective until all her quests are taken).
 	for def in quests.active_quests():
-		var d2: float = player.position.distance_to(def.giver_pos)
-		if d2 >= best_d:
-			continue
-		if quests.state_of(def.id) == "complete":
+		var giver_pos: Vector3 = quests.giver_pos_live(def)
+		var d2: float = player.position.distance_to(giver_pos)
+		if quests.state_of(def.id) == "complete" and d2 < best_d:
 			best_d = d2
 			best = {"kind": "quest", "action": "turn_in", "def": def,
-				"prompt": "[E] Turn in: %s — %s" % [def.title, def.giver]}
-		else:
+				"npc_id": story.npc_id_for_giver(def.giver) if story else "",
+				"prompt": "[E] Turn in: %s — %s%s" % [def.title, def.giver,
+					_story_asleep_suffix(def.giver)]}
+		elif quests.state_of(def.id) != "complete":
 			for obj in def.objectives:
-				if obj.type == "talk" and player.position.distance_to(
-						obj.get("pos", def.giver_pos)) < 4.2:
-					best_d = d2
+				if obj.type != "talk":
+					continue
+				var talk_pos: Vector3 = story.npc_pos(str(obj.target),
+					time_of_day) if story else obj.get("pos", def.giver_pos)
+				var d3: float = player.position.distance_to(talk_pos)
+				if d3 < best_d:
+					best_d = d3
 					best = {"kind": "quest", "action": "talk", "def": def,
-						"target": obj.target,
-						"prompt": "[E] Talk — %s" % def.giver}
-					break
+						"target": obj.target, "npc_id": str(obj.target),
+						"prompt": "[E] Talk — %s%s" % [def.giver,
+							_story_asleep_suffix(def.giver)]}
+				break
 	if best.is_empty():
 		for def in quests.available_quests():
-			var d: float = player.position.distance_to(def.giver_pos)
+			var d: float = player.position.distance_to(
+				quests.giver_pos_live(def))
 			if d < best_d:
 				best_d = d
 				best = {"kind": "quest", "action": "accept", "def": def,
-					"prompt": "[E] %s — %s" % [def.giver, def.title]}
+					"npc_id": story.npc_id_for_giver(def.giver) if story else "",
+					"prompt": "[E] %s — %s%s" % [def.giver, def.title,
+						_story_asleep_suffix(def.giver)]}
+	# No quest business: named NPCs are still people. Talk-only, and it
+	# never buries a door/vendor prompt (see _nearest_interact).
+	if best.is_empty() and story:
+		for npc_id in story.NPCS:
+			var d4: float = player.position.distance_to(
+				story.npc_pos(npc_id, time_of_day))
+			if d4 < 3.4 and d4 < best_d:
+				best_d = d4
+				var ndef: Dictionary = story.npc_def(npc_id)
+				best = {"kind": "quest", "action": "talk_only", "def": {},
+					"npc_id": npc_id,
+					"prompt": "[E] Talk — %s, %s%s" % [ndef.name, ndef.title,
+						" (asleep)" if not story.npc_available(npc_id,
+							time_of_day) else ""]}
 	return best
+
+
+func _story_asleep_suffix(giver: String) -> String:
+	if not story:
+		return ""
+	var npc_id: String = story.npc_id_for_giver(giver)
+	if npc_id != "" and not story.npc_available(npc_id, time_of_day):
+		return " (asleep — knock?)"
+	return ""
 
 
 ## Quest event dicts from BBQuests (objective/complete) -> HUD/chat/audio.
@@ -2370,44 +2525,160 @@ func _quest_dialogue(def: Dictionary, key: String) -> void:
 		a11y.show_subtitle(str(def.giver), str(lines[0]))
 
 
+## Lane T2 dialogue actions (accept/turn_in/talk/wake) from story.gd.
+## Results are shown back in the dialogue panel; the bounty board path
+## (npc_id == "") keeps the old message/chat behaviour.
+func _story_action(action: String, payload: Dictionary) -> void:
+	var npc_id := str(payload.get("npc_id", ""))
+	var def: Dictionary = payload.get("def", {})
+	if action == "wake":
+		_chat_system(str(payload.get("msg", "")))
+		for note in payload.get("notes", []):
+			_chat_system("Standing: " + str(note))
+		return
+	if def.is_empty():
+		return
+	var speaker := str(def.giver)
+	var faction_id: String = story.faction_of_giver(def.giver) if story else ""
+	match action:
+		"accept":
+			var res: Dictionary = quests.accept(def.id)
+			_show_message(str(res.get("msg", "")))
+			if bool(res.get("ok", false)):
+				_quest_dialogue(def, "offer")
+				if audio:
+					audio.play_ui("quest_accept")
+				var lines: Array = []
+				if story and def.kind == "main":
+					lines.append_array(story.chapter_lines(def.id))
+					for line in story.chapter_lines(def.id):
+						_chat_system(str(line))
+				lines.append_array(def.dialogue.get("offer", []))
+				lines.append("Quest accepted: %s — see quest log [J]."
+					% def.title)
+				if npc_id != "" and story:
+					story.show_lines(speaker, "◆ " + str(def.title),
+						faction_id, lines,
+						[{"label": "Continue", "goto": "root"},
+							{"label": "Leave"}])
+				_update_objective()
+			elif npc_id != "" and story:
+				story.show_lines(speaker, str(def.title), faction_id,
+					[str(res.get("msg", ""))],
+					[{"label": "Continue", "goto": "root"},
+						{"label": "Leave"}])
+		"talk":
+			# Talk objective target is the NPC being spoken to.
+			_quest_events(quests.on_talk(npc_id))
+			_quest_dialogue(def, "progress")
+			if npc_id != "" and story:
+				story.show_lines(speaker, "◆ " + str(def.title),
+					faction_id, def.dialogue.get("progress", []),
+					[{"label": "Continue", "goto": "root"},
+						{"label": "Leave"}])
+			_update_objective()
+		"turn_in":
+			# Sync potion counts so reward/consume see real stock.
+			inventory["hp_potion"] = hp_potions
+			inventory["mp_potion"] = mp_potions
+			var res2: Dictionary = quests.turn_in(def.id, inventory)
+			_show_message(str(res2.get("msg", "")))
+			if bool(res2.get("ok", false)):
+				gold += int(res2.get("gold", 0))
+				stats.gold_earned = int(stats.gold_earned) \
+					+ int(res2.get("gold", 0))
+				_add_xp(int(res2.get("xp", 0)))
+				hp_potions = int(inventory.get("hp_potion", hp_potions))
+				mp_potions = int(inventory.get("mp_potion", mp_potions))
+				_quest_dialogue(def, "complete")
+				if audio:
+					audio.play_ui("quest_complete")
+				var lines2: Array = []
+				lines2.append_array(def.dialogue.get("complete", []))
+				lines2.append(str(res2.get("msg", "")))
+				for note in res2.get("faction_notes", []):
+					lines2.append("Standing: " + str(note))
+					_chat_system("Standing: " + str(note))
+				_update_objective()
+				_update_hud()
+				# Branching choice after villain chapters (Lane T2).
+				var choice_id := ""
+				if story:
+					choice_id = story.queue_choice_for_quest(def.id)
+				if choice_id != "" and npc_id != "" and story:
+					_chat_system("◆ A choice awaits: %s"
+						% story.choice_def(choice_id).title)
+					story.show_lines(speaker, "◆ " + str(def.title),
+						faction_id, lines2,
+						[{"label": "◆ Decide: %s"
+							% story.choice_def(choice_id).title,
+							"action": "present_choice:" + choice_id},
+							{"label": "Decide later", "goto": "root"},
+							{"label": "Leave"}])
+				elif npc_id != "" and story:
+					story.show_lines(speaker, "◆ " + str(def.title),
+						faction_id, lines2,
+						[{"label": "Continue", "goto": "root"},
+							{"label": "Leave"}])
+			elif npc_id != "" and story:
+				story.show_lines(speaker, str(def.title), faction_id,
+					[str(res2.get("msg", ""))],
+					[{"label": "Continue", "goto": "root"},
+						{"label": "Leave"}])
+		_:
+			if action.begins_with("present_choice:") and story:
+				story.present_choice(action.trim_prefix("present_choice:"),
+					time_of_day)
+
+
+## Lane T2 branch-choice rewards (flags/faction already applied by story).
+func _story_choice(_choice_id: String, _option_id: String,
+		rewards: Dictionary) -> void:
+	var gold_gain := int(rewards.get("gold", 0))
+	if gold_gain != 0:
+		gold += gold_gain
+		stats.gold_earned = int(stats.gold_earned) + gold_gain
+	if int(rewards.get("xp", 0)) > 0:
+		_add_xp(int(rewards.xp))
+	for item_id in rewards.get("items", {}):
+		inventory[item_id] = int(inventory.get(item_id, 0)) \
+			+ int(rewards.items[item_id])
+	hp_potions = int(inventory.get("hp_potion", hp_potions))
+	mp_potions = int(inventory.get("mp_potion", mp_potions))
+	_chat_system(str(rewards.get("msg", "Choice made.")))
+	for note in rewards.get("notes", []):
+		_chat_system("Standing: " + str(note))
+	if audio:
+		audio.play_ui("quest_complete")
+	_update_objective()
+	_update_hud()
+
+
 func _interact() -> void:
 	var target := _nearest_interact()
 	if target.is_empty():
 		return
 	match target.kind:
 		"quest":
-			var def: Dictionary = target.def
-			match str(target.action):
-				"accept":
-					var res: Dictionary = quests.accept(def.id)
-					_show_message(str(res.get("msg", "")))
-					if bool(res.get("ok", false)):
-						_quest_dialogue(def, "offer")
-						if audio:
-							audio.play_ui("quest_accept")
-						_update_objective()
-				"talk":
-					_quest_events(quests.on_talk(str(target.target)))
-					_quest_dialogue(def, "progress")
-					_update_objective()
-				"turn_in":
-					# Sync potion counts so reward/consume see real stock.
-					inventory["hp_potion"] = hp_potions
-					inventory["mp_potion"] = mp_potions
-					var res2: Dictionary = quests.turn_in(def.id, inventory)
-					_show_message(str(res2.get("msg", "")))
-					if bool(res2.get("ok", false)):
-						gold += int(res2.get("gold", 0))
-						stats.gold_earned = int(stats.gold_earned) \
-							+ int(res2.get("gold", 0))
-						_add_xp(int(res2.get("xp", 0)))
-						hp_potions = int(inventory.get("hp_potion", hp_potions))
-						mp_potions = int(inventory.get("mp_potion", mp_potions))
-						_quest_dialogue(def, "complete")
-						if audio:
-							audio.play_ui("quest_complete")
-						_update_objective()
-						_update_hud()
+			# Lane T2: quest business happens in the dialogue tree.
+			# The bounty board (no NPC) keeps the instant interaction.
+			var npc_id := str(target.get("npc_id", ""))
+			if story and npc_id != "":
+				story.open_npc_dialogue(npc_id, quests,
+					target.get("def", {}),
+					"" if str(target.action) == "talk_only"
+						else str(target.action), time_of_day)
+				if audio:
+					audio.play_ui("ui_click")
+			else:
+				_story_action(str(target.action),
+					{"npc_id": "", "def": target.get("def", {})})
+		"shrine":
+			_use_shrine(target.shrine)
+		"vehicle":
+			_board_vehicle(target.vehicle)
+		"vehicle_alight":
+			_alight_vehicle()
 		"dungeon_enter":
 			_enter_dungeon()
 		"dungeon":
@@ -3222,6 +3493,12 @@ func _update_villages(delta: float) -> void:
 			v.discovered = true
 	for villager in villagers:
 		_update_villager(villager, delta)
+	# Lane T2: named NPCs walk their day/night schedules; quest markers
+	# follow them (quests.set_time_of_day feeds objective_pos/tracker).
+	if story:
+		story.update_npcs(delta, time_of_day, player.position)
+	if quests:
+		quests.set_time_of_day(time_of_day)
 	# Lamp lights only burn at night and near the player (perf cap).
 	var night := clampf(-sin((time_of_day - 0.25) * TAU) * 2.0 + 0.3, 0.0, 1.0)
 	for entry in lamp_lights:
@@ -3655,17 +3932,31 @@ func _update_villager(villager: Dictionary, delta: float) -> void:
 	var node: Node3D = villager.node
 	if node.position.distance_to(player.position) > 130.0:
 		return
+	# Lane T2 schedule: work by day, plaza midday/dusk, home at night
+	# (indoors + hidden once they reach their door asleep).
+	var sched: Dictionary = story.villager_schedule(villager, time_of_day) \
+		if story else {}
+	var anchor: Vector3 = sched.get("pos", villager.home)
+	var speed := float(sched.get("speed", 1.7))
 	villager.wait -= delta
 	var to_target: Vector3 = villager.target - node.position
 	to_target.y = 0
+	# Schedule anchor moved (new activity block): head there directly.
+	if anchor.distance_to(villager.get("sched_anchor", anchor)) > 1.0:
+		villager.target = anchor
+		villager.sched_anchor = anchor
+		to_target = villager.target - node.position
+		to_target.y = 0
 	if to_target.length() < 0.6:
+		node.visible = not bool(sched.get("indoors", false))
 		if villager.wait <= 0.0:
-			villager.target = villager.home + Vector3(randf_range(-13, 13), 0,
-				randf_range(-10, 16))
+			villager.target = anchor + Vector3(randf_range(-3.5, 3.5), 0,
+				randf_range(-3.5, 3.5))
 			villager.wait = randf_range(2.0, 6.0)
 		_play_anim(villager.anim, "Idle")
 	else:
-		node.position += to_target.normalized() * 1.7 * delta
+		node.visible = true
+		node.position += to_target.normalized() * speed * delta
 		node.rotation.y = lerp_angle(node.rotation.y, atan2(to_target.x, to_target.z),
 			1.0 - exp(-5.0 * delta))
 		node.position.y = Terrain.ground_height(node.position.x, node.position.z, node.position.y)
@@ -5442,23 +5733,44 @@ func _social_action(action: String, id: String) -> void:
 	_r3_open(reopen)
 
 
-# Horse mount: procedural code-built horse, gallop leg animation, hoof
-# sounds via footstep SFX pitched down. [H] summon/mount/dismount.
+# Horse mount (Lane T3 polish): procedural horse with hip/shoulder
+# leg pivots, neck/head bob, tail sway, ear flicks, saddle + bridle.
+# [H] whistle (horse trots to you) / mount / dismount. Gaits walk/
+# trot/gallop drain horse_energy; grazing dismounted restores it.
+# Space while mounted = hop (energy cost). Turn rate widens at gallop
+# (in _update_player); sprint drains the horse, not the rider.
 func _toggle_horse() -> void:
+	if not active_vehicle.is_empty() or not climbing.is_empty() \
+			or gliding or not grappling.is_empty():
+		_show_message("Not while your hands are busy travelling.")
+		return
 	if mounted:
 		mounted = false
+		horse_hop_y = 0.0
+		horse_hop_vel = 0.0
 		player.position += Vector3(sin(player.rotation.y), 0, cos(player.rotation.y)) * 1.8
 		player.position.y = Terrain.ground_height(player.position.x, player.position.z)
-		_show_message("Dismounted. [H] to ride again.")
+		_show_message("Dismounted. [H] whistle / ride again.")
 		return
 	if horse.is_empty():
 		_spawn_horse(player.position + Vector3(3, 0, 0))
-	horse.node.position = player.position + Vector3(
-		sin(player.rotation.y), 0, cos(player.rotation.y)) * 2.2
+		horse.node.position.y = Terrain.ground_height(
+			horse.node.position.x, horse.node.position.z)
+	var dist: float = horse.node.position.distance_to(player.position)
+	if dist > 6.0 and not horse_whistled:
+		horse_whistled = true
+		_play_sfx("loot_gem", 1.4)
+		_show_message("You whistle — your horse trots over. [H] again to mount when close.")
+		return
+	if dist > 6.0:
+		_show_message("Your horse is on its way…")
+		return
+	horse_whistled = false
+	horse.node.position = player.position
 	horse.node.rotation.y = player.rotation.y
 	mounted = true
 	_play_sfx("loot_gem", 0.7)
-	_show_message("Mounted! Gallop with W + Shift. [H] dismount.")
+	_show_message("Mounted! W walk · Shift gallop (horse energy) · Space hop · [H] dismount.")
 
 
 func _spawn_horse(pos: Vector3) -> void:
@@ -5470,47 +5782,601 @@ func _spawn_horse(pos: Vector3) -> void:
 	var dark := Color(0.2, 0.13, 0.09)
 	var body := _sphere(node, Vector3(0, 1.55, 0), 0.85, coat)
 	body.scale = Vector3(0.78, 0.82, 1.65)
-	var neck := _box(node, Vector3(0, 2.05, 1.25), Vector3(0.5, 1.05, 0.6), coat)
+	var chest := _sphere(node, Vector3(0, 1.5, 0.95), 0.62, coat)
+	chest.scale = Vector3(0.8, 0.9, 0.9)
+	# Neck pivot at the withers so head-bob/grazing rotate naturally.
+	var neck_pivot := Node3D.new()
+	neck_pivot.position = Vector3(0, 1.85, 1.05)
+	node.add_child(neck_pivot)
+	var neck := _box(neck_pivot, Vector3(0, 0.32, 0.22), Vector3(0.5, 1.05, 0.6), coat)
 	neck.rotation.x = -0.55
-	var head := _box(node, Vector3(0, 2.5, 1.75), Vector3(0.42, 0.5, 0.95), coat)
+	var head := _box(neck_pivot, Vector3(0, 0.72, 0.72), Vector3(0.42, 0.5, 0.95), coat)
 	head.rotation.x = 0.35
+	_box(neck_pivot, Vector3(0, 0.52, 1.12), Vector3(0.34, 0.34, 0.4),
+		Color(0.34, 0.22, 0.15))  # muzzle
+	var ears: Array = []
 	for side in [-1.0, 1.0]:
-		_box(node, Vector3(side * 0.16, 2.85, 1.45), Vector3(0.11, 0.34, 0.11), coat)
-		_sphere(node, Vector3(side * 0.22, 2.58, 1.95), 0.07, Color(0.08, 0.06, 0.06))
-	var mane := _box(node, Vector3(0, 2.25, 1.0), Vector3(0.16, 1.15, 0.5), dark)
+		var ear := _box(neck_pivot, Vector3(side * 0.16, 1.08, 0.42),
+			Vector3(0.11, 0.34, 0.11), coat)
+		ears.append(ear)
+		_sphere(neck_pivot, Vector3(side * 0.22, 0.8, 0.92), 0.07,
+			Color(0.08, 0.06, 0.06))
+		_box(neck_pivot, Vector3(side * 0.24, 0.62, 0.95),
+			Vector3(0.05, 0.4, 0.05), dark)  # bridle cheek strap
+	var mane := _box(neck_pivot, Vector3(0, 0.5, -0.05), Vector3(0.16, 1.15, 0.5), dark)
 	mane.rotation.x = -0.55
-	var tail := _box(node, Vector3(0, 1.75, -1.5), Vector3(0.2, 1.15, 0.2), dark)
-	tail.rotation.x = 0.45
-	_box(node, Vector3(0, 2.18, -0.1), Vector3(0.95, 0.18, 1.05), Color(0.55, 0.2, 0.2))
-	_box(node, Vector3(0, 2.32, -0.1), Vector3(0.7, 0.14, 0.8), Color(0.35, 0.22, 0.13))
+	# Tail pivot at the dock, sways with gait/idle.
+	var tail_pivot := Node3D.new()
+	tail_pivot.position = Vector3(0, 1.95, -1.35)
+	node.add_child(tail_pivot)
+	var tail := _box(tail_pivot, Vector3(0, -0.5, -0.12), Vector3(0.2, 1.15, 0.2), dark)
+	tail.rotation.x = 0.3
+	# Saddle blanket, saddle, girth strap, stirrups.
+	_box(node, Vector3(0, 2.14, -0.1), Vector3(1.0, 0.16, 1.1), Color(0.55, 0.2, 0.2))
+	_box(node, Vector3(0, 2.3, -0.1), Vector3(0.72, 0.16, 0.82), Color(0.35, 0.22, 0.13))
+	_box(node, Vector3(0, 2.42, -0.48), Vector3(0.66, 0.22, 0.14), Color(0.3, 0.19, 0.11))
+	_box(node, Vector3(0, 1.55, -0.1), Vector3(1.36, 0.14, 0.2), dark)
+	for side in [-1.0, 1.0]:
+		_box(node, Vector3(side * 0.72, 1.78, -0.1), Vector3(0.06, 0.55, 0.06), dark)
+		_box(node, Vector3(side * 0.72, 1.48, -0.1), Vector3(0.2, 0.06, 0.3),
+			Color(0.55, 0.55, 0.6))
+	# Legs on hip/shoulder pivots (old build rotated boxes about their
+	# centres — hooves orbited instead of swinging).
 	var legs: Array = []
 	for lx in [-0.38, 0.38]:
 		for lz in [-0.85, 0.85]:
-			var leg := _box(node, Vector3(lx, 0.75, lz), Vector3(0.24, 1.5, 0.24), coat)
-			legs.append(leg)
-			_box(node, Vector3(lx, 0.08, lz + 0.04), Vector3(0.28, 0.16, 0.32), dark)
-	horse = {"node": node, "legs": legs, "phase": 0.0, "hoof_timer": 0.0}
+			var pivot := Node3D.new()
+			pivot.position = Vector3(lx, 1.42, lz)
+			node.add_child(pivot)
+			_box(pivot, Vector3(0, -0.62, 0), Vector3(0.24, 1.3, 0.26), coat)
+			_box(pivot, Vector3(0, -1.32, 0.04), Vector3(0.28, 0.16, 0.34), dark)
+			legs.append(pivot)
+	horse = {"node": node, "legs": legs, "neck": neck_pivot,
+		"tail": tail_pivot, "ears": ears, "phase": 0.0, "hoof_timer": 0.0}
+
+
+func _animate_horse(speed: float, delta: float, grazing: bool) -> void:
+	var gait: Dictionary = TraversalRef.horse_gait(speed)
+	horse.phase += delta * speed * float(gait.freq) * 0.62
+	for i in horse.legs.size():
+		horse.legs[i].rotation.x = sin(horse.phase
+			+ (PI if i % 2 == 0 else 0.0)
+			+ (PI * 0.5 if i >= 2 else 0.0)) * float(gait.amp)
+	var bob := sin(horse.phase * 2.0) * 0.06 * clampf(speed / 9.0, 0.0, 1.0)
+	horse.neck.rotation.x = (0.85 + sin(elapsed * 0.7) * 0.12) if grazing \
+		else bob * 1.6
+	horse.tail.rotation.z = sin(elapsed * 2.1 + horse.phase * 0.5) * 0.35
+	horse.tail.rotation.x = clampf(speed / 14.0, 0.0, 0.7)
+	for i in horse.ears.size():
+		horse.ears[i].rotation.z = sin(elapsed * 3.7 + float(i) * 2.4) * 0.14 \
+			if fmod(elapsed + float(i) * 1.7, 4.3) < 0.35 else 0.0
 
 
 func _update_horse(delta: float) -> void:
 	if horse.is_empty():
 		return
-	if not mounted:
-		return
 	var node: Node3D = horse.node
-	node.position = player.position
+	if horse_whistled and not mounted:
+		var to_player: Vector3 = player.position - node.position
+		to_player.y = 0
+		var dist := to_player.length()
+		if dist < 2.7:
+			horse_whistled = false
+			_show_message("Your horse arrives. [H] mount.")
+		else:
+			var dir := to_player.normalized()
+			var speed := 6.8 if dist > 14.0 else 3.4
+			node.position += dir * speed * delta
+			node.position.y = Terrain.ground_height(node.position.x, node.position.z)
+			node.rotation.y = lerp_angle(node.rotation.y,
+				atan2(dir.x, dir.z), 1.0 - exp(-5.0 * delta))
+			_animate_horse(speed, delta, false)
+			horse_energy = clampf(horse_energy - 1.5 * delta, 0.0, 100.0)
+		return
+	if not mounted:
+		# Grazing: head down, energy back, tail swishing flies.
+		horse_energy = clampf(horse_energy + 6.0 * delta, 0.0, 100.0)
+		_animate_horse(0.0, delta, true)
+		return
+	# Mounted hop (Space, edge-triggered, energy cost).
+	if not Input.is_key_pressed(KEY_SPACE):
+		horse_hop_armed = true
+	elif horse_hop_armed and horse_hop_y <= 0.0 and horse_energy > 10.0:
+		horse_hop_armed = false
+		horse_hop_vel = 5.4
+		horse_energy -= 8.0
+		_play_sfx("footstep", 0.6)
+	if horse_hop_y > 0.0 or horse_hop_vel > 0.0:
+		horse_hop_vel -= 16.0 * delta
+		horse_hop_y = maxf(0.0, horse_hop_y + horse_hop_vel * delta)
+		if horse_hop_y <= 0.0:
+			horse_hop_vel = 0.0
+			cam_dip = 0.3
+			_vfx_particles(player.position + Vector3(0, 0.2, 0),
+				Color(0.85, 0.8, 0.7, 0.8), "res://assets/vfx/smoke_04.png",
+				14, 3.0, 0.5, 70.0, Vector3.UP, Vector3(0, 0.5, 0), 0.7)
+	var ground_y := Terrain.ground_height(
+		player.position.x, player.position.z, player.position.y - 1.30)
+	node.position = Vector3(player.position.x, ground_y, player.position.z)
 	node.rotation.y = player.rotation.y
-	player.position.y = Terrain.ground_height(player.position.x, player.position.z, player.position.y - 1.30) + 1.30
+	player.position.y = ground_y + 1.30 + horse_hop_y
 	var speed := move_velocity.length()
-	horse.phase += delta * speed * 1.55
-	for i in horse.legs.size():
-		horse.legs[i].rotation.x = sin(horse.phase + (i % 2) * PI
-			+ (PI * 0.5 if i >= 2 else 0.0)) * clampf(speed / 11.0, 0.0, 0.85)
-	node.position.y = Terrain.ground_height(node.position.x, node.position.z, player.position.y - 1.30) + absf(sin(horse.phase)) * 0.14 * clampf(speed / 11.0, 0.0, 1.0)
+	var gait: Dictionary = TraversalRef.horse_gait(speed)
+	horse_energy = clampf(horse_energy + float(gait.energy) * delta, 0.0, 100.0)
+	if horse_energy <= 0.0 and speed > 8.0:
+		_show_message("Your horse is winded — ease off to a trot.")
+	_animate_horse(speed, delta, false)
+	node.position.y = ground_y + horse_hop_y \
+		+ absf(sin(horse.phase)) * 0.13 * clampf(speed / 11.0, 0.0, 1.0)
 	horse.hoof_timer -= delta
 	if speed > 3.0 and horse.hoof_timer <= 0.0:
 		horse.hoof_timer = clampf(3.2 / speed, 0.22, 0.6)
-		pass  # hoofsteps: surface_fx.update_movement(mounted=true)
+		# hoofsteps: surface_fx.update_movement(mounted=true) in player update
+
+
+# ---- Lane T3 traversal helpers ----------------------------------------------
+# Rules/visuals live in traversal.gd; these own the player + stamina/gold.
+
+func _trav_common(delta: float) -> void:
+	# Shared per-frame upkeep for branch modes (vehicle/climb/grapple).
+	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * delta)
+	for key in cooldowns:
+		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
+	attack_timer = maxf(0.0, attack_timer - delta)
+	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
+	if player_hp < player_max_hp:
+		player_hp = minf(player_max_hp, player_hp + delta * 1.2)
+	_update_bars(delta)
+
+
+func _start_climb(face: Dictionary) -> void:
+	climbing = face
+	var local := TraversalRef.climb_local(face, player.position)
+	climb_lateral = clampf(local.x, -float(face.width) * 0.5,
+		float(face.width) * 0.5)
+	climb_height = clampf(local.y, 0.4, float(face.height) - 0.5)
+	_climb_space_armed = not Input.is_key_pressed(KEY_SPACE)
+	grounded = false
+	vertical_vel = 0.0
+	move_velocity = Vector3.ZERO
+	sprint_toggled = false
+	player.rotation.y = atan2(-face.normal.x, -face.normal.z)
+	player.position = TraversalRef.climb_world(face, climb_lateral, climb_height)
+	_play_sfx("footstep", 0.7)
+	_show_message("Climbing %s — W/S up/down · A/D traverse · Shift fast · Space leap off"
+		% face.name)
+
+
+func _end_climb() -> void:
+	climbing = {}
+
+
+func _update_climbing(delta: float, input_dir: Vector2) -> void:
+	var face := climbing
+	var fast := Input.is_key_pressed(KEY_SHIFT)
+	var speed := TraversalRef.CLIMB_SPEED \
+		* (TraversalRef.CLIMB_FAST_MULT if fast else 1.0)
+	var moving := input_dir.length() > 0.1
+	climb_height += -input_dir.y * speed * delta
+	climb_lateral -= input_dir.x * speed * 0.85 * delta
+	climb_lateral = clampf(climb_lateral, -float(face.width) * 0.5,
+		float(face.width) * 0.5)
+	stamina = maxf(0.0, stamina - TraversalRef.climb_drain(
+		moving, fast, 0.55) * delta)
+	stamina_regen_delay = 0.8
+	player.rotation.y = atan2(-face.normal.x, -face.normal.z)
+	player.position = TraversalRef.climb_world(
+		face, climb_lateral, clampf(climb_height, 0.0, float(face.height)))
+	_smoothed_speed = speed if moving else 0.0
+	if attack_timer <= 0.05:
+		_play_anim(player_anim, "Running_A" if moving else "Idle",
+			0.55 if fast else 0.4)
+	_trav_common(delta)
+	if not Input.is_key_pressed(KEY_SPACE):
+		_climb_space_armed = true
+	elif _climb_space_armed and stamina >= TraversalRef.CLIMB_LEAP_COST:
+		# Leap off the face: out + up, glider can catch you after.
+		stamina -= TraversalRef.CLIMB_LEAP_COST
+		_end_climb()
+		grounded = false
+		vertical_vel = 5.2
+		move_velocity = face.normal * 5.5
+		player.rotation.y = atan2(face.normal.x, face.normal.z)
+		_play_sfx("dash_slash", 1.3)
+		_show_message("Leap! Hold [Space] to glide.")
+		return
+	if climb_height >= float(face.height) - 0.12:
+		player.position = face.top_pos
+		_end_climb()
+		grounded = true
+		vertical_vel = 0.0
+		move_velocity = Vector3.ZERO
+		_burst(player.position + Vector3(0, 1.2, 0), Color(1.0, 0.82, 0.4))
+		_play_sfx("loot_gem", 1.1)
+		_show_message("You mantle onto %s. The view earns it." % face.name)
+		return
+	if climb_height <= 0.05 and input_dir.y > 0:
+		player.position = TraversalRef.climb_world(face, climb_lateral, 0.0) \
+			+ face.normal * 0.7
+		player.position.y = Terrain.ground_height(
+			player.position.x, player.position.z)
+		_end_climb()
+		grounded = true
+		_show_message("Back on solid ground.")
+		return
+	if stamina <= 0.0:
+		_end_climb()
+		grounded = false
+		exhausted = true
+		vertical_vel = -1.0
+		move_velocity = face.normal * 2.0
+		_show_message("Grip gone — you slip off the face!")
+
+
+func _toggle_glider() -> void:
+	if gliding:
+		_stow_glider()
+		_show_message("Glider stowed.")
+		return
+	var ground_y := Terrain.ground_height(
+		player.position.x, player.position.z, player.position.y)
+	if grounded or mounted or not active_vehicle.is_empty() \
+			or not climbing.is_empty() or not grappling.is_empty() \
+			or player.position.y - ground_y <= TraversalRef.GLIDE_MIN_HEIGHT:
+		_show_message("Glider needs air: jump / fall from height, then [V] or hold [Space].")
+		return
+	if stamina <= 5.0:
+		_show_message("Too exhausted to hold the glider.")
+		return
+	_deploy_glider()
+
+
+func _deploy_glider() -> void:
+	gliding = true
+	glide_heading = player.rotation.y
+	glide_speed = maxf(move_velocity.length(), TraversalRef.GLIDE_CRUISE)
+	vertical_vel = -TraversalRef.GLIDE_SINK
+	if glider_node:
+		glider_node.visible = true
+	_play_sfx("dash_slash", 0.8)
+	_show_message("Glider out — W dive · S flare · A/D bank · [V] stow. Ride updrafts to climb.")
+
+
+func _stow_glider() -> void:
+	gliding = false
+	if glider_node:
+		glider_node.visible = false
+		glider_node.rotation = Vector3.ZERO
+
+
+func _update_glider(delta: float, input_dir: Vector2, ground_y: float) -> void:
+	var pitch_input := -input_dir.y  # W = dive (+1), S = flare (-1)
+	glide_heading -= input_dir.x * 1.15 * delta  # A banks left, D right
+	player.rotation.y = lerp_angle(player.rotation.y, glide_heading,
+		1.0 - exp(-6.0 * delta))
+	var in_updraft: bool = traversal != null and not traversal.updraft_at(player.position).is_empty()
+	var step: Dictionary = TraversalRef.glide_step(
+		glide_speed, pitch_input, in_updraft, delta)
+	glide_speed = float(step.speed)
+	vertical_vel = -float(step.sink)
+	stamina = maxf(0.0, stamina - float(step.drain) * delta)
+	stamina_regen_delay = 0.8
+	if in_updraft:
+		stamina = minf(stamina_max, stamina + 10.0 * delta)
+	var dir := Vector3(sin(glide_heading), 0, cos(glide_heading))
+	move_velocity = dir * glide_speed
+	player.position.y += vertical_vel * delta
+	if glider_node:
+		glider_node.rotation.z = lerpf(glider_node.rotation.z,
+			input_dir.x * 0.42, 1.0 - exp(-6.0 * delta))
+		glider_node.rotation.x = lerpf(glider_node.rotation.x,
+			pitch_input * 0.22, 1.0 - exp(-6.0 * delta))
+	if player.position.y <= ground_y + 0.05:
+		player.position.y = ground_y
+		_stow_glider()
+		grounded = true
+		vertical_vel = 0.0
+		cam_dip = 0.3
+		_play_anim(player_anim, "Jump_Land")
+		_show_message("Touchdown.")
+	elif stamina <= 0.0:
+		_stow_glider()
+		exhausted = true
+		vertical_vel = -2.0
+		_show_message("Arms give out — glider collapses!")
+
+
+func _fire_grapple() -> void:
+	if not grappling.is_empty():
+		_release_grapple(true)
+		return
+	if not traversal or mounted or not active_vehicle.is_empty() \
+			or not climbing.is_empty() or inside_house.is_empty() == false \
+			or (dungeon and dungeon.active):
+		_show_message("No grapple from here.")
+		return
+	if grapple_cooldown > 0.0:
+		return
+	if stamina < TraversalRef.GRAPPLE_COST:
+		_show_message("Grapple needs %d stamina." % int(TraversalRef.GRAPPLE_COST))
+		return
+	var idx: int = TraversalRef.grapple_pick(traversal.grapple_positions(),
+		player.position + Vector3(0, 1.4, 0), _view_forward())
+	if idx < 0:
+		_show_message("No grapple anchor in range — look at a glowing ring [X].")
+		_play_sfx("ui_click", 0.7)
+		return
+	stamina -= TraversalRef.GRAPPLE_COST
+	stamina_regen_delay = 0.8
+	grappling = traversal.grapple_points[idx]
+	grappling["timer"] = 3.0
+	_stow_glider()
+	grounded = false
+	_play_sfx("dash_slash", 1.5)
+	_show_message("Grapple — %s! [X]/[Space] let go." % grappling.name)
+
+
+func _release_grapple(boost: bool) -> void:
+	if grappling.is_empty():
+		return
+	grappling = {}
+	grapple_cooldown = TraversalRef.GRAPPLE_COOLDOWN
+	traversal.update_rope(Vector3.ZERO, Vector3.ZERO, false)
+	grounded = false
+	if boost:
+		vertical_vel = maxf(vertical_vel, 5.6)
+		var dir := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+		move_velocity = dir * maxf(move_velocity.length(), 6.5)
+
+
+func _update_grapple(delta: float) -> void:
+	var target: Vector3 = grappling.pos
+	var to := target - (player.position + Vector3(0, 1.2, 0))
+	var dist := to.length()
+	grappling["timer"] = float(grappling.get("timer", 3.0)) - delta
+	stamina = maxf(0.0, stamina - 5.0 * delta)
+	stamina_regen_delay = 0.8
+	var dir := to.normalized()
+	move_velocity = dir * TraversalRef.GRAPPLE_PULL_SPEED
+	player.position += move_velocity * delta
+	vertical_vel = move_velocity.y
+	player.rotation.y = lerp_angle(player.rotation.y,
+		atan2(dir.x, dir.z), 1.0 - exp(-8.0 * delta))
+	_smoothed_speed = TraversalRef.GRAPPLE_PULL_SPEED
+	_play_anim(player_anim, "Jump_Idle")
+	traversal.update_rope(player.position + Vector3(0, 1.45, 0), target, true)
+	_trav_common(delta)
+	if Input.is_key_pressed(KEY_SPACE):
+		_release_grapple(true)
+		_show_message("Released — hold [Space] to glide.")
+	elif dist < 1.7:
+		_release_grapple(true)
+		vertical_vel = 6.8
+		_burst(target, Color(0.55, 0.9, 1.0))
+		_show_message("Anchor reached — flung onward!")
+	elif float(grappling.get("timer", 0.0)) <= 0.0 or stamina <= 0.0:
+		_release_grapple(false)
+		_show_message("Grapple line slips free.")
+
+
+func _board_vehicle(vehicle: Dictionary) -> void:
+	if mounted:
+		_show_message("Dismount your horse first [H].")
+		return
+	active_vehicle = vehicle
+	vehicle["speed"] = 0.0
+	_stow_glider()
+	submerged = false
+	grounded = true
+	move_velocity = Vector3.ZERO
+	sprint_toggled = false
+	_play_sfx("door_open_1", 0.8)
+	if str(vehicle.kind) == "boat":
+		_show_message("Aboard the rowboat — W row · S brake/reverse · A/D rudder · [E] leave.")
+	else:
+		_show_message("Driving the horse cart — W drive · S brake/reverse · A/D steer · [E] leave.")
+
+
+func _alight_vehicle() -> void:
+	if active_vehicle.is_empty():
+		return
+	var vehicle := active_vehicle
+	var node: Node3D = vehicle.node
+	vehicle["speed"] = 0.0
+	active_vehicle = {}
+	var side := Vector3(cos(float(vehicle.heading)), 0,
+		-sin(float(vehicle.heading)))
+	player.position = node.position + side * 2.3
+	player.position.y = Terrain.ground_height(
+		player.position.x, player.position.z)
+	if str(vehicle.kind) == "boat" \
+			and Terrain.swim_depth(player.position) >= TraversalRef.SWIM_WADE_DEPTH:
+		player.position.y = Terrain.water_level_at(
+			player.position.x, player.position.z) - 0.55
+	grounded = true
+	move_velocity = Vector3.ZERO
+	_show_message("Left the %s here. [E] to board again." % vehicle.name)
+
+
+func _update_vehicle(delta: float, input_dir: Vector2) -> void:
+	var vehicle := active_vehicle
+	var node: Node3D = vehicle.node
+	var kind := str(vehicle.kind)
+	var throttle := -input_dir.y  # W = forward
+	var brake := Input.is_key_pressed(KEY_SPACE)
+	var heading: float = vehicle.heading
+	var fwd := Vector3(sin(heading), 0, cos(heading))
+	var grade := 0.0
+	var shallow01 := 0.0
+	if kind == "cart":
+		var ahead := node.position + fwd * 3.0
+		grade = (Terrain.height(ahead.x, ahead.z)
+			- Terrain.height(node.position.x, node.position.z)) / 3.0
+	else:
+		var depth := Terrain.swim_depth(node.position)
+		shallow01 = clampf((0.55 - depth) / 0.55, 0.0, 1.0) if depth > -1.0 else 1.0
+	vehicle["speed"] = TraversalRef.vehicle_step(float(vehicle.speed),
+		throttle, brake, kind, delta, grade, shallow01)
+	var speed: float = vehicle.speed
+	# Steering authority grows with way on (boats) / rolling (cart);
+	# reverse steering flips like a real rudder/cart.
+	var steer_authority := clampf(absf(speed) / 3.5, 0.12, 1.0)
+	heading -= input_dir.x * (0.85 if kind == "boat" else 0.7) \
+		* steer_authority * signf(speed if speed != 0.0 else 1.0) * delta
+	vehicle["heading"] = heading
+	fwd = Vector3(sin(heading), 0, cos(heading))
+	node.position += fwd * speed * delta
+	if kind == "boat":
+		var water_y: float = vehicle.water_y
+		node.position.y = water_y + 0.12 + sin(elapsed * 1.7) * 0.05
+		node.rotation = Vector3(sin(elapsed * 1.3) * 0.03, heading,
+			sin(elapsed * 1.1) * 0.045 - input_dir.x * 0.05)
+		_splash_timer -= delta
+		if _splash_timer <= 0.0 and absf(speed) > 1.5:
+			_splash_timer = 0.3
+			_vfx_particles(node.position - fwd * 2.2 + Vector3(0, 0.15, 0),
+				Color(0.8, 0.92, 1.0, 0.75), "res://assets/vfx/smoke_04.png",
+				7, 1.4, 0.5, 50.0, -fwd, Vector3(0, -2.0, 0), 0.55)
+	else:
+		node.position.y = Terrain.ground_height(node.position.x, node.position.z)
+		var ahead2 := node.position + fwd * 2.5
+		var pitch := atan2(Terrain.height(node.position.x, node.position.z)
+			- Terrain.height(ahead2.x, ahead2.z), 2.5)
+		node.rotation = Vector3(pitch, heading, 0)
+	traversal.animate_vehicle(vehicle, delta)
+	# Resolve vehicle collision BEFORE seating the rider, or the push
+	# leaves the rider floating where the vehicle used to be.
+	_resolve_collisions(node, 1.15 if kind == "cart" else 0.9)
+	var seat: Vector3 = vehicle.seat
+	player.position = node.position + Basis(Vector3.UP, heading) * seat
+	player.rotation.y = heading
+	move_velocity = fwd * speed
+	_smoothed_speed = absf(speed)
+	_play_anim(player_anim, "Idle")
+	_trav_common(delta)
+
+
+func _use_shrine(shrine: Dictionary) -> void:
+	if not bool(shrine.unlocked):
+		traversal.attune(str(shrine.id))
+		player_hp = player_max_hp
+		mana = mana_max
+		stamina = stamina_max
+		_add_xp(TraversalRef.ATTUNE_XP)
+		_burst(shrine.pos3 + Vector3(0, 2.2, 0), Color(1.0, 0.82, 0.4))
+		_play_sfx("levelup", 0.9)
+		_show_message("%s attuned! +%d XP, restored. [E] again to fast-travel."
+			% [shrine.name, TraversalRef.ATTUNE_XP])
+		_chat_system("Shrine attuned: %s (%d/%d unlocked)." % [shrine.name,
+			traversal.unlocked_shrines().size(), traversal.shrines.size()])
+		_update_hud()
+		return
+	var rows: Array = []
+	for dest in traversal.shrines:
+		var cost: int = TraversalRef.shrine_cost(shrine.pos3, dest.pos3)
+		rows.append({"id": str(dest.id), "name": str(dest.name),
+			"cost": cost, "unlocked": bool(dest.unlocked),
+			"same": str(dest.id) == str(shrine.id),
+			"afford": gold >= cost})
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	traversal.open_travel_panel(str(shrine.name), gold, rows, {
+		"travel": func(dest_id: String) -> void:
+			_travel_to(shrine, dest_id),
+		"close": func() -> void: _close_travel_panel()})
+
+
+func _close_travel_panel() -> void:
+	if traversal:
+		traversal.close_travel_panel()
+	if game_state == "playing":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _travel_to(from_shrine: Dictionary, dest_id: String) -> void:
+	var dest: Dictionary = traversal.shrine_by_id(dest_id)
+	if dest.is_empty():
+		return
+	var cost: int = TraversalRef.shrine_cost(from_shrine.pos3, dest.pos3)
+	var gate: Dictionary = TraversalRef.can_travel(gold, cost,
+		bool(dest.unlocked), str(dest.id) == str(from_shrine.id))
+	if not bool(gate.ok):
+		_show_message(str(gate.msg))
+		_play_sfx("ui_click", 0.7)
+		return
+	gold -= cost
+	_close_travel_panel()
+	_burst(player.position + Vector3(0, 1.4, 0), Color(1.0, 0.82, 0.4))
+	player.position = dest.pos3 + Vector3(2.6, 0, 2.6)
+	player.position.y = Terrain.ground_height(
+		player.position.x, player.position.z)
+	move_velocity = Vector3.ZERO
+	vertical_vel = 0.0
+	grounded = true
+	cam_pos = Vector3.ZERO
+	stamina = stamina_max
+	_burst(player.position + Vector3(0, 1.4, 0), Color(1.0, 0.82, 0.4))
+	_play_sfx("levelup", 0.75)
+	_show_message("Fast travel — %s (-%d gold). ◉ %d left."
+		% [dest.name, cost, gold])
+	_chat_system("Travelled %s → %s for %d gold."
+		% [from_shrine.name, dest.name, cost])
+	_update_hud()
+	_update_minimap()
+
+
+## Per-frame traversal visuals + HUD chip + grapple highlight.
+func _update_traversal_frame(delta: float) -> void:
+	if not traversal or not player:
+		return
+	traversal.update_visuals(delta, player.position)
+	_trav_hud_timer -= delta
+	if _trav_hud_timer > 0.0:
+		return
+	_trav_hud_timer = 0.12
+	# Highlight the anchor [X] would actually fire at.
+	var idx := -1
+	if game_state == "playing" and grappling.is_empty() \
+			and climbing.is_empty() and active_vehicle.is_empty() and not mounted:
+		idx = TraversalRef.grapple_pick(traversal.grapple_positions(),
+			player.position + Vector3(0, 1.4, 0), _view_forward())
+	traversal.highlight_grapple = idx
+	if game_state != "playing":
+		traversal.set_hud("")
+		return
+	var text := ""
+	var breath_frac := -1.0
+	var underwater_alpha := 0.0
+	if not active_vehicle.is_empty():
+		text = "%s · %.1f m/s\nW/S throttle · A/D steer · Space brake · [E] leave" \
+			% [active_vehicle.name, absf(float(active_vehicle.speed))]
+	elif not climbing.is_empty():
+		text = "Climbing %s · %.0f/%.0f m · stamina %d\nW/S · A/D · Shift fast · Space leap" \
+			% [climbing.name, climb_height, float(climbing.height), int(stamina)]
+	elif not grappling.is_empty():
+		text = "Grappling %s — [X]/[Space] let go" % grappling.name
+	elif gliding:
+		var updraft: bool = not traversal.updraft_at(player.position).is_empty()
+		text = "Gliding %.0f m/s%s · stamina %d\nW dive · S flare · A/D bank · [V] stow" \
+			% [glide_speed, " · UPDRAFT!" if updraft else "", int(stamina)]
+	elif swim_depth_now >= TraversalRef.SWIM_WADE_DEPTH:
+		breath_frac = breath / TraversalRef.BREATH_MAX
+		underwater_alpha = 0.42 if submerged else 0.0
+		text = "%s · depth %.1f m%s\nShift sprint-swim · Ctrl/C dive · Space surface/leap" \
+			% [TraversalRef.swim_tier(swim_depth_now).capitalize(),
+				swim_depth_now, " · SUBMERGED" if submerged else ""]
+	elif mounted:
+		var gait: Dictionary = TraversalRef.horse_gait(move_velocity.length())
+		text = "Horse · %s · energy %d\nShift gallop · Space hop · [H] dismount" \
+			% [str(gait.name).capitalize(), int(horse_energy)]
+	elif idx >= 0:
+		var point: Dictionary = traversal.grapple_points[idx]
+		text = "[X] Grapple — %s (%.0f m)" % [point.name,
+			player.position.distance_to(point.pos)]
+	else:
+		var face: Dictionary = traversal.attachable_face(player.position)
+		if not face.is_empty():
+			text = "[W] Climb %s (stamina)" % face.name
+	traversal.set_hud(text, breath_frac, underwater_alpha)
 
 
 # Landmarks: golden world-tree, vine temple ruins, ruined round tower,
@@ -7178,6 +8044,7 @@ func _process(delta: float) -> void:
 	elif game_state == "dive":
 		_update_dive(delta)
 	elif not dead and not map_open and not lore_open \
+			and not (traversal and traversal.travel_panel_open()) \
 			and not (shop_screen and shop_screen.is_open) \
 			and not (crafting_screen and crafting_screen.is_open()) \
 			and not (skill_tree_screen and skill_tree_screen.visible) \
@@ -7266,6 +8133,7 @@ func _process(delta: float) -> void:
 	_update_blob_shadows()
 	_update_trajectory()
 	_update_crosshair()
+	_update_traversal_frame(delta)
 	_update_camera(delta)
 
 
@@ -7402,6 +8270,11 @@ func _resolve_collisions_once(node: Node3D, body_radius: float,
 	for collider in nearby:
 		if collider.has("door_house") and collider.door_house.door_open > 0.55:
 			continue
+		if collider.has("climb_id") and node == player and (
+				(not climbing.is_empty()
+					and str(climbing.id) == str(collider.climb_id))
+				or player.position.y > collider.pos.y + 1.6):
+			continue  # Lane T3: attached to / above this climb face
 		var cand_offset: Vector3 = node.position - collider.pos
 		cand_offset.y = 0
 		var cand_min_dist: float = collider.radius + body_radius
@@ -7431,9 +8304,15 @@ func _update_player(delta: float) -> void:
 	if Input.is_key_pressed(KEY_S): input_dir.y += 1
 	if Input.is_key_pressed(KEY_A): input_dir.x -= 1
 	if Input.is_key_pressed(KEY_D): input_dir.x += 1
+	# Lane T3: water depth drives swim tiers/breath/dive (Ctrl/C dives
+	# instead of blocking while swimming).
+	swim_depth_now = Terrain.swim_depth(player.position) \
+		if not mounted and inside_house.is_empty() \
+		and not (dungeon and dungeon.active) else -1.0
+	var swimming := swim_depth_now >= TraversalRef.SWIM_WADE_DEPTH
 	var _was_blocking := blocking
 	blocking = (Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_C)) \
-		and grounded and attack_timer <= 0.0 and stamina > 1.0
+		and grounded and not swimming and attack_timer <= 0.0 and stamina > 1.0
 	if blocking and not _was_blocking:
 		block_press_time = elapsed
 	if blocking and input_dir.length() < 0.1:
@@ -7454,6 +8333,17 @@ func _update_player(delta: float) -> void:
 	if Input.is_key_pressed(KEY_UP): cam_pitch = clampf(cam_pitch - 1.4 * delta, -1.05, 1.2)
 	if Input.is_key_pressed(KEY_DOWN): cam_pitch = clampf(cam_pitch + 1.4 * delta, -1.05, 1.2)
 	if Input.is_key_pressed(KEY_Q): cam_yaw += 1.6 * delta
+	# Lane T3 branch modes own movement until they end.
+	grapple_cooldown = maxf(0.0, grapple_cooldown - delta)
+	if not active_vehicle.is_empty():
+		_update_vehicle(delta, input_dir)
+		return
+	if not climbing.is_empty():
+		_update_climbing(delta, input_dir)
+		return
+	if not grappling.is_empty():
+		_update_grapple(delta)
+		return
 	var rmb := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	if not rmb and not fpp_forced:
 		fpp_cancelled = false
@@ -7466,18 +8356,20 @@ func _update_player(delta: float) -> void:
 	var right := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
 	var move := (right * input_dir.x - forward * input_dir.y)
 	var target_velocity := Vector3.ZERO
-	var wants_sprint := (sprint_toggled or shift_down) and not aiming
-	var sprinting := wants_sprint and not exhausted and stamina > 0.0 and move.length() > 0.01
-	if sprinting:
+	var wants_sprint := (sprint_toggled or shift_down) and not aiming and not gliding
+	var sprinting := wants_sprint and move.length() > 0.01 and (
+		(mounted and horse_energy > 0.0)
+		or (not mounted and not exhausted and stamina > 0.0))
+	if sprinting and not mounted:
 		stamina = maxf(0.0, stamina - 22.0 * delta)
 		stamina_regen_delay = 0.8
 		if stamina <= 0.0:
 			exhausted = true
 			sprint_toggled = false
 			_show_message("Exhausted! Stamina must recover past 30 to sprint again.")
-	else:
+	elif not sprinting:
 		stamina_regen_delay = maxf(0.0, stamina_regen_delay - delta)
-		if stamina_regen_delay <= 0.0:
+		if stamina_regen_delay <= 0.0 and not gliding:
 			stamina = minf(stamina_max, stamina + 16.0 * _mod("stamina_regen_mult") * delta)
 		if exhausted and stamina > 30.0:
 			exhausted = false
@@ -7494,11 +8386,20 @@ func _update_player(delta: float) -> void:
 		# FPP: slow strafe while aiming, movement locked while charging
 		# (stable catapult stance; documented in README/skills).
 		action_slow = minf(action_slow, 0.0 if charging else 0.35)
+	# Lane T3: walk into a handhold cliff holding W to grab on.
+	if traversal and not mounted and not gliding and swimming == false \
+			and inside_house.is_empty() and not (dungeon and dungeon.active) \
+			and input_dir.y < 0 and stamina > 6.0 and move.length() > 0.01:
+		var face: Dictionary = traversal.attachable_face(player.position)
+		if not face.is_empty() and move.normalized().dot(face.normal) < -0.25:
+			_start_climb(face)
+			return
 	if move.length() > 0.01:
 		move = move.normalized()
 		var speed := (SC.SPRINT_SPEED if sprinting else SC.RUN_SPEED) * action_slow * speed_mult \
 			* (0.3 if snare_timer > 0.0 else 1.0) * (0.45 if blocking else 1.0) \
-			* (1.85 if mounted else 1.0)
+			* ((1.85 if horse_energy > 0.0 else 1.3) if mounted else 1.0) \
+			* TraversalRef.swim_speed_factor(swim_depth_now, sprinting)
 		var in_dungeon: bool = dungeon != null and dungeon.active
 		speed *= Terrain.slope_speed_factor(player.position.x, player.position.z, Vector2(move.x, move.z)) if not mounted and not in_dungeon else 1.0
 		if surface_fx and inside_house.is_empty() and not in_dungeon:
@@ -7508,6 +8409,9 @@ func _update_player(delta: float) -> void:
 			speed *= _env_footing_factor
 		target_velocity = move * speed
 		var turn_rate := 11.0 if sprinting else 9.0
+		if mounted:
+			# Galloping horses turn wide; walk/trot stay handy.
+			turn_rate = lerpf(6.5, 2.0, clampf(speed / 17.0, 0.0, 1.0))
 		var face_dir := forward if aiming else move
 		player.rotation.y = lerp_angle(player.rotation.y,
 			atan2(face_dir.x, face_dir.z), 1.0 - exp(-turn_rate * delta))
@@ -7558,11 +8462,29 @@ func _update_player(delta: float) -> void:
 	_smoothed_speed = lerpf(_smoothed_speed, speed_now, 1.0 - exp(-7.0 * delta))
 	# Jump (Space) with gravity on terrain / house floor.
 	var ground_y: float = dungeon.floor_y_at(player.position) if dungeon and dungeon.active else (SC.HOUSE_FLOOR_Y if not inside_house.is_empty() else Terrain.ground_height(player.position.x, player.position.z, player.position.y))
-	if grounded and Input.is_key_pressed(KEY_SPACE) and not mounted:
+	if swimming and Input.is_key_pressed(KEY_SPACE) and not mounted:
+		if submerged:
+			submerged = false  # surface for air
+		elif stamina > 4.0:
+			# Porpoise leap: clears banks/ledges out of the water.
+			stamina -= 4.0
+			grounded = false
+			vertical_vel = 4.6
+			_play_sfx("footstep", 0.8)
+	elif grounded and Input.is_key_pressed(KEY_SPACE) and not mounted:
 		grounded = false
 		vertical_vel = SC.JUMP_VEL
 		_play_sfx("footstep")
-	if not grounded:
+	# Lane T3 glider: hold Space while falling (or tap V) to deploy.
+	if not grounded and not gliding and not mounted and not swimming \
+			and Input.is_key_pressed(KEY_SPACE) and vertical_vel < 0.5 \
+			and player.position.y - ground_y > TraversalRef.GLIDE_MIN_HEIGHT \
+			and stamina > 5.0 and inside_house.is_empty() \
+			and not (dungeon and dungeon.active):
+		_deploy_glider()
+	if gliding:
+		_update_glider(delta, input_dir, ground_y)
+	elif not grounded:
 		vertical_vel -= 22.0 * delta
 		player.position.y += vertical_vel * delta
 		if player.position.y <= ground_y:
@@ -7575,19 +8497,56 @@ func _update_player(delta: float) -> void:
 			_vfx_particles(player.position + Vector3(0, 0.25, 0),
 				Color(0.85, 0.8, 0.7, 0.8), "res://assets/vfx/smoke_04.png",
 				16, 3.2, 0.55, 70.0, Vector3.UP, Vector3(0, 0.5, 0), 0.7)
-	elif not mounted and player.position.y != ground_y:
+	elif not mounted and player.position.y != ground_y and not swimming:
 		if player.position.y - ground_y > 0.85:
 			grounded = false
 			vertical_vel = 0.0
 		else:
 			player.position.y = ground_y
-	# Swimming: chest-deep water slows + bobs; E2 river current pushes
-	# the swimmer downstream (scaled by depth so wading barely drifts).
+	# Lane T3 swimming depth: wading / swimming / deep tiers (speed in
+	# the move calc), Ctrl/C dives, breath drains submerged, deep +
+	# sprint swimming tax stamina. E2 current still pushes downstream.
 	if not mounted and inside_house.is_empty() and not (dungeon and dungeon.active):
-		var depth := Terrain.swim_depth(player.position)
-		if depth > 0.55 and grounded:
-			player.position.y = Terrain.water_level_at(player.position.x, player.position.z) - 0.55 + sin(elapsed * 2.2) * 0.08
-			move_velocity *= 0.55
+		var depth := swim_depth_now
+		if depth >= TraversalRef.SWIM_WADE_DEPTH:
+			grounded = true
+			var water_y := Terrain.water_level_at(player.position.x, player.position.z)
+			if Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_C):
+				submerged = true
+			var bed_y := Terrain.height(player.position.x, player.position.z)
+			if submerged:
+				player.position.y = maxf(bed_y + 0.35, water_y - 1.55)
+			else:
+				player.position.y = water_y - 0.55 + sin(elapsed * 2.2) * 0.08
+			stamina = maxf(0.0, stamina - TraversalRef.swim_drain(
+				depth, sprinting, submerged) * delta)
+			if stamina <= 0.0 and not exhausted:
+				exhausted = true
+				_show_message("Exhausted in the water — reach shore!")
+			_splash_timer -= delta
+			if _splash_timer <= 0.0 and move_velocity.length() > 1.2 \
+					and not submerged:
+				_splash_timer = 0.42
+				_vfx_particles(Vector3(player.position.x, water_y + 0.1,
+					player.position.z), Color(0.75, 0.9, 1.0, 0.8),
+					"res://assets/vfx/smoke_04.png", 8, 1.6, 0.45, 55.0,
+					Vector3.UP, Vector3(0, -2.5, 0), 0.5)
+		else:
+			submerged = false
+		var breath_res: Dictionary = TraversalRef.breath_step(
+			breath, submerged, delta)
+		breath = float(breath_res.breath)
+		if bool(breath_res.drowning):
+			player_hp = maxf(1.0, player_hp - TraversalRef.DROWN_DPS * delta)
+			hurt_flash_alpha = maxf(hurt_flash_alpha, 0.35)
+			_drown_msg_timer -= delta
+			if _drown_msg_timer <= 0.0:
+				_drown_msg_timer = 1.6
+				_show_message("Drowning! [Space] surface for air!")
+			if player_hp <= 1.0:
+				submerged = false
+				breath = 30.0
+				_show_message("You surface gasping, half-drowned.")
 		if water_fx and depth > 0.25:
 			move_velocity += water_fx.current_at(player.position) \
 				* delta * 2.2 * clampf(depth, 0.0, 1.0)
@@ -7599,14 +8558,18 @@ func _update_player(delta: float) -> void:
 		_ninja = true
 	# Lean + FOV every frame from smoothed speed (no branch freezing).
 	if player_model:
-		var lean_target := 0.4 if (_ninja and grounded) else 0.0
+		var lean_target := 0.55 if gliding else (0.4 if (_ninja and grounded) else 0.0)
 		player_model.rotation.x = lerpf(player_model.rotation.x, lean_target,
 			1.0 - exp(-6.0 * delta))
-	var fov_target := 58.0 if aiming else (65.0 if _ninja else 55.0)
+	var fov_target := 58.0 if aiming else (68.0 if gliding else (65.0 if _ninja else 55.0))
 	camera.fov = lerpf(camera.fov, fov_target, 1.0 - exp(-5.0 * delta))
 	# Animation state (attack/hit/cast animations take priority while playing).
 	if attack_timer > 0.05 or hurt_cooldown > 0.32 or cast_timer > 0.05:
 		pass
+	elif gliding:
+		_play_anim(player_anim, "Jump_Idle")
+	elif swimming:
+		_play_anim(player_anim, "Running_A", 0.65)
 	elif not grounded:
 		_play_anim(player_anim, "Jump_Idle")
 	elif _smoothed_speed > 0.4:
@@ -7783,6 +8746,9 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 func _attack() -> void:
 	if game_state != "playing" or attack_timer > 0.08 or dead or won:
 		return
+	if not active_vehicle.is_empty() or not climbing.is_empty() \
+			or not grappling.is_empty():
+		return  # hands busy: steering / climbing / grappling
 	if stamina < 8.0:
 		_show_message("Not enough stamina to attack!")
 		return
@@ -8198,6 +9164,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			"friends": _toggle_friends()
 			"horse": _toggle_horse()
 			"pause": _open_pause()
+	if traversal and traversal.travel_panel_open():
+		if event is InputEventKey and event.pressed \
+				and event.keycode == KEY_ESCAPE:
+			_close_travel_panel()
+		return  # panel clicks belong to the panel
 	if event is InputEventMouseButton and _menu_open() and not map_open:
 		return  # menu clicks belong to the menu; never recapture/attack
 	if event is InputEventMouseButton:
@@ -8297,8 +9268,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_G: _toggle_guild()
 			KEY_O: _toggle_friends()
 			KEY_J: _toggle_quest_log()
+			KEY_Y: _toggle_standing()  # Lane T2 standing & story
 			KEY_B: _toggle_stall()  # Lane S3 player stall
 			KEY_T: _trade_contract_key()  # Lane S3 trade contracts
+			KEY_V: _toggle_glider()  # Lane T3 glider
+			KEY_X: _fire_grapple()  # Lane T3 grapple
 			KEY_F1: _toggle_help()
 			KEY_F3:
 				if fps_widget:
@@ -8348,7 +9322,10 @@ func _menu_open() -> bool:
 		or (skill_tree_screen and skill_tree_screen.visible) \
 		or (housing_screen and housing_screen.visible) \
 		or (guild_screen and guild_screen.visible) \
-		or (friends_screen and friends_screen.visible)
+		or (friends_screen and friends_screen.visible) \
+		or (standing_screen and standing_screen.visible) \
+		or (story and story.is_open()) \
+		or (traversal and traversal.travel_panel_open())
 
 
 func _focus_first_button(root: Node) -> void:
@@ -8363,7 +9340,8 @@ func _focus_first_button(root: Node) -> void:
 
 
 func _close_ui_screens() -> void:
-	for scr in [pause_screen, quest_log_screen, help_screen, settings_screen]:
+	for scr in [pause_screen, quest_log_screen, help_screen, settings_screen,
+			standing_screen]:
 		if scr:
 			scr.visible = false
 	get_tree().paused = false
@@ -8447,6 +9425,28 @@ func _toggle_quest_log() -> void:
 		audio.play_ui("open")
 
 
+## Lane T2 [Y]: faction standing, perks and choices written so far.
+## Not tree-pausing (like inventory): _menu_open() blocks movement/aim.
+func _toggle_standing() -> void:
+	if standing_screen and standing_screen.visible:
+		standing_screen.visible = false
+		if game_state == "playing":
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		return
+	if not story:
+		return
+	if standing_screen:
+		standing_screen.queue_free()
+	standing_screen = story.make_standing_screen(
+		{"back": func() -> void: _toggle_standing()})
+	ui_layer.add_child(standing_screen)
+	standing_screen.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_focus_first_button(standing_screen)
+	if audio:
+		audio.play_ui("open")
+
+
 func _toggle_help() -> void:
 	if help_screen and help_screen.visible:
 		_close_ui_screens()
@@ -8467,6 +9467,7 @@ func _save_game() -> void:
 		"position": [player.position.x, player.position.y, player.position.z],
 		"inventory": inventory, "stats": stats,
 		"quests": quests.to_dict() if quests else {},
+		"story": story.to_dict() if story else {},
 		"achievements": achievements.to_dict() if achievements and achievements.has_method("to_dict") else {},
 		"weapon_tier": weapon_tier, "armor_tier": armor_tier,
 		"economy_state": economy_state,
@@ -8476,6 +9477,8 @@ func _save_game() -> void:
 		"housing": housing.to_dict() if housing else {},
 		"dungeon": dungeon.to_dict() if dungeon else {},
 		"social": social.to_dict() if social else {},
+		"traversal": traversal.to_dict() if traversal else {},
+		"horse_energy": horse_energy,
 		"rested_xp_mult": rested_xp_mult,
 		"rested_left_sec": maxf(0.0, rested_until - elapsed)}
 	var save_res: Dictionary = BBSaveSystemRef.save_game(1, state)
@@ -8520,8 +9523,13 @@ func _load_game() -> void:
 		skill_tree.from_dict(state.skill_tree, level)
 		skill_mods = skill_tree.modifiers()
 	_apply_character_stats()
+	if story and state.has("story"):
+		story.from_dict(state.story)
 	if quests and state.has("quests"):
 		quests.from_dict(state.quests)
+	if story and quests:
+		quests.bind_story(story)  # re-refresh branch locks after load
+		story.sync_pending_choices(quests)
 	if housing and state.has("housing"):
 		housing.from_dict(state.housing)
 	if dungeon and state.has("dungeon"):
@@ -8531,6 +9539,9 @@ func _load_game() -> void:
 			_spawn_dungeon_guards(dungeon.current_level)
 	if social and state.has("social"):
 		social.from_dict(state.social)
+	if traversal and state.has("traversal"):
+		traversal.from_dict(state.traversal)
+	horse_energy = clampf(float(state.get("horse_energy", 100.0)), 0.0, 100.0)
 	rested_xp_mult = float(state.get("rested_xp_mult", 1.0))
 	rested_until = elapsed + float(state.get("rested_left_sec", 0.0))
 	_show_message("Save loaded — Level %d, %d gold." % [level, gold])

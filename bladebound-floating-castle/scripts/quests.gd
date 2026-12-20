@@ -19,6 +19,13 @@ extends RefCounted
 ## Quest states: "locked" (prereq unmet) -> "available" -> "active"
 ##               -> "complete" (objectives done, return to giver)
 ##               -> "turned_in". Repeatable bounties loop back to "available".
+##
+## Lane T2 (story depth): bind_story(BBStory) enables branch gating —
+## defs may carry requires_flag / blocked_by_flag / faction_req
+## {faction_id: min_rep}; rewards.faction moves faction standing on
+## turn-in, and the giver faction's standing pays a gold bonus
+## (story.standing_bonus_pct). Unbound, flag-gated branch quests stay
+## locked and no bonus/faction applies (standalone tests unaffected).
 
 signal quest_accepted(quest_id: String)
 signal quest_objective(quest_id: String, text: String)
@@ -69,7 +76,7 @@ const QUESTS_CORE: Array = [
 				"label": "Defeat skeletons in the town field", "pos": Vector3(0, 0, -30)},
 		],
 		"rewards": {"gold": 40, "xp": 60, "items": {"hp_potion": 1},
-			"reputation": {"emberfall": 10}},
+			"reputation": {"emberfall": 10}, "faction": {"ledger_circle": 10}},
 		"dialogue": {
 			"offer": ["Another climber. Good — the field beyond the plaza is crawling with the castle's old bones.",
 				"Clear five of them and I will write your name in the ledger myself."],
@@ -102,7 +109,7 @@ const QUESTS_CORE: Array = [
 				"label": "Gather wheat sheaves for the first caravan", "pos": POS_WHEATMERE + Vector3(-14, 0, 10)},
 		],
 		"rewards": {"gold": 150, "xp": 220, "items": {"wheatmere_signet": 1},
-			"reputation": {"wheatmere": 30}},
+			"reputation": {"wheatmere": 30}, "faction": {"harvest_union": 15}},
 		"dialogue": {
 			"offer": ["Ghorza camps south-west of the fields, where the ash is thickest. Bring me his silence, and six sheaves to restart the road."],
 			"progress": ["The sails turn, but the fields still burn."],
@@ -136,7 +143,7 @@ const QUESTS_CORE: Array = [
 				"label": "Collect pine resin to seal the timber sledges", "pos": POS_PINEHOLLOW + Vector3(12, 0, 14)},
 		],
 		"rewards": {"gold": 170, "xp": 260, "items": {"elixir_swift": 1},
-			"reputation": {"pinehollow": 30}},
+			"reputation": {"pinehollow": 30}, "faction": {"pine_wardens": 15}},
 		"dialogue": {
 			"offer": ["Arrows in the bark at head height. A warning, or a promise. End it, and bring resin for the sledges."],
 			"progress": ["If you hear nothing in the pines, that is them, watching."],
@@ -168,7 +175,7 @@ const QUESTS_CORE: Array = [
 				"label": "Defeat Cindermaw, Knight of the Molten Core", "pos": Vector3(308, 0, -248)},
 		],
 		"rewards": {"gold": 220, "xp": 340, "items": {"rune_ember": 1},
-			"reputation": {"millbrook": 35}},
+			"reputation": {"millbrook": 35}, "faction": {"harvest_union": 12}},
 		"dialogue": {
 			"offer": ["He waits south-west, where the bridge stones are still scorched. The river stopped him once. This time, you are the river."],
 			"progress": ["Hear that hiss? That is the brook, remembering."],
@@ -184,7 +191,7 @@ const QUESTS_CORE: Array = [
 				"label": "Present yourself to Captain Yseult of the palace guard", "pos": POS_AURELION + Vector3(0, 0, 10)},
 		],
 		"rewards": {"gold": 250, "xp": 380, "items": {"aurelion_medallion": 1},
-			"reputation": {"aurelion": 25}},
+			"reputation": {"aurelion": 25}, "faction": {"aurelion_guard": 12}},
 		"dialogue": {
 			"offer": ["Aurelion faces the sunrise so the kingdom wakes in light. Go and stand in that light, climber. You have earned the view."],
 			"progress": ["West and north, to the golden roofs."],
@@ -198,7 +205,7 @@ const QUESTS_CORE: Array = [
 				"label": "Defeat Ser Malachar, the Oathbreaker of Aurelion", "pos": Vector3(-430, 0, 352)},
 		],
 		"rewards": {"gold": 350, "xp": 500, "items": {"elixir_might": 1, "hp_potion": 2},
-			"reputation": {"aurelion": 40}},
+			"reputation": {"aurelion": 40}, "faction": {"aurelion_guard": 18}},
 		"dialogue": {
 			"offer": ["He was my captain. His blade whispers, and he listens. End the conversation."],
 			"progress": ["South of the palace. If you hear whispering, you are close."],
@@ -214,7 +221,8 @@ const QUESTS_CORE: Array = [
 				"label": "Step through the gate to Floor 2", "pos": Vector3(700, 0, 0)},
 		],
 		"rewards": {"gold": 500, "xp": 700, "items": {"rune_crystal": 1},
-			"reputation": {"emberfall": 25, "aurelion": 25}},
+			"reputation": {"emberfall": 25, "aurelion": 25},
+			"faction": {"ledger_circle": 10, "aurelion_guard": 10}},
 		"dialogue": {
 			"offer": ["The gate is north of Emberfall, where your name first entered the ledger. Finish the circle, climber."],
 			"progress": ["The Boss does not tire and does not bargain. Neither do you."],
@@ -329,6 +337,127 @@ const QUESTS_CORE: Array = [
 		"dialogue": {"offer": ["Stonewing wakes when bells ring. We have stopped ringing them. That ends today."],
 			"progress": ["South-east of the palace. Mind the wings."],
 			"complete": ["Bells at dawn tomorrow, for the first time in years. Hear that, climber? That is yours."]}},
+	# ---- Branch follow-ups (Lane T2): unlocked by story choices ----------
+	# requires_flag is set by scripts/story.gd CHOICES; locked until the
+	# choice is made (see bind_story). rewards.faction moves faction
+	# standing in story.gd; rewards.reputation stays village goodwill.
+	{"id": "sq_branch_camp_bread", "kind": "side", "village": "wheatmere",
+		"title": "Bread for the Ash Camp", "giver": "Miller Odda of Wheatmere",
+		"giver_pos": POS_WHEATMERE + Vector3(3, 0, -2),
+		"prereq": "mq03_wheat_reaper", "requires_flag": "ghorza_camp_spared",
+		"story": "You spared Ghorza's followers. Now they need seed wheat and a reason to stay — Odda will provide both if you carry the first sacks yourself.",
+		"objectives": [
+			{"type": "collect", "target": "wheat_sheaf", "count": 6,
+				"label": "Gather seed wheat for the ash camp", "pos": POS_WHEATMERE + Vector3(-14, 0, 10)},
+			{"type": "visit", "target": "ash_camp", "count": 1, "radius": 30.0,
+				"label": "Carry the seed to Ghorza's old camp", "pos": Vector3(168, 0, 182)}],
+		"rewards": {"gold": 90, "xp": 150, "items": {"bread_loaf": 2},
+			"reputation": {"wheatmere": 15}, "faction": {"harvest_union": 8}},
+		"dialogue": {"offer": ["Seed wheat, six sheaves. Carry it to the camp yourself — mercy should have a face."],
+			"progress": ["South-west, where the ash was. It is mostly mud and hope now."],
+			"complete": ["They planted before you were out of sight. Hands, not ashes. The Union remembers."]}},
+	{"id": "sq_branch_ash_fence", "kind": "side", "village": "wheatmere",
+		"title": "A Fence Over Ashes", "giver": "Miller Odda of Wheatmere",
+		"giver_pos": POS_WHEATMERE + Vector3(3, 0, -2),
+		"prereq": "mq03_wheat_reaper", "requires_flag": "ghorza_stores_burned",
+		"story": "The camp stores are ash. Odda wants a fence and a watch-post where they stood, so the wheat road never needs burning again.",
+		"objectives": [
+			{"type": "collect", "target": "pine_wood", "count": 5,
+				"label": "Bring pine wood for the watch-post fence", "pos": POS_PINEHOLLOW},
+			{"type": "visit", "target": "ash_camp", "count": 1, "radius": 30.0,
+				"label": "Raise the fence over the burned camp", "pos": Vector3(168, 0, 182)}],
+		"rewards": {"gold": 120, "xp": 150, "items": {},
+			"reputation": {"wheatmere": 12},
+			"faction": {"harvest_union": 5, "ledger_circle": 5}},
+		"dialogue": {"offer": ["Five pine beams. A fence says 'we watch' better than ash says 'we burned'."],
+			"progress": ["Pinehollow wood, ash-camp ground. Mind the smell."],
+			"complete": ["Fence up, post manned. The road is watched, not haunted. Good enough."]}},
+	{"id": "sq_branch_ghost_arrows", "kind": "side", "village": "pinehollow",
+		"title": "The Ghost's Arrows", "giver": "Woodcutter Sella of Pinehollow",
+		"giver_pos": POS_PINEHOLLOW + Vector3(-3, 0, 4),
+		"prereq": "mq05_ghost_of_pinehollow", "requires_flag": "thistledown_spared",
+		"story": "Thistledown guards the Hollow Pine's roots openly now — and has marked a goblin pack moving on the seedlings. Sella wants you beside the Ghost this time.",
+		"objectives": [
+			{"type": "kill", "target": "goblin", "count": 6,
+				"label": "Clear the goblins Thistledown marked", "pos": Vector3(-138, 0, -338)}],
+		"rewards": {"gold": 110, "xp": 170, "items": {"elixir_swift": 1},
+			"reputation": {"pinehollow": 18}, "faction": {"pine_wardens": 8}},
+		"dialogue": {"offer": ["Six goblins, marked with white fletching. Fight beside the Ghost, climber. It changes a person."],
+			"progress": ["Follow the white arrows. They are warnings for them, directions for you."],
+			"complete": ["The seedlings stand, the Ghost bows to you. The Wardens saw. They always see."]}},
+	{"id": "sq_branch_empty_perch", "kind": "side", "village": "pinehollow",
+		"title": "The Empty Perch", "giver": "Woodcutter Sella of Pinehollow",
+		"giver_pos": POS_PINEHOLLOW + Vector3(-3, 0, 4),
+		"prereq": "mq05_ghost_of_pinehollow", "requires_flag": "thistledown_exiled",
+		"story": "With Thistledown exiled, poachers test the Hollow Pine's roots. Sella needs resin traps and a Warden patrol where the Ghost used to watch.",
+		"objectives": [
+			{"type": "collect", "target": "pine_resin", "count": 5,
+				"label": "Gather resin for root traps", "pos": POS_PINEHOLLOW},
+			{"type": "kill", "target": "wolf", "count": 3,
+				"label": "Drive wolves from the unguarded roots", "pos": POS_PINEHOLLOW + Vector3(24, 0, -18)}],
+		"rewards": {"gold": 115, "xp": 160, "items": {"hp_potion": 1},
+			"reputation": {"pinehollow": 14}, "faction": {"pine_wardens": 5}},
+		"dialogue": {"offer": ["Resin for traps, wolves off the roots. This is the work the Ghost did unseen. Now it is seen."],
+			"progress": ["The perch is empty, climber. Fill the gap."],
+			"complete": ["Traps set, roots safe — for now. Exile has a price and we are paying it in shifts."]}},
+	{"id": "sq_branch_steam_millbrook", "kind": "side", "village": "millbrook",
+		"title": "Steam Over Millbrook", "giver": "Millwright Bram of Millbrook",
+		"giver_pos": POS_MILLBROOK + Vector3(4, 0, 3),
+		"prereq": "mq07_cindermaw", "requires_flag": "cindermaw_quenched",
+		"story": "The quenched heart steamed the riverbank bare. Bram wants sunpetal replanted along the scorched stones before the millers' salve patch is lost.",
+		"objectives": [
+			{"type": "collect", "target": "sunpetal_herb", "count": 6,
+				"label": "Gather sunpetal to replant the riverbank", "pos": POS_MILLBROOK + Vector3(16, 0, -20)}],
+		"rewards": {"gold": 95, "xp": 150, "items": {"hp_potion": 2},
+			"reputation": {"millbrook": 16}, "faction": {"harvest_union": 8}},
+		"dialogue": {"offer": ["Six sunpetals, into the steamed stones. Yellow flowers where fire was — that is a miller's poem."],
+			"progress": ["Riverbank, climber. The stones are cool now. Mostly."],
+			"complete": ["Look at that — gold on grey. The brook approves. So do I."]}},
+	{"id": "sq_branch_ember_shards", "kind": "side", "village": "millbrook",
+		"title": "Ember Shards, Honest Braces", "giver": "Millwright Bram of Millbrook",
+		"giver_pos": POS_MILLBROOK + Vector3(4, 0, 3),
+		"prereq": "mq07_cindermaw", "requires_flag": "cindermaw_shattered",
+		"story": "Cindermaw's heart is shards in a sack. Bram will trade them for skyiron and brace the bridge with the proceeds — but the last shards still smoulder in the stones.",
+		"objectives": [
+			{"type": "collect", "target": "skyiron_ore", "count": 4,
+				"label": "Mine skyiron to trade against the shards", "pos": POS_MILLBROOK + Vector3(-20, 0, -14)},
+			{"type": "visit", "target": "cindermaw_stones", "count": 1, "radius": 26.0,
+				"label": "Gather the last smouldering shards", "pos": Vector3(308, 0, -248)}],
+		"rewards": {"gold": 140, "xp": 160, "items": {"rune_ember": 1},
+			"reputation": {"millbrook": 14},
+			"faction": {"harvest_union": 5, "aurelion_guard": 4}},
+		"dialogue": {"offer": ["Skyiron for the trade, and the last shards from the stones. Gloves, climber. Thick ones."],
+			"progress": ["Hear that hiss? Smaller now. Finish it."],
+			"complete": ["Shards sold, braces bought. Ugly money, beautiful bridge. As promised."]}},
+	{"id": "sq_branch_shards_of_whisper", "kind": "side", "village": "aurelion",
+		"title": "Shards of the Whisper", "giver": "Captain Yseult of Aurelion",
+		"giver_pos": POS_AURELION + Vector3(0, 0, 10),
+		"prereq": "mq09_oathbreaker", "requires_flag": "blade_destroyed",
+		"story": "The whispering blade is broken, but its shards still murmur in the palace grass. Yseult wants every piece gathered and sealed in the guard vault.",
+		"objectives": [
+			{"type": "kill", "target": "skeleton", "count": 6,
+				"label": "Clear the old garrison drawn to the shards", "pos": Vector3(-430, 0, 352)},
+			{"type": "visit", "target": "aurelion", "count": 1, "radius": 60.0,
+				"label": "Seal the shards in the guard vault", "pos": POS_AURELION}],
+		"rewards": {"gold": 180, "xp": 240, "items": {"mp_potion": 2},
+			"reputation": {"aurelion": 20},
+			"faction": {"aurelion_guard": 10, "ledger_circle": 4}},
+		"dialogue": {"offer": ["Six of the old garrison came for the murmuring. End them, gather every shard, seal the vault."],
+			"progress": ["If a shard speaks your name, climber, drop it and use tongs."],
+			"complete": ["Vault sealed. Silence, at last, with a lock on it. The Guard salutes you."]}},
+	{"id": "sq_branch_blade_hungers", "kind": "side", "village": "aurelion",
+		"title": "The Blade That Hungers", "giver": "Captain Yseult of Aurelion",
+		"giver_pos": POS_AURELION + Vector3(0, 0, 10),
+		"prereq": "mq09_oathbreaker", "requires_flag": "blade_kept",
+		"story": "You kept the whispering blade. It hungers, and Yseult would rather it fed on the old garrison under guard watch than on anything else. Prove you master it.",
+		"objectives": [
+			{"type": "kill", "target": "skeleton", "count": 10,
+				"label": "Feed the blade on skeletons — under watch", "pos": Vector3(0, 0, -30)}],
+		"rewards": {"gold": 60, "xp": 260, "items": {"elixir_might": 1},
+			"reputation": {"aurelion": 8}, "faction": {"aurelion_guard": 6}},
+		"dialogue": {"offer": ["Ten skeletons, town field, my guards watching. Show me the blade serves you — not the reverse."],
+			"progress": ["The whispering is louder, climber. So is my attention."],
+			"complete": ["Ten down, and you still answer to your own name. The Guard stands down — for now."]}},
 	# ---- Bounty board pool (rotating, repeatable) --------------------------
 	{"id": "bounty_vespera", "kind": "bounty", "repeatable": true,
 		"title": "Bounty: Vespera, the Grave-Caller", "giver": "Emberfall Bounty Board",
@@ -461,6 +590,34 @@ var reputation: Dictionary = {"emberfall": 0, "wheatmere": 0, "pinehollow": 0,
 	"millbrook": 0, "aurelion": 0}
 var current_day: int = 1  # coordinator sets from its day counter; drives bounty rotation
 var bounty_refresh_count: int = 0  # refresh_bounty_board() calls (saved)
+var _story: Variant = null  # BBStory (duck-typed), see bind_story()
+var _tod := 0.35  # last time_of_day from coordinator (NPC schedules)
+
+
+## Bind the story system (flags/factions/NPC schedules). Refreshes locks
+## so branch quests whose flag is already set become available.
+func bind_story(story: Variant) -> void:
+	_story = story
+	_refresh_locked()
+
+
+## Coordinator feeds time_of_day so markers/tracker follow NPC schedules.
+func set_time_of_day(tod: float) -> void:
+	_tod = fposmod(tod, 1.0)
+
+
+func _flag_met(def: Dictionary) -> bool:
+	var required := str(def.get("requires_flag", ""))
+	if required != "" and (_story == null or not _story.has_flag(required)):
+		return false
+	var blocked := str(def.get("blocked_by_flag", ""))
+	if blocked != "" and _story != null and _story.has_flag(blocked):
+		return false
+	for faction_id in def.get("faction_req", {}):
+		if _story == null or _story.faction_rep_of(faction_id) \
+				< int(def.faction_req[faction_id]):
+			return false
+	return true
 
 
 func _init() -> void:
@@ -522,6 +679,13 @@ static func validate_quests() -> Array:
 		for key in ["title", "giver", "story", "dialogue"]:
 			if not def.has(key):
 				errors.append("quest %s missing %s" % [def.id, key])
+		for key in ["requires_flag", "blocked_by_flag"]:
+			if def.has(key) and str(def[key]) == "":
+				errors.append("quest %s empty %s" % [def.id, key])
+		for faction_id in def.rewards.get("faction", {}):
+			if int(def.rewards.faction[faction_id]) == 0:
+				errors.append("quest %s zero faction reward %s"
+					% [def.id, faction_id])
 	return errors
 
 
@@ -544,8 +708,9 @@ func _refresh_locked() -> void:
 		var entry: Dictionary = _state[def.id]
 		if entry.state == STATE_LOCKED:
 			var prereq: String = def.get("prereq", "")
-			if prereq == "" or (_state.has(prereq)
-					and _state[prereq].state == STATE_TURNED_IN):
+			if (prereq == "" or (_state.has(prereq)
+					and _state[prereq].state == STATE_TURNED_IN)) \
+					and _flag_met(def):
 				entry.state = STATE_AVAILABLE
 
 
@@ -636,6 +801,10 @@ func accept(quest_id: String) -> Dictionary:
 		return {"ok": false, "msg": "%s is not available (%s)." % [def.title, entry.state]}
 	if def.kind == "bounty" and not is_on_board(quest_id):
 		return {"ok": false, "msg": "That bounty is not on today's board."}
+	if not _flag_met(def):
+		return {"ok": false,
+			"msg": "%s is not open to you yet — your choices have not led here."
+				% def.title}
 	entry.state = STATE_ACTIVE
 	entry.progress = _zero_progress(def)
 	quest_accepted.emit(quest_id)
@@ -748,6 +917,21 @@ func turn_in(quest_id: String, inventory: Variant = null) -> Dictionary:
 	for village in rewards.get("reputation", {}):
 		reputation[village] = int(reputation.get(village, 0)) \
 			+ int(rewards.reputation[village])
+	# Lane T2: faction standing rewards + giver-faction gold bonus.
+	var faction_notes: Array = []
+	var base_gold := int(rewards.get("gold", 0))
+	var bonus_gold := 0
+	if _story != null:
+		for faction_id in rewards.get("faction", {}):
+			faction_notes.append_array(_story.add_faction(faction_id,
+				int(rewards.faction[faction_id]), quest_id).notes)
+		var giver_faction: String = _story.faction_of_giver(def.giver)
+		var pct: int = _story.standing_bonus_pct(giver_faction)
+		if pct != 0 and base_gold > 0:
+			bonus_gold = int(round(base_gold * pct / 100.0))
+			if bonus_gold != 0:
+				faction_notes.append("%s standing %+d%% gold (%+d)"
+					% [_story.faction_name(giver_faction), pct, bonus_gold])
 	entry.completions = int(entry.completions) + 1
 	if def.get("repeatable", false):
 		entry.state = STATE_AVAILABLE
@@ -756,26 +940,44 @@ func turn_in(quest_id: String, inventory: Variant = null) -> Dictionary:
 		entry.state = STATE_TURNED_IN
 	_refresh_locked()
 	quest_turned_in.emit(quest_id, rewards)
-	return {"ok": true, "gold": int(rewards.get("gold", 0)),
+	return {"ok": true, "gold": base_gold + bonus_gold,
+		"base_gold": base_gold, "bonus_gold": bonus_gold,
 		"xp": int(rewards.get("xp", 0)), "items": rewards.get("items", {}),
 		"reputation": rewards.get("reputation", {}),
+		"faction": rewards.get("faction", {}),
+		"faction_notes": faction_notes,
 		"dialogue": def.dialogue.get("complete", []),
 		"msg": "%s turned in. +%d gold, +%d XP." % [def.title,
-			int(rewards.get("gold", 0)), int(rewards.get("xp", 0))]}
+			base_gold + bonus_gold, int(rewards.get("xp", 0))]}
+
+
+## Live giver position: named NPCs move on schedules (Lane T2), so the
+## marker follows the body; the bounty board stays where it stands.
+func giver_pos_live(def: Dictionary) -> Vector3:
+	if _story != null:
+		var npc_id: String = _story.npc_id_for_giver(def.giver)
+		if npc_id != "":
+			return _story.npc_pos(npc_id, _tod)
+	return def.giver_pos
 
 
 ## Marker position for a quest: first unfinished objective, else the giver.
+## Talk objectives point at the NPC's current scheduled position.
 func objective_pos(quest_id: String) -> Vector3:
 	var def := quest_def(quest_id)
 	if def.is_empty():
 		return Vector3.INF
 	var entry: Dictionary = _state[quest_id]
 	if entry.state == STATE_COMPLETE:
-		return def.giver_pos
+		return giver_pos_live(def)
 	for i in def.objectives.size():
 		if int(entry.progress[i]) < int(def.objectives[i].count):
-			return def.objectives[i].get("pos", def.giver_pos)
-	return def.giver_pos
+			var obj: Dictionary = def.objectives[i]
+			if obj.type == "talk" and _story != null \
+					and not _story.npc_def(str(obj.target)).is_empty():
+				return _story.npc_pos(str(obj.target), _tod)
+			return obj.get("pos", giver_pos_live(def))
+	return giver_pos_live(def)
 
 
 ## Tracker lines for the HUD quest panel (main quest first, then side/bounty).
@@ -795,10 +997,17 @@ func tracker_lines(player_pos: Vector3, max_lines: int = 4) -> Array:
 			break
 		var entry: Dictionary = _state[def.id]
 		var dist := int(player_pos.distance_to(objective_pos(def.id)))
+		var asleep := ""
+		if _story != null:
+			var npc_id: String = _story.npc_id_for_giver(def.giver)
+			if npc_id != "" and not _story.npc_available(npc_id, _tod):
+				asleep = " · asleep until dawn"
 		if entry.state == STATE_AVAILABLE:
-			lines.append("◇ %s — speak to %s (%dm)" % [def.title, def.giver, dist])
+			lines.append("◇ %s — speak to %s (%dm)%s"
+				% [def.title, def.giver, dist, asleep])
 		elif entry.state == STATE_COMPLETE:
-			lines.append("◆ %s — return to %s (%dm)" % [def.title, def.giver, dist])
+			lines.append("◆ %s — return to %s (%dm)%s"
+				% [def.title, def.giver, dist, asleep])
 		else:
 			for i in def.objectives.size():
 				var obj: Dictionary = def.objectives[i]
@@ -829,11 +1038,23 @@ func log_entries() -> Array:
 			var obj: Dictionary = def.objectives[i]
 			objs.append("%s (%d/%d)" % [obj.label,
 				int(entry.progress[i]), int(obj.count)])
+		var rewards_text := "%d gold · %d XP" % [int(def.rewards.gold),
+			int(def.rewards.xp)]
+		if _story != null:
+			for faction_id in def.rewards.get("faction", {}):
+				rewards_text += " · %s %+d" % [
+					_story.faction_name(faction_id),
+					int(def.rewards.faction[faction_id])]
+		var story_text: String = def.story
+		if def.kind == "main" and def.has("chapter"):
+			story_text = "Chapter %d — %s" % [int(def.chapter), def.story]
+		elif str(def.get("requires_flag", "")) != "":
+			story_text = "◆ A consequence of your choice. " + def.story
 		out.append({"id": def.id, "title": def.title, "kind": def.kind,
-			"state": entry.state, "story": def.story, "giver": def.giver,
-			"objectives": objs,
-			"rewards_text": "%d gold · %d XP" % [int(def.rewards.gold),
-				int(def.rewards.xp)]})
+			"state": entry.state, "story": story_text, "giver": def.giver,
+			"chapter": int(def.get("chapter", 0)),
+			"branch": str(def.get("requires_flag", "")) != "",
+			"objectives": objs, "rewards_text": rewards_text})
 	return out
 
 

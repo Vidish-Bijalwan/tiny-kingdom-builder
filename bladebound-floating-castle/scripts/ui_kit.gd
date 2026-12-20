@@ -3112,7 +3112,12 @@ static func default_bindings() -> Array:
 		["4 / 5", "Drink HP / MP potion"], ["M", "World map (drag pan, "
 		+ "wheel zoom, click = waypoint, right-click clears)"],
 		["I", "Inventory"], ["K", "Skills"], ["J", "Quest log (new)"],
-		["H", "Summon / mount / dismount horse"],
+		["H", "Whistle / mount / dismount horse (gallop = horse energy)"],
+		["W into cliff", "Climb handhold cliffs (stamina; Shift fast, Space leap)"],
+		["V / hold Space falling", "Glider (W dive, S flare, A/D bank, updrafts lift)"],
+		["X", "Grapple to a glowing anchor ring"],
+		["E at boat/cart/shrine", "Board / drive / attune + fast-travel (gold by distance)"],
+		["Ctrl / C in water", "Dive (breath meter; Space surfaces / leaps out)"],
 		["Enter", "Chat"], ["Esc", "Pause menu (new) / close panel"],
 		["F1", "This help screen (new)"], ["F3", "FPS counter (new)"],
 		["R", "Respawn after death"],

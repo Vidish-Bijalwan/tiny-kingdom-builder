@@ -32,7 +32,8 @@ Open `project.godot` in Godot 4 and press F5. Create your climber
 - **E** interact: doors, gates, lore plaques, pet animals, portals, **shop counters** (General Store / Blacksmith / Tavern interiors — buy/sell, night closing), **alchemy set** (crafting recipes + free cauldron gift), **anvil** by the blacksmith (weapon/armour upgrades)
 - **M** or click minimap: parchment world map (drag pan, wheel zoom,
   click = waypoint, right-click clears) · **I** inventory · **K** skill tree (25 nodes, 1 point/level, free respec)
-- **H** summon/mount horse · **Enter** chat · **Esc** pause / close panel (mouse is freed in menus, recaptured on close)
+- **H** whistle/mount horse (walk/trot/gallop gaits, horse energy, Space hop) · **Enter** chat · **Esc** pause / close panel (mouse is freed in menus, recaptured on close)
+- **Traversal**: hold **W** into glowing-handhold cliffs to climb (stamina; Shift fast, Space leap off, mantle at the top) · **V** or hold Space while falling = glider (W dive, S flare, A/D bank, updraft columns lift + refill stamina) · **X** grapple to glowing anchor rings · **E** board the Lakeside rowboat / horse carts (W/S throttle, A/D steer, Space brake) · **E** at shrines attunes them (unlock + heal + XP), then fast-travel between attuned shrines for gold by distance · swimming has wading/swimming/deep tiers, **Ctrl/C** dives with a breath meter, Space surfaces or leaps out
 - Space jump · R respawn after death
 - **Dive intro** on first start (threshold words → tunnel → senses →
   language → welcome → appearance); **Esc** skips to the creator.

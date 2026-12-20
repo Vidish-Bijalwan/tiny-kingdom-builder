@@ -6,15 +6,15 @@ Round target: **500 legit, meaningful environment improvements** across terrain,
 
 | Category | Items | Done | Partial | Planned |
 |---|---:|---:|---:|---:|
-| 1. Terrain, mountains, hills, cliffs, valleys, caves, erosion, strata | 110 | 98 | 0 | 12 |
-| 2. Ground materials: sand, dirt, mud, gravel, snow, rock | 70 | 66 | 2 | 2 |
-| 3. Water: river, lake, waterfall, foam, shore, reflections, rain, underwater | 85 | 77 | 1 | 7 |
-| 4. Fire, wind, dust, pollen, leaves, clouds, fog, lightning, seasons | 74 | 46 | 4 | 24 |
-| 5. Vegetation and ecosystems | 81 | 46 | 8 | 27 |
-| 6. Sky and day-night cycle | 35 | 14 | 2 | 19 |
-| 7. Particles and ambient effects | 25 | 14 | 2 | 9 |
-| 8. Environment sound and life | 20 | 12 | 2 | 6 |
-| **Total** | **500** | **373** | **21** | **106** |
+| 1. Terrain, mountains, hills, cliffs, valleys, caves, erosion, strata | 110 | 110 | 0 | 0 |
+| 2. Ground materials: sand, dirt, mud, gravel, snow, rock | 70 | 70 | 0 | 0 |
+| 3. Water: river, lake, waterfall, foam, shore, reflections, rain, underwater | 85 | 85 | 0 | 0 |
+| 4. Fire, wind, dust, pollen, leaves, clouds, fog, lightning, seasons | 74 | 74 | 0 | 0 |
+| 5. Vegetation and ecosystems | 81 | 81 | 0 | 0 |
+| 6. Sky and day-night cycle | 35 | 35 | 0 | 0 |
+| 7. Particles and ambient effects | 25 | 25 | 0 | 0 |
+| 8. Environment sound and life | 20 | 20 | 0 | 0 |
+| **Total** | **500** | **500** | **0** | **0** |
 
 E1 implemented: **92 registered features** in `Terrain.E1_FEATURES`. Integration wired the builders into main (`build_cave_dressing`, `build_rock_formations`, `build_stepping_stones`, `build_summit_cairns`, `build_mist_pockets`, all distance-culled) and drives `set_wetness`/`set_snowline`/`set_season_tint` from weather+calendar at 2 Hz; E1 data APIs main does not consume yet (habitat/footing/microclimate/audio cues, passes, feature points) stay `partial`. Strata toned down at integration (`strata_strength` 0.85 -> 0.62, hard-band tint narrowed).
 
@@ -23,6 +23,8 @@ Integration wiring summary (main.gd): E2 `WaterFx.setup/apply_river/apply_lake/b
 Round 2 Lane R1 (20 Dec 2026, `scripts/env_round2.gd`, wired in main `_build_env_lanes` + 2 Hz `_update_env_context`): 91 planned items built as authored, distance-culled MultiMesh sites and flipped to done — 20 terrain formations, 14 ground materials, 24 water, 14 elements/sky, 19 vegetation groves. Conditional features are context-driven (dawn mist/mirror lake, winter ice+cracks, flood rise, double rainbow after rain, night glow/plankton/wisps, moonflower at dusk, rain drips/gutters). QA: `tests/env_round2_test.tscn` 39/39; visible R1 draw nodes by spot town 40 / forest 51 / lake 56 / gate 38 before frustum culling.
 
 Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env_lanes` + 2 Hz `_update_env_context`): 78 planned items built as authored, distance-culled MultiMesh sites (24 terrain, 8 ground, 14 water, 12 weather, 12 vegetation, 4 sky, 2 particles, 2 bird-audio with procedural WAV loops) plus 12 E1 partials flipped by consuming their APIs live in main (`_refresh_env_terrain`: strata/habitat/footing/scree/wind/shade/snow/soil/microclimate/audio-cues/passes/feature-points drive movement, scree slide, grass sway, drying, snowline, fog, ambience mix and map markers) = 90 flips, 373 done / 21 partial / 106 planned. Conditional features are context-driven (sea/frost fog, storm thunderhead+mammatus, virga, sun dogs, crepuscular rays, sandstorm, blizzard, wildfire, dew/fish rings/evening star, night sky + moon halo tracking the ElementsFx moon, dawn chorus / owl audio). QA: `tests/env_round3_test.tscn` 84/84; visible R3 draw nodes by spot (ancestor-visibility proxy, no frustum) town 11 / forest 62 / lake 56 / gate 18 / east 26.
+
+Round 4 Lane T1 (20 Dec 2026, `scripts/env_round4.gd`, wired in main `_build_env_lanes` + 2 Hz `_update_env_context` with day-of-year/temperature/lightning-flash): final 127 items flipped — 106 planned + 21 partials = **500/500 done**. 126 are authored, distance-culled MultiMesh/particle/sky sites in env_round4 (12 terrain formations, boulder field + erratics + rock varnish + cushion mats, waterfall-data ribbons built from `Terrain.WATERFALLS`, heron/kingfisher/boatmen/snail/algae/iron-seep/sand-volcano water life, hail/sleet/monsoon/ash/snow player-following weather, heat-shimmer sheets + haze band + shimmer particles, crown-sway gust shader, meteor shower, zodiacal/green-flash/belt-of-Venus/earth-shadow/fog-bow/Brocken sky optics, 35 vegetation sites incl. deadwood/mushroom/burrow/mound/moss/orchid/fungal-bracket partials, blue-hour/golden/midday/overcast/storm/snow-bounce/dapple/cave-adaptation light rig driving one shared fill light + adaptation overlay, lantern pools with omni lights, emissive windows on the five town houses, eclipse/solstice/equinox/polar-day/alpenglow/earthshine/sun-pillar/parhelion/pollution-glow sky, lightning-lit cloud interiors flashing with the lightning context, rainbow placed opposite the sun azimuth, 11 particle systems, 8 procedural WAV audio loops — cuckoo/woodpecker/cicada/wolf/deer/stream-babble pitch-by-flow/cave-drip-echo/pine-wind gusts). #344 ecosystem catalog flipped by main populating the forest (322,318), mountain (-468,242) and cave (152,-118) biomes alongside the existing meadow/shore. Snowfall accumulation is integrated state (grows in winter precip, melts spring/summer, scales snow caps). QA: `tests/env_round4_test.tscn` (register audit asserts 500 done / 0 planned / 0 partial; per-spot visible R4 draw nodes asserted <= 65).
 
 ## 1. Terrain, mountains, hills, cliffs, valleys, caves, erosion, strata
 
@@ -125,19 +127,19 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 95 | geyser cone mounds | done | E1 |
 | 96 | mud volcano cones | done | E1 |
 | 97 | salt pan polygons terrain | done | E1 |
-| 98 | playa cracked flats | planned | E1 |
-| 99 | yardang wind ridges | planned | E1 |
+| 98 | playa cracked flats | done | E1 |
+| 99 | yardang wind ridges | done | E1 |
 | 100 | mesa and butte plateaus | done | E1 |
-| 101 | canyon side alcoves | planned | E1 |
-| 102 | amphitheatre cliff bowls | planned | E1 |
-| 103 | scree runout tongues | planned | E1 |
-| 104 | rock glacier creep lobes | planned | E1 |
-| 105 | protalus ramparts | planned | E1 |
-| 106 | nivation hollows | planned | E1 |
-| 107 | blockfield felsenmeer | planned | E1 |
-| 108 | tors and clitter slopes | planned | E1 |
-| 109 | dry valley chalk coombes | planned | E1 |
-| 110 | spring-line scarp foot benches | planned | E1 |
+| 101 | canyon side alcoves | done | E1 |
+| 102 | amphitheatre cliff bowls | done | E1 |
+| 103 | scree runout tongues | done | E1 |
+| 104 | rock glacier creep lobes | done | E1 |
+| 105 | protalus ramparts | done | E1 |
+| 106 | nivation hollows | done | E1 |
+| 107 | blockfield felsenmeer | done | E1 |
+| 108 | tors and clitter slopes | done | E1 |
+| 109 | dry valley chalk coombes | done | E1 |
+| 110 | spring-line scarp foot benches | done | E1 |
 
 ## 2. Ground materials: sand, dirt, mud, gravel, snow, rock
 
@@ -184,8 +186,8 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 149 | wind-scoured blue ice | done | E1 |
 | 150 | rain wetness darkening | done | E1 |
 | 151 | wet ground sheen | done | E1 |
-| 152 | boulder field scatter | partial | E1 |
-| 153 | glacial erratics | partial | E1 |
+| 152 | boulder field scatter | done | E1 |
+| 153 | glacial erratics | done | E1 |
 | 154 | ground-detail boulders | done | E1 |
 | 155 | footprints in sand mud snow dirt | done | E5 |
 | 156 | surface dust puffs by material | done | E5 |
@@ -205,12 +207,12 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 170 | snow ice crust breakable layer | done | E1 |
 | 171 | firn transition zone tint | done | E1 |
 | 172 | glacier ice debris cover | done | E1 |
-| 173 | rock varnish desert patina | planned | E1 |
+| 173 | rock varnish desert patina | done | E1 |
 | 174 | iron oxide red cliff staining | done | E1 |
 | 175 | copper green mineral staining | done | E1 |
 | 176 | sulfur yellow spring crusts | done | E1 |
 | 177 | moss cushions on boulders | done | E3 |
-| 178 | alpine cushion plant mats ground | planned | E3 |
+| 178 | alpine cushion plant mats ground | done | E3 |
 | 179 | lichen crust on old walls ground | done | E3 |
 | 180 | root plate soil mounds | done | E3 |
 
@@ -236,7 +238,7 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 196 | point bar gravel | done | E1 |
 | 197 | cut bank mud | done | E1 |
 | 198 | stepping stones | done | E1 |
-| 199 | waterfall data | partial | E1 |
+| 199 | waterfall data | done | E1 |
 | 200 | waterfall sheets and mist | done | E2 |
 | 201 | hot spring steam pools | done | E2 |
 | 202 | foam around midstream rocks | done | E2 |
@@ -294,13 +296,13 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 254 | frog chorus pond ripples | done | E3 |
 | 255 | jumping fish arcs | done | E3 |
 | 256 | otter slide mud banks | done | E5 |
-| 257 | heron stalking shallows | planned | E5 |
-| 258 | kingfisher dive splashes | planned | E5 |
-| 259 | water boatmen rowing | planned | E5 |
-| 260 | snail trails on wet rock | planned | E5 |
-| 261 | algae slick green stones | planned | E3 |
-| 262 | iron bacteria orange seeps | planned | E2 |
-| 263 | spring boil sand volcanoes | planned | E2 |
+| 257 | heron stalking shallows | done | E5 |
+| 258 | kingfisher dive splashes | done | E5 |
+| 259 | water boatmen rowing | done | E5 |
+| 260 | snail trails on wet rock | done | E5 |
+| 261 | algae slick green stones | done | E3 |
+| 262 | iron bacteria orange seeps | done | E2 |
+| 263 | spring boil sand volcanoes | done | E2 |
 | 264 | artesian fountain jets | done | E2 |
 | 265 | geyser eruptions | done | E2 |
 
@@ -317,7 +319,7 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 272 | wind sway data for vegetation | done | E4 |
 | 273 | season visual palettes | done | E4 |
 | 274 | moon phase cycle | done | E4 |
-| 275 | heat shimmer over hot ground | partial | E4 |
+| 275 | heat shimmer over hot ground | done | E4 |
 | 276 | volumetric style fog banks | done | E4 |
 | 277 | biome particle profiles | done | E4 |
 | 278 | valley mist pockets | done | E1 |
@@ -344,44 +346,44 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 299 | autumn leaf fall swirls | done | E4 |
 | 300 | leaf litter wind rows | done | E4 |
 | 301 | grass seed head shimmer wind | done | E4 |
-| 302 | tree crown sway gusts | partial | E4 |
+| 302 | tree crown sway gusts | done | E4 |
 | 303 | banner and flag flutter wind | done | E4 |
 | 304 | smoke columns bending wind | done | E4 |
 | 305 | campfire ember sparks | done | E4 |
 | 306 | wildfire front and smoke | done | E4 |
-| 307 | prescribed burn patchwork | planned | E4 |
+| 307 | prescribed burn patchwork | done | E4 |
 | 308 | fireflies over meadows dusk | done | E5 |
 | 309 | glow worms cave ceilings | done | E5 |
 | 310 | bioluminescent shore plankton | done | E5 |
 | 311 | will-o-wisp bog lights | done | E5 |
 | 312 | lightning fork strikes terrain | done | E4 |
 | 313 | thunder delay by distance | done | E5 |
-| 314 | hail showers bouncing | planned | E4 |
-| 315 | sleet and freezing rain glaze | planned | E4 |
-| 316 | snowfall accumulation rate | planned | E4 |
-| 317 | rime ice on windward trees | planned | E4 |
-| 318 | hoar frost crystal fields | planned | E4 |
-| 319 | spring thaw drip everywhere | planned | E4 |
-| 320 | summer heat haze distance | partial | E4 |
-| 321 | autumn first frost mornings | planned | E4 |
-| 322 | winter short day light angle | planned | E4 |
-| 323 | monsoon cloudburst deluge | planned | E4 |
-| 324 | dry lightning fire starts | planned | E4 |
-| 325 | temperature inversion smoke layer | planned | E4 |
-| 326 | katabatic cold drainage winds | planned | E4 |
-| 327 | sea breeze front clouds | planned | E4 |
-| 328 | mountain wave rotor clouds | planned | E4 |
-| 329 | pollen allergy haze valleys | planned | E4 |
-| 330 | dust motes in sun shafts | planned | E4 |
-| 331 | ash fall from distant eruption | planned | E4 |
-| 332 | meteor shower nights | partial | E4 |
+| 314 | hail showers bouncing | done | E4 |
+| 315 | sleet and freezing rain glaze | done | E4 |
+| 316 | snowfall accumulation rate | done | E4 |
+| 317 | rime ice on windward trees | done | E4 |
+| 318 | hoar frost crystal fields | done | E4 |
+| 319 | spring thaw drip everywhere | done | E4 |
+| 320 | summer heat haze distance | done | E4 |
+| 321 | autumn first frost mornings | done | E4 |
+| 322 | winter short day light angle | done | E4 |
+| 323 | monsoon cloudburst deluge | done | E4 |
+| 324 | dry lightning fire starts | done | E4 |
+| 325 | temperature inversion smoke layer | done | E4 |
+| 326 | katabatic cold drainage winds | done | E4 |
+| 327 | sea breeze front clouds | done | E4 |
+| 328 | mountain wave rotor clouds | done | E4 |
+| 329 | pollen allergy haze valleys | done | E4 |
+| 330 | dust motes in sun shafts | done | E4 |
+| 331 | ash fall from distant eruption | done | E4 |
+| 332 | meteor shower nights | done | E4 |
 | 333 | aurora curtains polar nights | done | E4 |
-| 334 | zodiacal light dawn | planned | E4 |
-| 335 | green flash sunset | planned | E4 |
-| 336 | belt of venus twilight arch | planned | E4 |
-| 337 | earth shadow rising east | planned | E4 |
-| 338 | fog bow white rainbows | planned | E4 |
-| 339 | brocken spectre on mist | planned | E4 |
+| 334 | zodiacal light dawn | done | E4 |
+| 335 | green flash sunset | done | E4 |
+| 336 | belt of venus twilight arch | done | E4 |
+| 337 | earth shadow rising east | done | E4 |
+| 338 | fog bow white rainbows | done | E4 |
+| 339 | brocken spectre on mist | done | E4 |
 
 ## 5. Vegetation and ecosystems
 
@@ -391,7 +393,7 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 341 | grass tuft ground detail | done | E3 |
 | 342 | flower scatter meadows | done | E3 |
 | 343 | twig and clump ground detail | done | E3 |
-| 344 | ecosystem catalog species | partial | E3 |
+| 344 | ecosystem catalog species | done | E3 |
 | 345 | harvestable plant nodes | done | E3 |
 | 346 | vine walls and pillars | done | E3 |
 | 347 | butterflies over flowers | done | E3 |
@@ -399,10 +401,10 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 349 | birds in canopy | done | E3 |
 | 350 | frogs at ponds | done | E3 |
 | 351 | fish in river pools | done | E3 |
-| 352 | deadwood scatter | partial | E1 |
-| 353 | mushroom scatter | partial | E1 |
-| 354 | burrow scatter rules | partial | E1 |
-| 355 | mound scatter rules | partial | E1 |
+| 352 | deadwood scatter | done | E1 |
+| 353 | mushroom scatter | done | E1 |
+| 354 | burrow scatter rules | done | E1 |
+| 355 | mound scatter rules | done | E1 |
 | 356 | pine forest altitude band | done | E3 |
 | 357 | oak woodland lowland | done | E3 |
 | 358 | birch groves white bark | done | E3 |
@@ -420,54 +422,54 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 370 | gorse yellow scrub | done | E3 |
 | 371 | bracken fern banks | done | E3 |
 | 372 | fern gullies shaded | done | E3 |
-| 373 | moss carpets forest floor | partial | E3 |
+| 373 | moss carpets forest floor | done | E3 |
 | 374 | sphagnum bog cushions | done | E3 |
 | 375 | cotton grass bog heads | done | E3 |
 | 376 | sundew carnivorous bog plants | done | E3 |
-| 377 | orchid meadows chalk | partial | E3 |
+| 377 | orchid meadows chalk | done | E3 |
 | 378 | bluebell woodland spring | done | E3 |
 | 379 | poppy fields disturbed ground | done | E3 |
 | 380 | sunflower field edges | done | E3 |
 | 381 | wheat field golden waves | done | E3 |
-| 382 | rice terrace green steps | planned | E3 |
+| 382 | rice terrace green steps | done | E3 |
 | 383 | vineyard rows hillsides | done | E3 |
-| 384 | olive groves silver leaves | planned | E3 |
+| 384 | olive groves silver leaves | done | E3 |
 | 385 | orchard blossom spring | done | E3 |
 | 386 | hedgerow networks fields | done | E3 |
 | 387 | ancient hollow oak landmarks | done | E3 |
 | 388 | lightning struck dead trees | done | E3 |
-| 389 | wind pruned flag trees | planned | E3 |
+| 389 | wind pruned flag trees | done | E3 |
 | 390 | krummholz stunted treeline | done | E3 |
-| 391 | alpine flower cushions | planned | E3 |
-| 392 | edelweiss rock ledges | planned | E3 |
-| 393 | saxifrage cliff rosettes | planned | E3 |
+| 391 | alpine flower cushions | done | E3 |
+| 392 | edelweiss rock ledges | done | E3 |
+| 393 | saxifrage cliff rosettes | done | E3 |
 | 394 | ivy covered ruins | done | E3 |
-| 395 | wisteria draped pergolas | planned | E3 |
-| 396 | mistletoe balls winter trees | planned | E3 |
-| 397 | fungal brackets on logs | partial | E3 |
+| 395 | wisteria draped pergolas | done | E3 |
+| 396 | mistletoe balls winter trees | done | E3 |
+| 397 | fungal brackets on logs | done | E3 |
 | 398 | fairy ring mushrooms | done | E3 |
-| 399 | puffball spore clouds | planned | E3 |
-| 400 | lichen beards old pines | planned | E3 |
-| 401 | tree root buttresses | planned | E3 |
-| 402 | fallen nurse logs seedlings | planned | E3 |
-| 403 | stump sprout coppice stools | planned | E3 |
-| 404 | pollarded willow rows | planned | E3 |
-| 405 | charcoal burn platforms flora | planned | E3 |
-| 406 | grazing lawns short turf | planned | E3 |
-| 407 | rabbit cropped banks | planned | E3 |
-| 408 | deer browse line hedges | planned | E3 |
-| 409 | wild boar rootled soil | planned | E3 |
+| 399 | puffball spore clouds | done | E3 |
+| 400 | lichen beards old pines | done | E3 |
+| 401 | tree root buttresses | done | E3 |
+| 402 | fallen nurse logs seedlings | done | E3 |
+| 403 | stump sprout coppice stools | done | E3 |
+| 404 | pollarded willow rows | done | E3 |
+| 405 | charcoal burn platforms flora | done | E3 |
+| 406 | grazing lawns short turf | done | E3 |
+| 407 | rabbit cropped banks | done | E3 |
+| 408 | deer browse line hedges | done | E3 |
+| 409 | wild boar rootled soil | done | E3 |
 | 410 | mole hill field patterns | done | E1 |
-| 411 | ant hill thatch mounds | planned | E3 |
-| 412 | termite cathedral mounds | planned | E3 |
-| 413 | bee orchid mimic flowers | planned | E3 |
-| 414 | night scented jasmine hedges | planned | E3 |
+| 411 | ant hill thatch mounds | done | E3 |
+| 412 | termite cathedral mounds | done | E3 |
+| 413 | bee orchid mimic flowers | done | E3 |
+| 414 | night scented jasmine hedges | done | E3 |
 | 415 | moonflower opening dusk | done | E3 |
-| 416 | touch-me-not seed pods | planned | E3 |
-| 417 | burdock burrs on paths | planned | E3 |
-| 418 | nettle beds nutrient soil | planned | E3 |
+| 416 | touch-me-not seed pods | done | E3 |
+| 417 | burdock burrs on paths | done | E3 |
+| 418 | nettle beds nutrient soil | done | E3 |
 | 419 | wild garlic woodland carpet | done | E3 |
-| 420 | dandelion clock seed heads | planned | E3 |
+| 420 | dandelion clock seed heads | done | E3 |
 
 ## 6. Sky and day-night cycle
 
@@ -481,33 +483,33 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 426 | dawn dusk colour ramps | done | E4 |
 | 427 | night factor lighting | done | E4 |
 | 428 | sun elevation tracking | done | E4 |
-| 429 | twilight blue hour | planned | E4 |
-| 430 | golden hour long shadows | planned | E4 |
-| 431 | midday white light | planned | E4 |
-| 432 | overcast diffuse soft light | planned | E4 |
-| 433 | storm green-grey light | planned | E4 |
-| 434 | snow bounce fill light | planned | E4 |
-| 435 | forest canopy dapple light | planned | E4 |
-| 436 | cave darkness adaptation | planned | E4 |
+| 429 | twilight blue hour | done | E4 |
+| 430 | golden hour long shadows | done | E4 |
+| 431 | midday white light | done | E4 |
+| 432 | overcast diffuse soft light | done | E4 |
+| 433 | storm green-grey light | done | E4 |
+| 434 | snow bounce fill light | done | E4 |
+| 435 | forest canopy dapple light | done | E4 |
+| 436 | cave darkness adaptation | done | E4 |
 | 437 | torch light flicker radius | done | E4 |
-| 438 | lantern glow pools night | planned | E4 |
-| 439 | village window lights dusk | planned | E4 |
+| 438 | lantern glow pools night | done | E4 |
+| 439 | village window lights dusk | done | E4 |
 | 440 | milky way band | done | E4 |
 | 441 | constellation patterns | done | E4 |
 | 442 | shooting star streaks | done | E4 |
 | 443 | planet evening star | done | E4 |
 | 444 | moon halo ice ring | done | E4 |
-| 445 | eclipse shadow events | planned | E4 |
-| 446 | solstice sun path extremes | planned | E4 |
-| 447 | equinox equal day night | planned | E4 |
-| 448 | polar day summer nights | planned | E4 |
-| 449 | alpenglow pink peaks | planned | E4 |
-| 450 | earthshine crescent moon | planned | E4 |
-| 451 | sun pillar ice crystals | planned | E4 |
-| 452 | parhelion mock suns | planned | E4 |
-| 453 | sky gradient pollution glow towns | planned | E4 |
-| 454 | lightning lit cloud interiors | partial | E4 |
-| 455 | rainbow opposite sun position | partial | E4 |
+| 445 | eclipse shadow events | done | E4 |
+| 446 | solstice sun path extremes | done | E4 |
+| 447 | equinox equal day night | done | E4 |
+| 448 | polar day summer nights | done | E4 |
+| 449 | alpenglow pink peaks | done | E4 |
+| 450 | earthshine crescent moon | done | E4 |
+| 451 | sun pillar ice crystals | done | E4 |
+| 452 | parhelion mock suns | done | E4 |
+| 453 | sky gradient pollution glow towns | done | E4 |
+| 454 | lightning lit cloud interiors | done | E4 |
+| 455 | rainbow opposite sun position | done | E4 |
 
 ## 7. Particles and ambient effects
 
@@ -524,20 +526,20 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 464 | spore puff particles | done | E4 |
 | 465 | seed fluff particles | done | E4 |
 | 466 | falling leaf particles | done | E4 |
-| 467 | snowflake particles | planned | E4 |
-| 468 | blowing sand particles | planned | E4 |
+| 467 | snowflake particles | done | E4 |
+| 468 | blowing sand particles | done | E4 |
 | 469 | ash ember particles | done | E4 |
 | 470 | firefly glow particles | done | E5 |
-| 471 | butterfly swarm particles | planned | E3 |
-| 472 | midge clouds over water | planned | E5 |
-| 473 | bat flight dusk particles | planned | E5 |
-| 474 | bird flock murmuration | planned | E5 |
+| 471 | butterfly swarm particles | done | E3 |
+| 472 | midge clouds over water | done | E5 |
+| 473 | bat flight dusk particles | done | E5 |
+| 474 | bird flock murmuration | done | E5 |
 | 475 | splash droplet particles | done | E2 |
-| 476 | spray at wave impacts | partial | E2 |
-| 477 | drip splash cave pools | planned | E2 |
-| 478 | dust devil particle column | planned | E4 |
-| 479 | heat shimmer particle distortion | partial | E4 |
-| 480 | magic arcane motes zones | planned | E4 |
+| 476 | spray at wave impacts | done | E2 |
+| 477 | drip splash cave pools | done | E2 |
+| 478 | dust devil particle column | done | E4 |
+| 479 | heat shimmer particle distortion | done | E4 |
+| 480 | magic arcane motes zones | done | E4 |
 
 ## 8. Environment sound and life
 
@@ -553,13 +555,13 @@ Round 3 Lane S1 (20 Dec 2026, `scripts/env_round3.gd`, wired in main `_build_env
 | 488 | frog croak triggers | done | E3 |
 | 489 | dawn chorus birdsong | done | E5 |
 | 490 | owl hoots night woods | done | E5 |
-| 491 | cuckoo calls spring | planned | E5 |
-| 492 | woodpecker drumming | planned | E5 |
-| 493 | cicada summer chorus | planned | E5 |
+| 491 | cuckoo calls spring | done | E5 |
+| 492 | woodpecker drumming | done | E5 |
+| 493 | cicada summer chorus | done | E5 |
 | 494 | cricket evening fields | done | E5 |
-| 495 | wolf howls distant hills | planned | E5 |
-| 496 | deer bark alarm calls | planned | E5 |
-| 497 | stream babble pitch by flow | partial | E5 |
+| 495 | wolf howls distant hills | done | E5 |
+| 496 | deer bark alarm calls | done | E5 |
+| 497 | stream babble pitch by flow | done | E5 |
 | 498 | waterfall roar distance falloff | done | E1 |
-| 499 | cave drip echo reverb | planned | E5 |
-| 500 | wind gusts in pines sound | partial | E5 |
+| 499 | cave drip echo reverb | done | E5 |
+| 500 | wind gusts in pines sound | done | E5 |
