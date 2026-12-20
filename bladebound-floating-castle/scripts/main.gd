@@ -8499,10 +8499,14 @@ func _build_props_range(start: int, end: int) -> void:
 			if entry[4] > 0.0:
 				colliders.append({"pos": entry[1], "radius": entry[4]})
 			if entry[0].begins_with("fence") or entry[0].begins_with("wall"):
-				# Segment colliders along the fence/wall length (was missing).
-				var dir := Vector3(cos(entry[2]), 0, -sin(entry[2]))
-				for offset in [-1.4, 0.0, 1.4]:
-					colliders.append({"pos": entry[1] + dir * offset, "radius": 0.5})
+				# Fence glTF: length along local Z, body offset local
+				# x=-1 (bounds checked) — collider was along X at pos,
+				# ~2 m from the visual fence. Match visual exactly.
+				var basis_y := Basis(Vector3.UP, float(entry[2]))
+				var centre: Vector3 = entry[1] + basis_y * Vector3(-1.0, 0, 0) * float(entry[3])
+				var dir := basis_y * Vector3(0, 0, 1)
+				for offset in [-0.45, 0.0, 0.45]:
+					colliders.append({"pos": centre + dir * offset * float(entry[3]), "radius": 0.42})
 		else:
 			var lm := _model("res://assets/props/%s.gltf" % entry[0], entry[1], entry[2], entry[3])
 			if lm and entry[0].ends_with("_large"):
