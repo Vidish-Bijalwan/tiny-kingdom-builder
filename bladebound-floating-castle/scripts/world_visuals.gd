@@ -2556,6 +2556,7 @@ static func rugged_underside(parent: Node, pos: Vector3, radius: float,
 	var mesh := st.commit()
 	var mat := StandardMaterial3D.new()
 	mat.vertex_color_use_as_albedo = true
+	mat.albedo_color = Color(0.40, 0.42, 0.47)  # underside sits in shade
 	mat.roughness = 1.0
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mesh.surface_set_material(0, mat)
