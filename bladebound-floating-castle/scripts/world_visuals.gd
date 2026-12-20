@@ -2548,7 +2548,11 @@ static func rugged_underside(parent: Node, pos: Vector3, radius: float,
 			var quad := [[p00, grid[ri][si][1]], [p01, grid[ri][sj][1]],
 				[p10, grid[ri + 1][si][1]], [p01, grid[ri][sj][1]],
 				[p11, grid[ri + 1][sj][1]], [p10, grid[ri + 1][si][1]]]
-			var n: Vector3 = (quad[1][0] - quad[0][0]).cross(quad[2][0] - quad[0][0]).normalized()
+			var flat_n: Vector3 = (quad[1][0] - quad[0][0]).cross(quad[2][0] - quad[0][0]).normalized()
+			var mid_a := TAU * (float(si) + 0.5) / float(segs)
+			var smooth_n := Vector3(cos(mid_a), 0.55, sin(mid_a)).normalized()
+			# Blend: flat shelves alone read as dark checker patches.
+			var n: Vector3 = (flat_n * 0.35 + smooth_n * 0.65).normalized()
 			for v in quad:
 				st.set_normal(n)  # flat facet normal = rugged read
 				st.set_color(v[1])
