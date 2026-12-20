@@ -48,13 +48,23 @@ extends RefCounted
 ## WIND_LANES / wind_state_at below), with authored lee-stone
 ## shelters in every lane and bracing as the counterplay.
 ##
+## Floor 7 "the Sunken Choir" is a PREVIEW zone: Cantor's Landing
+## (sole settlement) + Bellkeeper Neris, a 3-quest preview chain
+## (ids kept for save compat when promoted), restockable shallows
+## fauna, Thren the Bell-Diver (mini-boss, authored telegraph
+## profile below) and Vespera, Voice of the Deep Choir, as boss
+## preview at the gate arena — her death opens the gate onward,
+## return portal steps to Floor 6. Flooded-cathedral dressing:
+## Drowned Nave, Sunken Belfry, Organ Steps, broken colonnades.
+## Water is shallow preview dressing, NOT a hazard yet.
+##
 ## Data-first like content_pack.gd: quests merge into BBQuests via
 ## quests.gd; main.gd owns spawning/colliders/portal state and calls
-## build_dressing() from _build_floor_zone() for floors 2-6.
+## build_dressing() from _build_floor_zone() for floors 2-7.
 ## All names are original to Bladebound. Centres follow main's
 ## FLOOR_OFFSET (700 m per floor on +X): Floor 2 = (700,0,0),
 ## Floor 3 = (1400,0,0), Floor 4 = (2100,0,0), Floor 5 = (2800,0,0),
-## Floor 6 = (3500,0,0).
+## Floor 6 = (3500,0,0), Floor 7 = (4200,0,0).
 ## Zone radius 62 = guard-rail ring.
 
 const ContentPack = preload("res://scripts/content_pack.gd")
@@ -65,6 +75,7 @@ const FLOOR3_CENTRE := Vector3(1400, 0, 0)
 const FLOOR4_CENTRE := Vector3(2100, 0, 0)
 const FLOOR5_CENTRE := Vector3(2800, 0, 0)
 const FLOOR6_CENTRE := Vector3(3500, 0, 0)
+const FLOOR7_CENTRE := Vector3(4200, 0, 0)
 const ZONE_RADIUS := 62.0
 ## Skeletons main.gd spawns per floor-zone entry; validate() budgets
 ## quest kill totals against this + fauna plan counts (one visit).
@@ -113,6 +124,10 @@ const NPCS: Array = [
 		"floor": 6, "model": "Knight", "tint": Color(0.58, 0.36, 0.30),
 		"accent": Color(0.55, 0.95, 1.0), "pos": Vector3(3532, 0, 26),
 		"yaw": -0.9},
+	{"id": "neris", "name": "Bellkeeper Neris",
+		"title": "Cantor's Landing", "floor": 7, "model": "Mage",
+		"tint": Color(0.14, 0.42, 0.48), "accent": Color(0.35, 0.95, 0.90),
+		"pos": Vector3(4178, 0, 20), "yaw": 0.8},
 ]
 
 ## Named floor bosses (villain-shaped for main._spawn_villain; main tags
@@ -157,9 +172,18 @@ const BOSSES := {
 			"telegraph_sec": 1.2, "cooldown_sec": 5.0,
 			"radius_m": 10.0, "damage_mult": 1.0, "adds": 0},
 		"lore": "Aureth holds court where the wind changes its mind. Every banner on the Skyreef bows to her — the ones that did not are somewhere over Floor 5 by now."},
+	7: {"id": "vespera_deep_choir", "name": "Vespera",
+		"title": "Voice of the Deep Choir, Floor 7 Boss (Preview)",
+		"model": "Mage", "scale": 1.58, "hp": 3150.0, "damage": 52.0,
+		"xp": 1550, "tint": Color(0.12, 0.38, 0.46),
+		"accent": Color(0.35, 0.95, 0.90),
+		"ability": {"id": "drowned_chime", "pattern": "ground_slam",
+			"telegraph_sec": 1.25, "cooldown_sec": 5.0,
+			"radius_m": 10.5, "damage_mult": 1.0, "adds": 0},
+		"lore": "Vespera sang the Sunken Choir under the water and stayed to conduct it. The bells toll in her time now; climbers who miss the beat do not get a second verse."},
 }
 
-## Floor 4/5 mini-bosses (villain-shaped; main spawns via mini_boss_plan()
+## Floor 4/5/6 mini-bosses + Floor 7 preview mini-boss (villain-shaped; main spawns via mini_boss_plan()
 ## on floor entry and re-crowns it if it fell, like content-pack
 ## mini-bosses). The ability profile drives the authored telegraph:
 ## 1.0 s wind-up, 8.5 m danger ring (main reads villain.ability).
@@ -200,6 +224,18 @@ const MINI_BOSSES: Array = [
 			"radius_m": 9.0, "damage_mult": 0.9, "adds": 0},
 		"loot": {"skyiron_ore": 2, "elixir_swift": 1},
 		"lore": "Vey tolls the Gale Spires in weather: one gust for climbers, two for the ones who argue. The ring on the ground is the second gust clearing its throat."},
+	{"id": "thren_bell_diver", "name": "Thren",
+		"title": "the Bell-Diver", "kind": "mini_boss",
+		"model": "Rogue_Hooded", "scale": 1.47, "hp": 1580.0,
+		"damage": 46.0, "xp": 840, "tint": Color(0.14, 0.36, 0.40),
+		"accent": Color(0.35, 0.95, 0.90), "floor": 7,
+		"spawn_pos": Vector3(4166, 0, -24), "arena_radius": 20.0,
+		"quest_id": "f7_bell_diver", "enrage_at": 0.3,
+		"ability": {"id": "bell_toll_surge", "pattern": "ground_slam",
+			"telegraph_sec": 1.15, "cooldown_sec": 4.6,
+			"radius_m": 9.5, "damage_mult": 0.9, "adds": 0},
+		"loot": {"rune_teal": 1, "mp_potion": 2},
+		"lore": "Thren dives for the bells the flood took and surfaces with whatever they were still ringing about. The aqua ring on the ground is the toll arriving early."},
 ]
 
 ## Floor 3 fauna (animal-shaped for main._spawn_animal, stable ids for
@@ -335,8 +371,45 @@ const FLOOR6_FAUNA: Array = [
 			Vector3(26, 0, -36), Vector3(-44, 0, 16)]},
 ]
 
+
+## Floor 7 fauna (PREVIEW; animal-shaped, stable ids for quest
+## kills/loot). Shallows species: they own the flooded ground.
+const FLOOR7_FAUNA: Array = [
+	{"id": "tide_hound", "species": "Tide Hound", "hp": 220.0,
+		"xp": 104, "hostile": true, "speed": 6.2,
+		"body": Color(0.22, 0.52, 0.56), "scale": 0.62,
+		"temperament": "hostile", "level_band": Vector2i(20, 24),
+		"offsets": [Vector3(-36, 0, 2), Vector3(-18, 0, -18),
+			Vector3(30, 0, -20), Vector3(38, 0, 22), Vector3(-42, 0, -28),
+			Vector3(16, 0, -34)]},
+	{"id": "mireback_boar", "species": "Mireback Boar", "hp": 240.0,
+		"xp": 100, "hostile": true, "speed": 5.4,
+		"body": Color(0.30, 0.42, 0.34), "scale": 0.80,
+		"temperament": "hostile", "level_band": Vector2i(19, 23),
+		"offsets": [Vector3(-28, 0, -32), Vector3(24, 0, -8),
+			Vector3(-14, 0, 34), Vector3(42, 0, -30)]},
+	{"id": "pearl_hare", "species": "Pearl Hare", "hp": 36.0,
+		"xp": 32, "hostile": false, "speed": 6.6,
+		"body": Color(0.90, 0.94, 0.92), "scale": 0.26,
+		"temperament": "passive", "level_band": Vector2i(18, 19),
+		"offsets": [Vector3(-12, 0, 28), Vector3(14, 0, 30),
+			Vector3(-38, 0, 30), Vector3(36, 0, 34)]},
+	{"id": "bellback_tortoise", "species": "Bellback Tortoise",
+		"hp": 290.0, "xp": 76, "hostile": false, "speed": 1.2,
+		"body": Color(0.36, 0.52, 0.48), "scale": 0.76,
+		"temperament": "neutral", "level_band": Vector2i(20, 23),
+		"offsets": [Vector3(-18, 0, -2), Vector3(20, 0, -28)]},
+	{"id": "choir_gull", "species": "Choir Gull", "hp": 52.0,
+		"xp": 64, "hostile": false, "speed": 7.8,
+		"body": Color(0.88, 0.94, 0.96), "scale": 0.38,
+		"temperament": "passive", "level_band": Vector2i(19, 19),
+		"bird": true, "offsets": [Vector3(-22, 0, -38),
+			Vector3(26, 0, -36), Vector3(-44, 0, 16)]},
+]
+
 ## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 chain (6)
-## + Floor 5 chain (6) + Floor 6 chain (6).
+## + Floor 5 chain (6) + Floor 6 chain (6)
+## + Floor 7 preview chain (3).
 ## Kill/visit only — every
 ## objective is fed by systems main already runs (animal/villain/boss
 ## kills, check_visit). First quest has no prereq: a climber who rushed
@@ -857,6 +930,60 @@ const QUESTS: Array = [
 		"dialogue": {"offer": ["North, at the gate. When the cyan ring closes on the ground, jump the cyclone. Come back breathing."],
 			"progress": ["Her cyclone is telegraphed in cyan. The Skyreef warns its own — mostly."],
 			"complete": ["The banners bow the other way now and the gate stands open. Whatever floor is next, it just felt the wind turn."]}},
+	{"id": "f7_first_bell", "kind": "side", "village": "aurelion",
+		"category": "floor7", "floor": 7,
+		"title": "First Bell", "giver": "Bellkeeper Neris",
+		"giver_pos": Vector3(4178, 0, 20), "prereq": "",
+		"story": "The Sunken Choir flooded mid-hymn and never drained. Bellkeeper Neris of Cantor's Landing wants the Drowned Nave checked and the tide hounds in its shallows thinned before the causeway is trusted. The water here is shallow dressing, not a drowning hazard — yet.",
+		"objectives": [
+			{"type": "visit", "target": "drowned_nave", "count": 1,
+				"radius": 16.0,
+				"label": "Check the Drowned Nave west of the causeway",
+				"pos": Vector3(4174, 0, -8)},
+			{"type": "kill", "target": "tide_hound", "count": 2,
+				"label": "Thin tide hounds in the nave shallows",
+				"pos": Vector3(4164, 0, 2)}],
+		"rewards": {"gold": 900, "xp": 1220, "items": {"hp_potion": 2,
+				"mp_potion": 1}, "reputation": {"aurelion": 20}},
+		"dialogue": {"offer": ["Welcome to the Sunken Choir, climber. Mind the pews — they bite less than the hounds. Nave west, shallows first."],
+			"progress": ["If you hear a bell under the water, you are close. If you hear two, come back and tell me which one was lying."],
+			"complete": ["Nave checked, shallows quiet. The choir approves. Provisionally. Next, the Sunken Belfry north-west — something dives for its bells."]}},
+	{"id": "f7_bell_diver", "kind": "side", "village": "aurelion",
+		"category": "floor7", "floor": 7,
+		"title": "The Bell-Diver", "giver": "Bellkeeper Neris",
+		"giver_pos": Vector3(4178, 0, 20), "prereq": "f7_first_bell",
+		"story": "Thren, the Bell-Diver, holds the Sunken Belfry in the north-west and tolls its drowned bells outward under anything that walks his ring of standing stones. Neris wants the belfry surveyed and its diver retired.",
+		"objectives": [
+			{"type": "visit", "target": "sunken_belfry", "count": 1,
+				"radius": 16.0, "label": "Survey the Sunken Belfry in the north-west",
+				"pos": Vector3(4164, 0, -30)},
+			{"type": "kill", "target": "thren_bell_diver", "count": 1,
+				"label": "Defeat Thren, the Bell-Diver, at the belfry ring",
+				"pos": Vector3(4166, 0, -24)}],
+		"rewards": {"gold": 1180, "xp": 1520, "items": {"rune_crystal": 1,
+				"mp_potion": 2}, "reputation": {"aurelion": 30}},
+		"dialogue": {"offer": ["Belfry, north-west. Thren paints an aqua ring before the toll lands — when you see it, move or jump."],
+			"progress": ["Watch the ground, not the diver. The ring is the honest part; the bells keep secrets."],
+			"complete": ["Diver retired, belfry surveyed. One voice left on this floor, and she conducts from the gate."]}},
+	{"id": "f7_vespera_preview", "kind": "side", "village": "aurelion",
+		"category": "floor7", "floor": 7,
+		"title": "Vespera, Voice of the Deep Choir (Preview)",
+		"giver": "Bellkeeper Neris",
+		"giver_pos": Vector3(4178, 0, 20), "prereq": "f7_bell_diver",
+		"story": "Vespera holds the Floor 7 gate arena where the hymn went under. End the conductor's watch and the gate onward opens. (Preview: the full Floor 7 chain is still being written.)",
+		"objectives": [
+			{"type": "kill", "target": "vespera_deep_choir", "count": 1,
+				"label": "Defeat Vespera, Voice of the Deep Choir, at the gate arena",
+				"pos": Vector3(4200, 0, -42)},
+			{"type": "visit", "target": "floor7_gate", "count": 1,
+				"radius": 14.0,
+				"label": "Stand at the open gate beyond the Sunken Choir",
+				"pos": Vector3(4200, 0, -50)}],
+		"rewards": {"gold": 1980, "xp": 2680, "items": {"rune_crystal": 2,
+				"healing_crystal": 1}, "reputation": {"aurelion": 60}},
+		"dialogue": {"offer": ["North, at the gate. When the aqua ring closes on the ground, jump the chime. Come back breathing — she collects the other kind."],
+			"progress": ["Her chime is telegraphed in aqua. The choir warns its own, in harmony."],
+			"complete": ["The hymn ends and the gate stands open. Whatever floor is next, it just heard the last bell."]}},
 ]
 
 
@@ -878,15 +1005,16 @@ static func quest_ids_for_floor(floor_num: int) -> Array:
 
 ## Fauna spawn plan [{data, pos}] for a floor, resolved against centre.
 ## Floor 2 delegates to the content-pack plan (single source); floors
-## 3-6 use their FLOORn_FAUNA tables. Other floors: no authored fauna.
+## 3-7 use their FLOORn_FAUNA tables. Other floors: no authored fauna.
 static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 	if floor_num == 2:
 		return ContentPack.fauna_spawn_plan(centre)
-	if floor_num not in [3, 4, 5, 6]:
+	if floor_num not in [3, 4, 5, 6, 7]:
 		return []
 	var table: Array = FLOOR3_FAUNA if floor_num == 3 else \
 		(FLOOR4_FAUNA if floor_num == 4 else \
-		(FLOOR5_FAUNA if floor_num == 5 else FLOOR6_FAUNA))
+		(FLOOR5_FAUNA if floor_num == 5 else \
+		(FLOOR6_FAUNA if floor_num == 6 else FLOOR7_FAUNA)))
 	var plan: Array = []
 	for fauna in table:
 		for offset in fauna.offsets:
@@ -897,7 +1025,8 @@ static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 
 
 ## Mini-boss spawn plan [{data, pos, floor}] for a floor (Floor 4:
-## Orun; Floor 5: Vorath; Floor 6: Vey). main re-crowns a fallen
+## Orun; Floor 5: Vorath; Floor 6: Vey; Floor 7 preview: Thren).
+## main re-crowns a fallen
 ## mini-boss on floor entry.
 static func mini_boss_plan(floor_num: int) -> Array:
 	var plan: Array = []
@@ -1385,7 +1514,7 @@ static func _signpost(parent: Node3D, pos: Vector3, lines: Array) -> void:
 		Color(1.0, 0.93, 0.76), 0.0085)
 
 
-## Build the authored dressing for floors 2-6 under `parent` (main's
+## Build the authored dressing for floors 2-7 under `parent` (main's
 ## zone root, already at centre; all positions here are zone-local).
 ## Returns {root, colliders} with main-format circle colliders in world
 ## space. Other floors return an empty root (generic pad).
@@ -1405,6 +1534,8 @@ static func build_dressing(parent: Node3D, floor_num: int,
 		_build_emberfall_caldera(root, centre, colliders)
 	elif floor_num == 6:
 		_build_skyreef_isles(root, centre, colliders)
+	elif floor_num == 7:
+		_build_sunken_choir(root, centre, colliders)
 	for def in NPCS:
 		if int(def.floor) == floor_num:
 			_npc_figure(root, def, centre)
@@ -2605,6 +2736,353 @@ static func _build_skyreef_isles(root: Node3D, centre: Vector3,
 		["← Galehaven Roost", "Kitewatch Rest →",
 			"Gate · Aureth ↑"])
 
+## Floor 7 dressing (PREVIEW): the Sunken Choir — a flooded
+## cathedral ruin. Cantor's Landing (W, sole preview settlement,
+## Neris), the Drowned Nave (W pool), Sunken Belfry (NW, Thren),
+## the Organ Steps (E), broken colonnades, weeping statues,
+## drowned cypresses, satellite flooded islets beyond the rail,
+## boss arena at the gate. Water is shallow dressing in preview:
+## causeways and pews read as the dry route, no drowning hazard
+## is armed yet (that is live-promotion work, like lava/wind).
+static func _build_sunken_choir(root: Node3D, centre: Vector3,
+		colliders: Array) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7107
+	var stone := Color(0.52, 0.58, 0.56)
+	var stone_dark := Color(0.30, 0.38, 0.38)
+	var moss := Color(0.18, 0.42, 0.34)
+	var gold := Color(0.78, 0.62, 0.30)
+	var aqua := Color(0.35, 0.95, 0.90)
+	var disc := _cyl(root, Vector3(0, 0.0, 0), ZONE_RADIUS + 3.0,
+		ZONE_RADIUS + 4.0, 0.10, Color(0.16, 0.32, 0.30), 48)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Island underside: wet rock cone under the pad.
+	var under := _cyl(root, Vector3(0, -6.4, 0), ZONE_RADIUS + 2.0,
+		3.0, 12.6, Color(0.20, 0.28, 0.28), 36)
+	under.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Causeway gate road: pale wet slabs, aqua rune studs at edges.
+	for i in 15:
+		var slab := _box(root, Vector3(rng.randf_range(-0.4, 0.4), 0.07,
+			34.0 - float(i) * 6.0), Vector3(5.2, 0.08, 5.4),
+			stone if i % 2 == 0 else stone_dark,
+			rng.randf_range(-0.04, 0.04))
+		slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for sx in [-2.9, 2.9]:
+			var stud := _sphere(root, Vector3(sx, 0.22,
+				34.0 - float(i) * 6.0), 0.16, Color.WHITE)
+			stud.mesh.material = _emissive(aqua, 1.6)
+			stud.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(-12, 0.06, 20), Vector3(24, 0.05, 3.2),
+		Color(0.42, 0.48, 0.44), 0.05).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_label(root, "THE SUNKEN CHOIR", Vector3(0, 14.5, -56),
+		Color(0.65, 0.98, 0.95), 0.015)
+	# Satellite flooded islets beyond the rail: moss cap, rock cone,
+	# broken arch, waterfall sheet on the larger ones.
+	for spec in [[-78.0, 5.0, -30.0, 9.0], [76.0, 8.0, -38.0, 11.0],
+			[-84.0, 10.0, 22.0, 8.0], [82.0, 4.0, 28.0, 9.5],
+			[-40.0, 13.0, -78.0, 10.0], [44.0, 11.0, -80.0, 8.5],
+			[0.0, 15.0, -92.0, 12.0]]:
+		var ip := Vector3(spec[0], spec[1], spec[2])
+		var ir: float = spec[3]
+		_cyl(root, ip, ir, ir * 0.92, 0.8, moss, 20)
+		var cone := _cyl(root, ip + Vector3(0, -ir * 0.62, 0),
+			ir * 0.92, 0.6, ir * 1.25, Color(0.24, 0.32, 0.32), 16)
+		cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for sx in [-2.2, 2.2]:
+			_cyl(root, ip + Vector3(sx, 2.4, 0), 0.42, 0.52, 4.8,
+				stone, 9)
+		_box(root, ip + Vector3(0, 5.1, 0), Vector3(6.2, 0.7, 1.1),
+			stone_dark, 0.15)
+		if ir > 9.0:
+			var fall := _box(root, ip + Vector3(ir * 0.55, -5.5, 0),
+				Vector3(1.6, 11.0, 0.18), Color.WHITE)
+			fall.mesh.material = _alpha(Color(0.45, 0.90, 0.95, 0.35))
+			fall.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Flooded pools: Drowned Nave (W) + east lagoon. Shallow alpha
+	# water over a dark basin, ripple discs, lily pads, glow pearls.
+	for pool_spec in [[-26.0, -8.0, 10.5], [30.0, -4.0, 8.5],
+			[-34.0, 34.0, 7.0]]:
+		var pc := Vector3(pool_spec[0], 0, pool_spec[1])
+		var pr: float = pool_spec[2]
+		_cyl(root, pc + Vector3(0, 0.05, 0), pr + 1.2, pr + 1.8, 0.12,
+			Color(0.22, 0.34, 0.32), 32).cast_shadow = \
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var water := _cyl(root, pc + Vector3(0, 0.16, 0), pr, pr + 0.4,
+			0.16, Color.WHITE, 32)
+		water.mesh.material = _alpha(Color(0.10, 0.55, 0.62, 0.72))
+		water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for ring_i in 3:
+			var rr := pr * (0.35 + float(ring_i) * 0.22)
+			var ripple := _cyl(root, pc + Vector3(0, 0.26, 0), rr, rr,
+				0.04, Color.WHITE, 28)
+			ripple.mesh.material = _alpha(Color(0.65, 0.98, 0.95, 0.16))
+			ripple.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for i in 9:
+			var a := rng.randf() * TAU
+			var lp := pc + Vector3(cos(a), 0, sin(a)) \
+				* rng.randf_range(1.5, pr - 1.5)
+			_cyl(root, lp + Vector3(0, 0.28, 0), 0.55, 0.55, 0.07,
+				Color(0.20, 0.58, 0.40), 10).cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			if i % 3 == 0:
+				var pearl := _sphere(root, lp + Vector3(0, 0.45, 0),
+					0.17, Color.WHITE)
+				pearl.mesh.material = _emissive(aqua, 2.0)
+				pearl.cast_shadow = \
+					GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Drowned Nave: broken arch ring + submerged pews + altar.
+	for i in 8:
+		var a := TAU * float(i) / 8.0
+		if i == 2:
+			continue  # collapsed bay, the way in from the road
+		var p := Vector3(-26, 0, -8) + Vector3(cos(a), 0, sin(a)) * 12.5
+		var h := rng.randf_range(3.4, 6.2)
+		_cyl(root, p + Vector3(0, h * 0.5, 0), 0.55, 0.72, h, stone, 10)
+		_box(root, p + Vector3(0, h + 0.3, 0), Vector3(1.7, 0.55, 1.7),
+			stone_dark, -a)
+		if i % 2 == 0:
+			var moss_cap := _sphere(root, p + Vector3(0, h + 0.75, 0),
+				0.85, moss, Vector3(1.15, 0.45, 1.15))
+			moss_cap.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		colliders.append({"pos": centre + p, "radius": 0.95})
+	for row in 4:
+		for side in [-1.0, 1.0]:
+			var pew := _box(root, Vector3(-26.0 + side * 4.2, 0.42,
+				-14.0 + float(row) * 3.4), Vector3(5.6, 0.5, 1.1),
+				Color(0.34, 0.26, 0.18), rng.randf_range(-0.06, 0.06))
+			pew.rotation.z = rng.randf_range(-0.05, 0.05)
+			_box(root, Vector3(-26.0 + side * 4.2, 0.95,
+				-13.45 + float(row) * 3.4), Vector3(5.6, 1.0, 0.22),
+				Color(0.30, 0.22, 0.15))
+	_box(root, Vector3(-26, 0.65, -17.5), Vector3(4.6, 1.3, 1.8), stone)
+	var altar_gem := _sphere(root, Vector3(-26, 1.75, -17.5), 0.34,
+		Color.WHITE)
+	altar_gem.mesh.material = _emissive(aqua, 2.4)
+	colliders.append({"pos": centre + Vector3(-26, 0, -17.5),
+		"radius": 2.2})
+	_label(root, "THE DROWNED NAVE", Vector3(-26, 8.6, -8),
+		Color(0.70, 0.98, 0.95), 0.013)
+	# Broken colonnades flanking the causeway.
+	for cx in [-14.0, 14.0]:
+		for i in 6:
+			var cz := -28.0 + float(i) * 7.5
+			if cx > 0.0 and i == 3:
+				# Fallen column across the east grass.
+				var fallen := _cyl(root, Vector3(cx + 2.5, 0.65, cz),
+					0.62, 0.62, 6.4, stone, 10)
+				fallen.rotation = Vector3(0, 0.5, PI * 0.5)
+				colliders.append({"pos": centre + Vector3(cx + 2.5, 0, cz),
+					"radius": 1.6})
+				continue
+			var ch := rng.randf_range(3.0, 7.0)
+			_cyl(root, Vector3(cx, ch * 0.5, cz), 0.58, 0.75, ch,
+				stone if i % 2 == 0 else stone_dark, 10)
+			_box(root, Vector3(cx, ch + 0.28, cz),
+				Vector3(1.8, 0.55, 1.8), stone_dark)
+			_sphere(root, Vector3(cx, ch + 0.72, cz), 0.8, moss,
+				Vector3(1.1, 0.42, 1.1))
+			colliders.append({"pos": centre + Vector3(cx, 0, cz),
+				"radius": 0.95})
+	# Sunken Belfry NW: broken tower, hanging bell, tilted spire.
+	var belfry := Vector3(-40, 0, -34)
+	_cyl(root, belfry + Vector3(0, 5.0, 0), 3.4, 4.3, 10.0, stone, 12)
+	_cyl(root, belfry + Vector3(0, 10.6, 0), 3.9, 3.5, 1.2, stone_dark, 12)
+	var spire := _cyl(root, belfry + Vector3(1.4, 13.2, 0), 0.18, 2.6,
+		4.6, Color(0.16, 0.42, 0.46), 10)
+	spire.rotation.z = 0.30
+	_box(root, belfry + Vector3(0, 2.2, 4.05), Vector3(2.0, 4.4, 0.35),
+		Color(0.08, 0.12, 0.13))
+	_box(root, belfry + Vector3(0, 7.6, 3.55), Vector3(2.6, 3.2, 0.3),
+		Color(0.08, 0.12, 0.13))
+	var bell := _sphere(root, belfry + Vector3(0, 7.4, 3.9), 1.05, gold,
+		Vector3(1.0, 1.25, 1.0))
+	bell.rotation.z = 0.12
+	_cyl(root, belfry + Vector3(0, 6.15, 3.9), 0.28, 0.28, 0.5,
+		stone_dark, 8)
+	for chain_i in 3:
+		var chain := _box(root, belfry + Vector3(-0.7 + float(chain_i) * 0.7,
+			9.3, 3.8), Vector3(0.09, 2.2, 0.09), stone_dark)
+		chain.rotation.z = rng.randf_range(-0.08, 0.08)
+	colliders.append({"pos": centre + belfry, "radius": 4.6})
+	_label(root, "SUNKEN BELFRY", belfry + Vector3(0, 16.4, 0),
+		Color(0.70, 0.98, 0.95), 0.013)
+	# Thren's ring: drowned standing stones with small bells.
+	for i in 7:
+		var a := TAU * float(i) / 7.0
+		if absf(wrapf(a - PI * 0.5, -PI, PI)) < 0.35:
+			continue  # south entrance gap
+		var p := Vector3(-34, 0, -24) + Vector3(cos(a), 0, sin(a)) * 7.5
+		_box(root, p + Vector3(0, 1.25, 0), Vector3(1.0, 2.5, 0.85),
+			stone_dark, -a)
+		_sphere(root, p + Vector3(0, 2.85, 0), 0.34, gold,
+			Vector3(1.0, 1.2, 1.0))
+		colliders.append({"pos": centre + p, "radius": 0.8})
+	# The Organ Steps E: gold/teal pipe ranks over flooded steps.
+	var organ := Vector3(40, 0, -28)
+	for step_i in 3:
+		_box(root, organ + Vector3(0, 0.3 + float(step_i) * 0.55,
+			4.5 - float(step_i) * 2.2),
+			Vector3(13.0 - float(step_i) * 2.0, 0.6, 2.4), stone)
+	for pipe_i in 9:
+		var ph := 4.0 + sin(float(pipe_i) / 8.0 * PI) * 6.5
+		_cyl(root, organ + Vector3(-6.0 + float(pipe_i) * 1.5,
+			ph * 0.5 + 1.2, -2.5), 0.52, 0.62, ph,
+			gold if pipe_i % 2 == 0 else Color(0.20, 0.55, 0.58), 10)
+	_box(root, organ + Vector3(0, 1.5, -2.5), Vector3(14.5, 1.6, 1.6),
+		stone_dark)
+	colliders.append({"pos": centre + organ + Vector3(0, 0, -2.5),
+		"radius": 5.5})
+	_label(root, "THE ORGAN STEPS", organ + Vector3(0, 13.6, -2),
+		Color(0.85, 0.98, 0.95), 0.012)
+	# Weeping statues: robed figures with bowed heads.
+	for sp in [Vector3(-12, 0, 42), Vector3(26, 0, 40),
+			Vector3(-46, 0, 30), Vector3(48, 0, 8),
+			Vector3(-8, 0, -38), Vector3(10, 0, -36)]:
+		_cyl(root, sp + Vector3(0, 0.35, 0), 0.95, 1.15, 0.7, stone_dark, 10)
+		_cyl(root, sp + Vector3(0, 2.0, 0), 0.42, 0.85, 2.7, stone, 10)
+		var head := _sphere(root, sp + Vector3(0, 3.65, 0.18), 0.42, stone)
+		head.rotation.x = 0.45
+		_cyl(root, sp + Vector3(0, 4.05, -0.1), 0.08, 0.55, 0.9, moss, 8)
+		colliders.append({"pos": centre + sp, "radius": 1.05})
+	# Drowned cypresses: dark trunks, hanging moss crowns.
+	var trees := [Vector2(-14, 38), Vector2(16, 34), Vector2(-50, 16),
+		Vector2(50, 22), Vector2(-52, -14), Vector2(52, -18),
+		Vector2(-10, -34), Vector2(22, -36), Vector2(36, 40),
+		Vector2(-38, 44), Vector2(44, -40), Vector2(-48, -40)]
+	for p in trees:
+		var sc := rng.randf_range(0.9, 1.35)
+		var trunk := _cyl(root, Vector3(p.x, 2.4 * sc, p.y), 0.24 * sc,
+			0.55 * sc, 4.8 * sc, Color(0.24, 0.20, 0.16), 7)
+		trunk.rotation.z = rng.randf_range(-0.10, 0.10)
+		_sphere(root, Vector3(p.x, 5.6 * sc, p.y), 2.3 * sc, moss,
+			Vector3(1.15, 0.85, 1.15))
+		_sphere(root, Vector3(p.x + 1.3 * sc, 4.7 * sc, p.y),
+			1.4 * sc, Color(0.24, 0.52, 0.40), Vector3(0.8, 1.25, 0.8))
+		colliders.append({"pos": centre + Vector3(p.x, 0, p.y),
+			"radius": 0.65})
+	# Reeds + glow pearls (multimesh) + drifting mist motes.
+	var reed_tf: Array[Transform3D] = []
+	for i in 460:
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * 58.0
+		var p := Vector3(cos(a) * r, 0, sin(a) * r)
+		if absf(p.x) < 4.2:
+			continue
+		var sc := rng.randf_range(0.7, 1.5)
+		reed_tf.append(Transform3D(
+			Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sc, sc, sc)),
+			p + Vector3(0, 0.55 * sc, 0)))
+	var reed_mesh := CylinderMesh.new()
+	reed_mesh.top_radius = 0.05
+	reed_mesh.bottom_radius = 0.11
+	reed_mesh.height = 1.15
+	reed_mesh.radial_segments = 5
+	reed_mesh.material = _mat(Color(0.22, 0.55, 0.42))
+	_multimesh(root, reed_mesh, reed_tf)
+	var pearl_tf: Array[Transform3D] = []
+	for i in 110:
+		var a := rng.randf() * TAU
+		var p := Vector3(cos(a), 0, sin(a)) * sqrt(rng.randf()) * 55.0
+		if absf(p.x) < 4.2:
+			continue
+		pearl_tf.append(Transform3D(Basis.IDENTITY,
+			p + Vector3(0, rng.randf_range(0.3, 0.65), 0)))
+	var pearl_mesh := SphereMesh.new()
+	pearl_mesh.radius = 0.15
+	pearl_mesh.height = 0.30
+	pearl_mesh.radial_segments = 7
+	pearl_mesh.rings = 4
+	pearl_mesh.material = _emissive(aqua, 1.1)
+	_multimesh(root, pearl_mesh, pearl_tf)
+	for i in 26:
+		var a := rng.randf() * TAU
+		var mote := _sphere(root, Vector3(cos(a), 0, sin(a))
+			* rng.randf_range(8.0, 52.0)
+			+ Vector3(0, rng.randf_range(1.4, 5.5), 0), 0.13, Color.WHITE)
+		mote.mesh.material = _emissive(Color(0.65, 0.98, 0.95), 1.8)
+		mote.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Mist puffs hugging the rim.
+	for i in 16:
+		var a := TAU * float(i) / 16.0 + rng.randf_range(-0.12, 0.12)
+		var cp := Vector3(cos(a), 0, sin(a)) * rng.randf_range(56.0, 65.0)
+		var puff := _sphere(root, cp + Vector3(0, rng.randf_range(0.5, 2.6), 0),
+			rng.randf_range(2.8, 4.6), Color.WHITE, Vector3(1.6, 0.42, 1.1))
+		puff.mesh.material = _alpha(Color(0.82, 0.96, 0.96, 0.42))
+		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Cantor's Landing (W, sole preview settlement): tents, fire,
+	# dock planks toward the nave, crates, bell shrine, banners.
+	# Neris stands at (-22, 20).
+	_tent(root, Vector3(-31, 0, 23), 0.8, Color(0.24, 0.55, 0.58))
+	_tent(root, Vector3(-28, 0, 13), 1.9, Color(0.62, 0.72, 0.66))
+	_tent(root, Vector3(-13, 0, 24), -0.5, Color(0.78, 0.68, 0.48))
+	_campfire(root, Vector3(-23, 0, 19))
+	_label(root, "CANTOR'S LANDING", Vector3(-23, 6.4, 19),
+		Color(0.75, 0.98, 0.95), 0.015)
+	for i in 8:
+		_box(root, Vector3(-26.0 + rng.randf_range(-0.15, 0.15), 0.38,
+			10.5 - float(i) * 1.55), Vector3(2.6, 0.14, 1.35),
+			Color(0.42, 0.33, 0.22), rng.randf_range(-0.04, 0.04))
+	for i in 4:
+		var cp := Vector3(-23, 0.4, 19) + Vector3(
+			rng.randf_range(-4.5, 4.5), 0, rng.randf_range(-4.5, 4.5))
+		_box(root, cp, Vector3(0.85, 0.8, 0.85),
+			Color(0.50, 0.42, 0.30), rng.randf() * TAU)
+		colliders.append({"pos": centre + cp, "radius": 0.6})
+	_cyl(root, Vector3(-19.4, 0.55, 21.5), 0.42, 0.48, 1.1,
+		Color(0.45, 0.36, 0.26), 10)
+	# Bell shrine: stone frame, small gold bell, aqua flame bowls.
+	var shrine := Vector3(-27, 0, 26)
+	for sx in [-1.3, 1.3]:
+		_cyl(root, shrine + Vector3(sx, 1.7, 0), 0.22, 0.30, 3.4,
+			stone, 8)
+	_box(root, shrine + Vector3(0, 3.65, 0), Vector3(3.6, 0.45, 0.8),
+		stone_dark)
+	_sphere(root, shrine + Vector3(0, 2.75, 0), 0.55, gold,
+		Vector3(1.0, 1.25, 1.0))
+	colliders.append({"pos": centre + shrine, "radius": 1.5})
+	for pole in [Vector3(-26.8, 0, 21.8), Vector3(-18.5, 0, 15.5)]:
+		_cyl(root, pole + Vector3(0, 2.6, 0), 0.07, 0.09, 5.2,
+			Color(0.36, 0.29, 0.20), 6)
+		var banner := _box(root, pole + Vector3(1.15, 4.35, 0),
+			Vector3(2.3, 1.15, 0.07), Color(0.16, 0.50, 0.55))
+		banner.rotation.z = 0.06
+		var stripe := _box(root, pole + Vector3(1.15, 3.95, 0.02),
+			Vector3(2.3, 0.28, 0.07), gold)
+		stripe.rotation.z = 0.06
+	# Boss arena at the gate: broken arch ring, hanging bells,
+	# aqua braziers.
+	for i in 12:
+		var a := TAU * float(i) / 12.0
+		if absf(wrapf(a - PI * 0.5, -PI, PI)) < 0.30:
+			continue  # south entrance gap
+		var p := Vector3(0, 0, -42) + Vector3(cos(a), 0, sin(a)) * 10.5
+		_cyl(root, p + Vector3(0, 1.9, 0), 0.52, 0.68, 3.8,
+			stone_dark, 9)
+		if i % 2 == 0:
+			_sphere(root, p + Vector3(0, 4.25, 0), 0.42, gold,
+				Vector3(1.0, 1.25, 1.0))
+		else:
+			var tip := _sphere(root, p + Vector3(0, 4.15, 0), 0.30,
+				Color.WHITE)
+			tip.mesh.material = _emissive(aqua, 2.0)
+		colliders.append({"pos": centre + p, "radius": 0.85})
+	for sx in [-6.5, 6.5]:
+		_cyl(root, Vector3(sx, 0.7, -36), 0.55, 0.8, 1.4, stone_dark, 9)
+		var flame := _sphere(root, Vector3(sx, 1.9, -36), 0.5, Color.WHITE,
+			Vector3(0.85, 1.4, 0.85))
+		flame.mesh.material = _emissive(Color(0.35, 0.95, 0.90), 2.8)
+	_label(root, "VESPERA'S ARENA", Vector3(0, 8.2, -42),
+		Color(0.70, 0.98, 0.95), 0.014)
+	_signpost(root, Vector3(4.5, 0, 30),
+		["← Cantor's Landing", "The Organ Steps →",
+			"Gate · Vespera ↑"])
+
+
 ## Self-check used by tests: quests/bosses/fauna/NPC anchors consistent.
 static func validate(known_quest_ids: Array = []) -> Array[String]:
 	var errors: Array[String] = []
@@ -2633,9 +3111,9 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			var local: Vector3 = obj.pos - centre_for_floor(int(def.floor))
 			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
 				errors.append("quest %s objective outside zone" % def.id)
-	# Live floors 2-6: full 6-quest chains.
-	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6, 6: 6}
-	for floor_num in [2, 3, 4, 5, 6]:
+	# Live floors 2-6: full 6-quest chains. Floor 7 preview: 3.
+	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6, 6: 6, 7: 3}
+	for floor_num in [2, 3, 4, 5, 6, 7]:
 		if quest_ids_for_floor(floor_num).size() < int(min_quests[floor_num]):
 			errors.append("floor %d quest chain too short (%d)"
 				% [floor_num, quest_ids_for_floor(floor_num).size()])
@@ -2668,7 +3146,7 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 		if not ids.has(boss.quest_id):
 			errors.append("mini-boss %s quest_id %s unknown"
 				% [boss.id, boss.quest_id])
-	for floor_num in [2, 3, 4, 5, 6]:
+	for floor_num in [2, 3, 4, 5, 6, 7]:
 		if not ContentPack.has_loot_table(str(boss_def(floor_num).id)):
 			errors.append("floor %d boss has no loot table" % floor_num)
 		killable[boss_def(floor_num).id] = true
@@ -2683,7 +3161,7 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 	# (fauna restocks only on entry) — summed kill counts per target may
 	# not exceed that target's per-entry spawn count. Bosses/mini-bosses
 	# spawn once; skeletons use main's per-entry budget.
-	for floor_num in [2, 3, 4, 5, 6]:
+	for floor_num in [2, 3, 4, 5, 6, 7]:
 		var budget: Dictionary = fauna_targets(floor_num)
 		budget["skeleton"] = SKELETON_SPAWNS_PER_ENTRY
 		budget[str(boss_def(floor_num).id)] = 1

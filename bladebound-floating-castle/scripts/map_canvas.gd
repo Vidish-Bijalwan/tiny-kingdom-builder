@@ -61,7 +61,14 @@ static var _bake_owner = null
 static var _queued := {}
 ## B3: the 4096px world bake is deferred until first map-open (or 25 s
 ## idle) and disk-cached under user://map_cache. Boot only bakes what
-## the minimap needs (mini/disc/rings/sprites), in that priority order.
+## the minimap needs (mini/disc/rings/enemy+loot marks), in that
+## priority order. Boot round: EVERY bake store is disk-cached (the 11
+## full-map icon sprites, disc and rings used to rebake every boot —
+## each job waits 2 game frames + a viewport readback, so 15 jobs
+## dominated boot on slow frames), and the icon sprites are deferred
+## with the world bake since only the full map uses them (procedural
+## _draw_icon fallback covers the gap). Warm-cache boot = zero bake
+## jobs, just worker-thread PNG loads.
 static var _world_requested := false
 static var _cache_tried := {}
 const BAKE_CACHE_VERSION := 1
@@ -183,14 +190,19 @@ func _reap_tasks() -> void:
 
 
 static func _cache_path(store: String) -> String:
-	return "user://map_cache/%s_v%d.png" % [store, BAKE_CACHE_VERSION]
+	# ":" (sprite:town) is illegal in Windows filenames; "_" it.
+	return "user://map_cache/%s_v%d.png" % [
+		store.replace(":", "_"), BAKE_CACHE_VERSION]
 
 
 func _queue_job(job_name: String, tex_size: Vector2i, transparent: bool,
 		mipmaps: bool, store: String, draw_fn: Callable) -> void:
 	if _queued.has(job_name):
 		return
-	if store in ["world", "world_mini"] and not _cache_tried.has(store):
+	# Disk cache first for every store (size-keyed where the bake size
+	# can vary: disc/rings/parch/furn). A hit never touches a
+	# SubViewport or waits on game frames.
+	if not _cache_tried.has(store):
 		_cache_tried[store] = true
 		if FileAccess.file_exists(_cache_path(store)):
 			_queued[job_name] = true
@@ -210,19 +222,25 @@ func _queue_all(for_mode: String, sz: Vector2) -> void:
 		_queue_job("world_mini", MINI_TEX, true, true, "world_mini",
 			func(ci: CanvasItem) -> void: _bake_world(ci, false))
 	var disc_sz := sz if for_mode == "minimap" else Vector2(200, 200)
+	var disc_tex := Vector2i(disc_sz * SS)
 	if _tex_disc == null:
-		_queue_job("disc", Vector2i(disc_sz * SS), true, false, "disc",
+		_queue_job("disc", disc_tex, true, false,
+			"disc_%dx%d" % [disc_tex.x, disc_tex.y],
 			func(ci: CanvasItem) -> void: _bake_disc(ci, disc_sz, false))
 	if _tex_rings == null:
-		_queue_job("rings", Vector2i(disc_sz * SS), true, false, "rings",
+		_queue_job("rings", disc_tex, true, false,
+			"rings_%dx%d" % [disc_tex.x, disc_tex.y],
 			func(ci: CanvasItem) -> void: _bake_disc(ci, disc_sz, true))
-	for kind in ["town", "farm", "forest", "mill", "palace", "gate", "tree",
-			"temple", "tower", "ruin", "waypoint"]:
-		if not _sprites.has(kind):
-			var k: String = kind
-			_queue_job("sprite:" + k, Vector2i(384, 384), true, true,
-				"sprite:" + k,
-				func(ci: CanvasItem) -> void: _bake_icon_sprite(ci, k))
+	# Full-map icon sprites: deferred with the world bake (first
+	# map-open or 25 s idle). The minimap never draws them.
+	if _world_requested:
+		for kind in ["town", "farm", "forest", "mill", "palace", "gate",
+				"tree", "temple", "tower", "ruin", "waypoint"]:
+			if not _sprites.has(kind):
+				var k: String = kind
+				_queue_job("sprite:" + k, Vector2i(384, 384), true, true,
+					"sprite:" + k,
+					func(ci: CanvasItem) -> void: _bake_icon_sprite(ci, k))
 	for kind in ["enemy", "loot"]:
 		if not _sprites.has(kind):
 			var k: String = kind
@@ -236,11 +254,11 @@ func _queue_all(for_mode: String, sz: Vector2) -> void:
 		var want := Vector2i(sz * SS)
 		if _tex_parch == null or Vector2i(_tex_parch.get_size()) != want:
 			_queue_job("parch:%dx%d" % [want.x, want.y], want, false,
-				false, "parch",
+				false, "parch_%dx%d" % [want.x, want.y],
 				func(ci: CanvasItem) -> void: _bake_parchment(ci, sz))
 		if _tex_furn == null or Vector2i(_tex_furn.get_size()) != want:
 			_queue_job("furn:%dx%d" % [want.x, want.y], want, true,
-				false, "furn",
+				false, "furn_%dx%d" % [want.x, want.y],
 				func(ci: CanvasItem) -> void: _bake_furniture(ci, sz))
 
 
@@ -276,35 +294,33 @@ func _process_queue() -> void:
 			_store_tex(job.store, ImageTexture.create_from_image(img))
 			print("[map-bake] ", job.name, " ", job.size, " ",
 				Time.get_ticks_msec() - t0, "ms")
-			if job.store in ["world", "world_mini"]:
-				# Disk-cache on a worker: PNG encode of a 4096px image
-				# must not hitch the main thread. Next boot loads it
-				# instead of rebaking (see _try_cache_load).
-				var img_copy := img.duplicate() as Image
-				var store_name := str(job.store)
-				_add_task(Callable(self, "_cache_save_worker").bind(
-					img_copy, store_name))
+			# Disk-cache every store on a worker: PNG encode (up to
+			# a 4096px image) must not hitch the main thread. Next
+			# boot loads it instead of rebaking (see _queue_job).
+			var img_copy := img.duplicate() as Image
+			var store_name := str(job.store)
+			_add_task(Callable(self, "_cache_save_worker").bind(
+				img_copy, store_name))
 		_notify_instances()
 	_processing = false
 
 
 func _store_tex(store: String, tex: Texture2D) -> void:
-	match store:
-		"world":
-			_tex_world = tex
-		"world_mini":
-			_tex_world_mini = tex
-		"parch":
-			_tex_parch = tex
-		"furn":
-			_tex_furn = tex
-		"disc":
-			_tex_disc = tex
-		"rings":
-			_tex_rings = tex
-		_:
-			if store.begins_with("sprite:"):
-				_sprites[store.substr(7)] = tex
+	# disc/rings/parch/furn stores are size-keyed ("disc_300x300").
+	if store == "world":
+		_tex_world = tex
+	elif store == "world_mini":
+		_tex_world_mini = tex
+	elif store.begins_with("parch"):
+		_tex_parch = tex
+	elif store.begins_with("furn"):
+		_tex_furn = tex
+	elif store.begins_with("disc"):
+		_tex_disc = tex
+	elif store.begins_with("rings"):
+		_tex_rings = tex
+	elif store.begins_with("sprite:"):
+		_sprites[store.substr(7)] = tex
 
 
 ## Worker thread: load + mipmap the disk-cached bake. Named callable
@@ -313,8 +329,13 @@ func _store_tex(store: String, tex: Texture2D) -> void:
 func _cache_load_worker(store: String, job_name: String,
 		tex_size: Vector2i, transparent: bool, mipmaps: bool) -> void:
 	var img := Image.load_from_file(_cache_path(store))
-	if img != null and not img.is_empty():
-		img.generate_mipmaps()
+	# Size must match the bake spec exactly: a stale/corrupt/wrong-size
+	# cache file is a miss (rebake + overwrite), never a stretched or
+	# blank texture. Mipmaps only where the bake asks for them.
+	if img != null and not img.is_empty() \
+			and img.get_size() == tex_size:
+		if mipmaps:
+			img.generate_mipmaps()
 		call_deferred("_cache_loaded", store, job_name, img)
 	else:
 		call_deferred("_cache_missed", store, job_name, tex_size,
@@ -718,16 +739,20 @@ var _font: Font          # body sans (legend/scale)
 var _title_font: Font    # Cinzel display serif (cartouche, compass N, YOU)
 var _serif_font: Font    # IM Fell English (settlement + region labels)
 var _serif_italic: Font
-var _forest: Array = []  # Vector3(x, z, hash)
-var _peaks: Array = []  # Vector3(x, z, size)
-var _hills: Array = []
-var _speckles: Array = []
-var _stains: Array = []
-var _grain: Array = []  # paper grain, rect-relative Vector3(x, y, hash)
-var _fibers: Array = []  # paper fibres, rect-relative
-var _hatch: Array = []  # forest-floor hatching, world Vector3(x, z, hash)
-var _washes: Array = []  # {poly:PackedVector2Array, color:Color}
-var _fields: Array = []  # {poly, color}
+# Seeded cartography data, generated ONCE and shared by minimap,
+# full map and bake owner (was regenerated per instance at boot).
+# Read-only after _generate_terrain().
+static var _terrain_ready := false
+static var _forest: Array = []  # Vector3(x, z, hash)
+static var _peaks: Array = []  # Vector3(x, z, size)
+static var _hills: Array = []
+static var _speckles: Array = []
+static var _stains: Array = []
+static var _grain: Array = []  # paper grain, rect-relative Vector3(x, y, hash)
+static var _fibers: Array = []  # paper fibres, rect-relative
+static var _hatch: Array = []  # forest-floor hatching, world Vector3(x, z, hash)
+static var _washes: Array = []  # {poly:PackedVector2Array, color:Color}
+static var _fields: Array = []  # {poly, color}
 
 const INK := Color(0.23, 0.16, 0.09)
 const INK_SOFT := Color(0.35, 0.25, 0.14)
@@ -768,6 +793,9 @@ func _hash01(n: float) -> float:
 
 
 func _generate_terrain() -> void:
+	if _terrain_ready:
+		return
+	_terrain_ready = true
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261219
 	# Painted biome washes: irregular jittered ellipses (world-anchored).

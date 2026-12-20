@@ -31,7 +31,11 @@ extends RefCounted
 ## Isles is LIVE (promoted from the preview: full 6-quest chain,
 ## Galehaven Roost + Kitewatch Rest, Vey mini-boss, Aureth Floor
 ## Boss, telegraphed wind gust lanes with lee-stone shelters in
-## floor_zones.gd, return portal to Floor 5).
+## floor_zones.gd, return portal to Floor 5). Floor 7 the Sunken
+## Choir is a PREVIEW (flooded cathedral ruins: Cantor's Landing +
+## Bellkeeper Neris, 3-quest preview chain, Thren mini-boss,
+## Vespera boss preview, return portal to Floor 6; water is
+## shallow dressing, no hazard armed yet).
 ## All names are original to Bladebound.
 
 ## Top rail height. Player jump apex is 0.96 m (scale_config JUMP_VEL 6.5 at
@@ -278,10 +282,50 @@ const THEMES: Dictionary = {
 			"boss cyclone (telegraphed)"],
 		"ambience": "amb_wind (high) / distant kite cries",
 	},
+	7: {
+		"floor": 7, "name": "the Sunken Choir", "status": "preview",
+		"epithet": "A flooded cathedral still singing under the water",
+		"biome": "flooded_ruins",
+		"palette": {
+			"ground": Color(0.16, 0.32, 0.30), "tree": Color(0.18, 0.42, 0.34),
+			"rock": Color(0.52, 0.58, 0.56), "water": Color(0.10, 0.55, 0.62),
+			"path": Color(0.52, 0.58, 0.56), "accent": Color(0.35, 0.95, 0.90),
+			"sky_horizon": Color(0.55, 0.82, 0.88),
+			"fog": Color(0.62, 0.84, 0.86)},
+		"flora": ["drowned cypress", "reed bed", "lily pad",
+			"glow pearl", "hanging moss"],
+		"fauna": [
+			{"name": "Tide Hound", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(20, 24),
+				"habitat": "nave shallows"},
+			{"name": "Mireback Boar", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(19, 23),
+				"habitat": "flooded grass"},
+			{"name": "Pearl Hare", "kind": "beast",
+				"temperament": "passive", "level_band": Vector2i(18, 19),
+				"habitat": "landing drifts"},
+			{"name": "Bellback Tortoise", "kind": "beast",
+				"temperament": "neutral", "level_band": Vector2i(20, 23),
+				"habitat": "colonnade shade"},
+			{"name": "Choir Gull", "kind": "bird",
+				"temperament": "passive", "level_band": Vector2i(19, 19),
+				"habitat": "belfry updrafts"}],
+		"climate": {"temp_c": Vector2(10.0, 21.0), "humidity": 0.92,
+			"rainfall": "permanent mist, slow drizzle",
+			"wind_ms": Vector2(1.0, 5.0),
+			"notes": "Preview: shallows are dressing, no drowning hazard yet; bells toll under the water."},
+		"settlements": ["Cantor's Landing"],
+		"landmarks": ["Labyrinth Tower (choir head)", "The Drowned Nave",
+			"Sunken Belfry", "The Organ Steps", "Broken Colonnades",
+			"Vespera's Arena"],
+		"hazards": ["world-edge fall", "tide hounds",
+			"bell tolls (telegraphed)", "boss chime (telegraphed)"],
+		"ambience": "amb_river / distant drowned bells",
+	},
 }
 
 
-## Theme dict for a floor. Floors above 6 reuse the Floor 3 shape with a
+## Theme dict for a floor. Floors above 7 reuse the Floor 3 shape with a
 ## shifted palette so the coordinator never gets an empty dict; their
 ## "status" stays "preview" until a real theme is authored.
 static func theme_for_floor(floor_num: int) -> Dictionary:
