@@ -2545,39 +2545,84 @@ func _build_sound() -> void:
 	_audio_site(500, "pine_wind", Vector2(-266, -196), "pine_wind", "trees")
 
 
+func _build_sound_part(i: int) -> void:
+	match i:
+		0:
+			_audio_site(491, "cuckoo", Vector2(-242, -182), "cuckoo", "trees")
+		1:
+			_audio_site(492, "woodpecker", Vector2(332, 322), "woodpecker", "trees")
+		2:
+			_audio_site(493, "cicada", Vector2(252, 122), "cicada", "trees")
+		3:
+			_audio_site(495, "wolf", Vector2(-452, -352), "wolf", "rocks")
+		4:
+			_audio_site(496, "deer_bark", Vector2(282, 202), "deer", "trees")
+		5:
+			_audio_site(497, "stream_babble", Vector2(150, -336), "stream", "water")
+		6:
+			_audio_site(499, "cave_drip", Vector2(154, -114), "cave_drip", "cave")
+		7:
+			_audio_site(500, "pine_wind", Vector2(-266, -196), "pine_wind", "trees")
+
+
 # ---- build / context / animation -------------------------------------------
+
+## Boot streaming: build_part() builds one category per call
+## (main.gd deferred steps, parts in order 0..15);
+## colliders return from the final part only. build() = all.
+const BUILD_PARTS := 16
+
 
 func build() -> Array:
 	if _built:
 		return _colliders
-	set_meta("wv_no_batch", true)
-	# Shared fill light for the light-register items (429-436, 445-448).
-	_fill = DirectionalLight3D.new()
-	_fill.name = "EnvRound4Fill"
-	_fill.light_energy = 0.0
-	_fill.shadow_enabled = false
-	_fill.rotation_degrees = Vector3(-38, -30, 0)
-	add_child(_fill)
-	# Cave darkness adaptation overlay (436): vignette-dark sheet whose
-	# alpha follows _adapt; mouse-transparent, below HUD layers.
-	var layer := CanvasLayer.new()
-	layer.layer = 1
-	add_child(layer)
-	_overlay = ColorRect.new()
-	_overlay.color = Color(0.01, 0.01, 0.03, 0.0)
-	_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	layer.add_child(_overlay)
-	_build_terrain()
-	_build_water()
-	_build_elements()
-	_build_vegetation()
-	_build_sky()
-	_build_particles()
-	_build_sound()
-	_built = true
-	set_context(_ctx)
+	for part in BUILD_PARTS:
+		build_part(part)
 	return _colliders
+
+
+func build_part(part: int) -> Array:
+	match part:
+		0:
+			set_meta("wv_no_batch", true)
+			# Shared fill light for the light-register items (429-436, 445-448).
+			_fill = DirectionalLight3D.new()
+			_fill.name = "EnvRound4Fill"
+			_fill.light_energy = 0.0
+			_fill.shadow_enabled = false
+			_fill.rotation_degrees = Vector3(-38, -30, 0)
+			add_child(_fill)
+			# Cave darkness adaptation overlay (436): vignette-dark sheet whose
+			# alpha follows _adapt; mouse-transparent, below HUD layers.
+			var layer := CanvasLayer.new()
+			layer.layer = 1
+			add_child(layer)
+			_overlay = ColorRect.new()
+			_overlay.color = Color(0.01, 0.01, 0.03, 0.0)
+			_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+			layer.add_child(_overlay)
+		1:
+			_build_terrain()
+		2:
+			_build_water()
+		3:
+			_build_elements()
+		4:
+			_build_vegetation()
+		5:
+			_build_sky()
+		6:
+			_build_particles()
+		7, 8, 9, 10, 11, 12, 13, 14:
+			# Procedural audio synthesis is ~350 ms/site (VM): one
+			# site per part so boot streaming never hitches on it.
+			_build_sound_part(part - 7)
+		15:
+			_built = true
+			set_context(_ctx)
+			return _colliders
+	return []
 
 
 ## 2 Hz context from main. Every conditional feature gates on a named

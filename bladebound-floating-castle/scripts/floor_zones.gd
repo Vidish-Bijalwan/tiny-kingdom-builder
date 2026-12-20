@@ -48,15 +48,20 @@ extends RefCounted
 ## WIND_LANES / wind_state_at below), with authored lee-stone
 ## shelters in every lane and bracing as the counterplay.
 ##
-## Floor 7 "the Sunken Choir" is a PREVIEW zone: Cantor's Landing
-## (sole settlement) + Bellkeeper Neris, a 3-quest preview chain
-## (ids kept for save compat when promoted), restockable shallows
-## fauna, Thren the Bell-Diver (mini-boss, authored telegraph
-## profile below) and Vespera, Voice of the Deep Choir, as boss
-## preview at the gate arena — her death opens the gate onward,
-## return portal steps to Floor 6. Flooded-cathedral dressing:
-## Drowned Nave, Sunken Belfry, Organ Steps, broken colonnades.
-## Water is shallow preview dressing, NOT a hazard yet.
+## Floor 7 "the Sunken Choir" is a full live zone (promoted from
+## the preview): Cantor's Landing + Tidekeeper's Rest settlements,
+## Bellkeeper Neris + Tidekeeper Maren, a 6-quest chain (the three
+## preview quest ids are kept for save compat; three quests are
+## inserted before the boss), restockable shallows fauna, Thren
+## the Bell-Diver (mini-boss, authored telegraph profile below)
+## and Vespera, Voice of the Deep Choir, as Floor Boss at the
+## gate arena — her death opens the gate onward, return portal
+## steps to Floor 6. Flood is a real hazard here: the Drowned
+## Nave, the east lagoon and the north tide channel rise on a
+## staggered cycle (telegraphed warning, then drowning current;
+## see FLOOD_ZONES / flood_state_at below), with authored safe
+## pews, a nave aisle, pearl stepping-stones and the gate-road
+## causeway as the dry route.
 ##
 ## Data-first like content_pack.gd: quests merge into BBQuests via
 ## quests.gd; main.gd owns spawning/colliders/portal state and calls
@@ -128,6 +133,10 @@ const NPCS: Array = [
 		"title": "Cantor's Landing", "floor": 7, "model": "Mage",
 		"tint": Color(0.14, 0.42, 0.48), "accent": Color(0.35, 0.95, 0.90),
 		"pos": Vector3(4178, 0, 20), "yaw": 0.8},
+	{"id": "maren", "name": "Tidekeeper Maren",
+		"title": "Tidekeeper's Rest", "floor": 7, "model": "Knight",
+		"tint": Color(0.16, 0.38, 0.44), "accent": Color(0.35, 0.95, 0.90),
+		"pos": Vector3(4232, 0, 26), "yaw": -0.9},
 ]
 
 ## Named floor bosses (villain-shaped for main._spawn_villain; main tags
@@ -173,7 +182,7 @@ const BOSSES := {
 			"radius_m": 10.0, "damage_mult": 1.0, "adds": 0},
 		"lore": "Aureth holds court where the wind changes its mind. Every banner on the Skyreef bows to her — the ones that did not are somewhere over Floor 5 by now."},
 	7: {"id": "vespera_deep_choir", "name": "Vespera",
-		"title": "Voice of the Deep Choir, Floor 7 Boss (Preview)",
+		"title": "Voice of the Deep Choir, Floor 7 Boss",
 		"model": "Mage", "scale": 1.58, "hp": 3150.0, "damage": 52.0,
 		"xp": 1550, "tint": Color(0.12, 0.38, 0.46),
 		"accent": Color(0.35, 0.95, 0.90),
@@ -183,7 +192,7 @@ const BOSSES := {
 		"lore": "Vespera sang the Sunken Choir under the water and stayed to conduct it. The bells toll in her time now; climbers who miss the beat do not get a second verse."},
 }
 
-## Floor 4/5/6 mini-bosses + Floor 7 preview mini-boss (villain-shaped; main spawns via mini_boss_plan()
+## Floor 4-7 mini-bosses (villain-shaped; main spawns via mini_boss_plan()
 ## on floor entry and re-crowns it if it fell, like content-pack
 ## mini-bosses). The ability profile drives the authored telegraph:
 ## 1.0 s wind-up, 8.5 m danger ring (main reads villain.ability).
@@ -372,8 +381,9 @@ const FLOOR6_FAUNA: Array = [
 ]
 
 
-## Floor 7 fauna (PREVIEW; animal-shaped, stable ids for quest
-## kills/loot). Shallows species: they own the flooded ground.
+## Floor 7 fauna (animal-shaped, stable ids for quest kills/loot).
+## Shallows species: they own the flooded ground and swim the
+## flood zones the player must cross on pews and causeway.
 const FLOOR7_FAUNA: Array = [
 	{"id": "tide_hound", "species": "Tide Hound", "hp": 220.0,
 		"xp": 104, "hostile": true, "speed": 6.2,
@@ -408,8 +418,7 @@ const FLOOR7_FAUNA: Array = [
 ]
 
 ## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 chain (6)
-## + Floor 5 chain (6) + Floor 6 chain (6)
-## + Floor 7 preview chain (3).
+## + Floor 5 chain (6) + Floor 6 chain (6) + Floor 7 chain (6).
 ## Kill/visit only — every
 ## objective is fed by systems main already runs (animal/villain/boss
 ## kills, check_visit). First quest has no prereq: a climber who rushed
@@ -934,19 +943,19 @@ const QUESTS: Array = [
 		"category": "floor7", "floor": 7,
 		"title": "First Bell", "giver": "Bellkeeper Neris",
 		"giver_pos": Vector3(4178, 0, 20), "prereq": "",
-		"story": "The Sunken Choir flooded mid-hymn and never drained. Bellkeeper Neris of Cantor's Landing wants the Drowned Nave checked and the tide hounds in its shallows thinned before the causeway is trusted. The water here is shallow dressing, not a drowning hazard — yet.",
+		"story": "The Sunken Choir flooded mid-hymn and never drained, and the tide still rises on a cycle. Bellkeeper Neris of Cantor's Landing wants the Drowned Nave checked and the tide hounds in its shallows thinned before the causeway is trusted. When the bells toll under the water and the aqua ring closes, the flood is coming — climb onto a pew or take the aisle.",
 		"objectives": [
 			{"type": "visit", "target": "drowned_nave", "count": 1,
 				"radius": 16.0,
-				"label": "Check the Drowned Nave west of the causeway",
+				"label": "Check the Drowned Nave west of the causeway (pews and aisle stay dry in flood)",
 				"pos": Vector3(4174, 0, -8)},
 			{"type": "kill", "target": "tide_hound", "count": 2,
 				"label": "Thin tide hounds in the nave shallows",
 				"pos": Vector3(4164, 0, 2)}],
 		"rewards": {"gold": 900, "xp": 1220, "items": {"hp_potion": 2,
 				"mp_potion": 1}, "reputation": {"aurelion": 20}},
-		"dialogue": {"offer": ["Welcome to the Sunken Choir, climber. Mind the pews — they bite less than the hounds. Nave west, shallows first."],
-			"progress": ["If you hear a bell under the water, you are close. If you hear two, come back and tell me which one was lying."],
+		"dialogue": {"offer": ["Welcome to the Sunken Choir, climber. Mind the pews — they bite less than the hounds, and they stay dry when the tide rises. Nave west, shallows first."],
+			"progress": ["If you hear a bell under the water, you are close. If the ring closes round your boots, the flood is next — pew, aisle or causeway, in that order."],
 			"complete": ["Nave checked, shallows quiet. The choir approves. Provisionally. Next, the Sunken Belfry north-west — something dives for its bells."]}},
 	{"id": "f7_bell_diver", "kind": "side", "village": "aurelion",
 		"category": "floor7", "floor": 7,
@@ -964,13 +973,68 @@ const QUESTS: Array = [
 				"mp_potion": 2}, "reputation": {"aurelion": 30}},
 		"dialogue": {"offer": ["Belfry, north-west. Thren paints an aqua ring before the toll lands — when you see it, move or jump."],
 			"progress": ["Watch the ground, not the diver. The ring is the honest part; the bells keep secrets."],
-			"complete": ["Diver retired, belfry surveyed. One voice left on this floor, and she conducts from the gate."]}},
+			"complete": ["Diver retired, belfry surveyed. Maren at Tidekeeper's Rest, east, reads this floor's tide — hear her before the water hears you."]}},
+	{"id": "f7_organ_steps", "kind": "side", "village": "aurelion",
+		"category": "floor7", "floor": 7,
+		"title": "The Organ Steps", "giver": "Tidekeeper Maren",
+		"giver_pos": Vector3(4232, 0, 26), "prereq": "f7_bell_diver",
+		"story": "East of the causeway the Organ Steps play themselves when the tide turns, and mireback boars root in the lagoon mud below the pipes. Tidekeeper Maren keeps the tide gauges at Tidekeeper's Rest and wants the steps checked and the boars thinned before a flood takes the dock planks.",
+		"objectives": [
+			{"type": "visit", "target": "organ_steps", "count": 1,
+				"radius": 16.0,
+				"label": "Check the Organ Steps north-east (cross the lagoon on its pearl stones when the tide rises)",
+				"pos": Vector3(4240, 0, -28)},
+			{"type": "kill", "target": "mireback_boar", "count": 2,
+				"label": "Thin mireback boars in the lagoon mud",
+				"pos": Vector3(4224, 0, -8)}],
+		"rewards": {"gold": 1260, "xp": 1660, "items": {"antidote": 2,
+			"mp_potion": 1}, "reputation": {"aurelion": 30}},
+		"dialogue": {"offer": ["Neris sends me climbers who can still swim. Good. Organ Steps north-east — mind the lagoon: bells first, rising water second, dignity third."],
+			"progress": ["Boars love the warm mud. The flood loves nobody. Cross on the pearl stones, wait out the rise on high ground, never argue mid-flood."],
+			"complete": ["Steps checked, pipes quiet. South-east next: the Drowned Stalls. Something there stands in ranks, facing the tide."]}},
+	{"id": "f7_drowned_stalls", "kind": "side", "village": "aurelion",
+		"category": "floor7", "floor": 7,
+		"title": "The Drowned Stalls", "giver": "Tidekeeper Maren",
+		"giver_pos": Vector3(4232, 0, 26),
+		"prereq": "f7_organ_steps",
+		"story": "South-east of Tidekeeper's Rest, the Drowned Stalls hold every market the choir ever flooded — and choir skeletons have started standing between the canopies in ranks, facing the water, waiting. Maren wants the stalls surveyed and their ranks broken.",
+		"objectives": [
+			{"type": "visit", "target": "drowned_stalls", "count": 1,
+				"radius": 14.0,
+				"label": "Survey the Drowned Stalls south-east of Tidekeeper's Rest",
+				"pos": Vector3(4238, 0, 36)},
+			{"type": "kill", "target": "skeleton", "count": 3,
+				"label": "Break the skeleton ranks between the stall canopies",
+				"pos": Vector3(4234, 0, 30)}],
+		"rewards": {"gold": 1360, "xp": 1800, "items": {"aether_shard": 1,
+			"mp_potion": 2}, "reputation": {"aurelion": 35}},
+		"dialogue": {"offer": ["Stalls, south-east. If the bones are standing in ranks, they are waiting for the tide to carry orders. Make sure the orders never arrive."],
+			"progress": ["Count the pearl strings if you like. I count the gaps between the canopies — that is where they stand."],
+			"complete": ["Ranks broken, stalls quiet. Neris wants one patrol of the causeway before anyone knocks on the conductor's gate."]}},
+	{"id": "f7_choir_patrol", "kind": "side", "village": "aurelion",
+		"category": "floor7", "floor": 7,
+		"title": "Sunken Choir Patrol", "giver": "Bellkeeper Neris",
+		"giver_pos": Vector3(4178, 0, 20),
+		"prereq": "f7_drowned_stalls",
+		"story": "Before anyone faces Vespera, the causeway itself must hold — flood cycle and all. Neris orders one full patrol: tide hounds west of the causeway and a mireback boar on its east flank.",
+		"objectives": [
+			{"type": "kill", "target": "tide_hound", "count": 2,
+				"label": "Patrol: thin tide hounds west of the causeway",
+				"pos": Vector3(4170, 0, -21)},
+			{"type": "kill", "target": "mireback_boar", "count": 1,
+				"label": "Patrol: clear the mireback boar from the causeway's east flank",
+				"pos": Vector3(4224, 0, -8)}],
+		"rewards": {"gold": 1500, "xp": 1980, "items": {"hp_potion": 2,
+			"mp_potion": 1}, "reputation": {"aurelion": 40}},
+		"dialogue": {"offer": ["Vespera can wait one patrol. Causeways first — even causeways the tide keeps trying to take back."],
+			"progress": ["Both sides of the road, all the way north. Time the north tide before the arena — she will not wait for the water."],
+			"complete": ["Causeway held. Now the Voice of the Deep Choir has nowhere to hide behind."]}},
 	{"id": "f7_vespera_preview", "kind": "side", "village": "aurelion",
 		"category": "floor7", "floor": 7,
-		"title": "Vespera, Voice of the Deep Choir (Preview)",
+		"title": "Vespera, Voice of the Deep Choir",
 		"giver": "Bellkeeper Neris",
-		"giver_pos": Vector3(4178, 0, 20), "prereq": "f7_bell_diver",
-		"story": "Vespera holds the Floor 7 gate arena where the hymn went under. End the conductor's watch and the gate onward opens. (Preview: the full Floor 7 chain is still being written.)",
+		"giver_pos": Vector3(4178, 0, 20), "prereq": "f7_choir_patrol",
+		"story": "Vespera holds the Floor 7 gate arena where the hymn went under. End the conductor's watch and the gate onward opens.",
 		"objectives": [
 			{"type": "kill", "target": "vespera_deep_choir", "count": 1,
 				"label": "Defeat Vespera, Voice of the Deep Choir, at the gate arena",
@@ -1025,7 +1089,7 @@ static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 
 
 ## Mini-boss spawn plan [{data, pos, floor}] for a floor (Floor 4:
-## Orun; Floor 5: Vorath; Floor 6: Vey; Floor 7 preview: Thren).
+## Orun; Floor 5: Vorath; Floor 6: Vey; Floor 7: Thren).
 ## main re-crowns a fallen
 ## mini-boss on floor entry.
 static func mini_boss_plan(floor_num: int) -> Array:
@@ -1300,6 +1364,216 @@ static func wind_state_at(pos: Vector3, t: float,
 		"warn_progress": float(cycle.warn_progress),
 		"dir": best.dir,
 		"push_speed": WIND_PUSH_SPEED * strength}
+
+
+# ------------------------------------------------------------ flood hazard
+## Floor 7 flood/tide hazard (live): three rising-water zones
+## (Drowned Nave pool, east lagoon, north tide channel across the
+## gate road) flood on a staggered deterministic cycle — calm
+## shallows, then a FLOOD_WARN_SEC telegraph (bells toll, water
+## visibly rises, aqua ring + message, NO damage), then a
+## FLOOD_SEC flood whose current drags the player toward the
+## nearest dry ground while drowning ticks escalate. Fairness
+## contract, mirroring lava/wind: the flood is always telegraphed
+## first, only one zone floods at a time (offsets stagger the
+## cycle), entering mid-flood still gets a FLOOD_GRACE_SEC grace,
+## the current (FLOOD_CURRENT_SPEED) is beatable by running, a
+## jump clears it, and authored safe paths (FLOOD_SAFE_PATHS —
+## the nave pews + aisle, lagoon pearl stones, gate-road
+## causeway) negate it completely. Camps, spawn, return portal,
+## NPCs, quest objectives and the boss arena never flood
+## (validate() proves it); shallows fauna swim, by design.
+## main.gd owns presentation (rising water discs, ring, hurt).
+const FLOOD_PERIOD_SEC := 12.0  # full calm->warn->flood->recede cycle
+const FLOOD_CALM_SEC := 5.0     # safe crossing window each cycle
+const FLOOD_WARN_SEC := 2.0     # telegraph: water rises, no damage
+const FLOOD_SEC := 3.0          # drowning-current window
+const FLOOD_GRACE_SEC := 0.7    # entry grace before first tick
+const FLOOD_TICK_SEC := 0.6     # seconds between drowning ticks
+const FLOOD_TICK_DAMAGE := 10.0 # first tick; +5 per stack, capped
+const FLOOD_TICK_STEP := 5.0
+const FLOOD_TICK_CAP := 30.0
+const FLOOD_CURRENT_SPEED := 2.4  # drag toward dry ground (< run 5.2)
+const FLOOD_NEAR_M := 3.0       # "near a flood zone" warning band
+
+const FLOOD_ZONES: Array = [
+	{"id": "drowned_nave", "kind": "circle",
+		"centre": Vector3(-26, 0, -8), "radius": 10.5, "offset": 0.0},
+	{"id": "east_lagoon", "kind": "circle",
+		"centre": Vector3(30, 0, -4), "radius": 6.8, "offset": 4.0},
+	{"id": "north_tide", "kind": "capsule",
+		"a": Vector3(-20, 0, -33), "b": Vector3(12, 0, -33),
+		"radius": 2.8, "offset": 8.0},
+]
+
+## Safe paths (zone-local) laid over the flood zones: every nave
+## pew top (capsule along the bench), the nave centre aisle, a
+## pearl stepping-stone chain across the lagoon, and the raised
+## causeway where the gate road crosses the north tide channel.
+## Dressing builds the pews/stones/slab + aqua studs so the dry
+## route reads at a glance.
+const FLOOD_SAFE_PATHS: Array = [
+	{"id": "pew_w1", "kind": "capsule", "a": Vector3(-32.4, 0, -14),
+		"b": Vector3(-28.0, 0, -14), "radius": 0.95},
+	{"id": "pew_e1", "kind": "capsule", "a": Vector3(-24.0, 0, -14),
+		"b": Vector3(-19.6, 0, -14), "radius": 0.95},
+	{"id": "pew_w2", "kind": "capsule", "a": Vector3(-32.4, 0, -10.6),
+		"b": Vector3(-28.0, 0, -10.6), "radius": 0.95},
+	{"id": "pew_e2", "kind": "capsule", "a": Vector3(-24.0, 0, -10.6),
+		"b": Vector3(-19.6, 0, -10.6), "radius": 0.95},
+	{"id": "pew_w3", "kind": "capsule", "a": Vector3(-32.4, 0, -7.2),
+		"b": Vector3(-28.0, 0, -7.2), "radius": 0.95},
+	{"id": "pew_e3", "kind": "capsule", "a": Vector3(-24.0, 0, -7.2),
+		"b": Vector3(-19.6, 0, -7.2), "radius": 0.95},
+	{"id": "pew_w4", "kind": "capsule", "a": Vector3(-32.4, 0, -3.8),
+		"b": Vector3(-28.0, 0, -3.8), "radius": 0.95},
+	{"id": "pew_e4", "kind": "capsule", "a": Vector3(-24.0, 0, -3.8),
+		"b": Vector3(-19.6, 0, -3.8), "radius": 0.95},
+	{"id": "nave_aisle", "kind": "capsule", "a": Vector3(-26, 0, -16),
+		"b": Vector3(-26, 0, 2), "radius": 1.4},
+	{"id": "lagoon_stone_1", "kind": "circle",
+		"pos": Vector3(25, 0, -4), "radius": 1.8},
+	{"id": "lagoon_stone_2", "kind": "circle",
+		"pos": Vector3(28, 0, -4), "radius": 1.7},
+	{"id": "lagoon_stone_3", "kind": "circle",
+		"pos": Vector3(31, 0, -4), "radius": 1.7},
+	{"id": "lagoon_stone_4", "kind": "circle",
+		"pos": Vector3(34, 0, -4), "radius": 1.8},
+	{"id": "causeway", "kind": "circle",
+		"pos": Vector3(0, 0, -33), "radius": 3.0},
+]
+
+
+## Signed edge distance + closest point for a circle/capsule shape
+## (zone-local 2D). Negative edge = inside.
+static func _shape_edge(local: Vector2, shape: Dictionary) -> Dictionary:
+	if str(shape.kind) == "circle":
+		var c: Vector3 = shape.get("centre", shape.get("pos", Vector3.ZERO))
+		var cv := Vector2(c.x, c.z)
+		return {"edge": local.distance_to(cv) - float(shape.radius),
+			"closest": cv}
+	var a3: Vector3 = shape.a
+	var b3: Vector3 = shape.b
+	var seg := _seg_dist_2d(local, Vector2(a3.x, a3.z),
+		Vector2(b3.x, b3.z))
+	return {"edge": float(seg.dist) - float(shape.radius),
+		"closest": seg.closest}
+
+
+## Pure tide cycle for one zone at time t (seconds, any clock).
+## Returns {phase: "calm"|"warning"|"flood"|"recede", level01
+## (water height 0..1 for the rising-water visual; damage only
+## in "flood"), warn_progress, cycle_t}. Deterministic.
+static func flood_cycle(t: float, offset: float = 0.0) -> Dictionary:
+	var ct := fposmod(t + offset, FLOOD_PERIOD_SEC)
+	if ct < FLOOD_CALM_SEC:
+		return {"phase": "calm", "level01": 0.0,
+			"warn_progress": 0.0, "cycle_t": ct}
+	if ct < FLOOD_CALM_SEC + FLOOD_WARN_SEC:
+		var f := (ct - FLOOD_CALM_SEC) / FLOOD_WARN_SEC
+		return {"phase": "warning", "level01": 0.15 + 0.45 * f,
+			"warn_progress": f, "cycle_t": ct}
+	if ct < FLOOD_CALM_SEC + FLOOD_WARN_SEC + FLOOD_SEC:
+		var f2 := (ct - FLOOD_CALM_SEC - FLOOD_WARN_SEC) / FLOOD_SEC
+		return {"phase": "flood", "level01": 0.9 + 0.1 * sin(f2 * PI),
+			"warn_progress": 1.0, "cycle_t": ct}
+	var recede := FLOOD_PERIOD_SEC - FLOOD_CALM_SEC \
+		- FLOOD_WARN_SEC - FLOOD_SEC
+	var f3 := (ct - FLOOD_CALM_SEC - FLOOD_WARN_SEC - FLOOD_SEC) \
+		/ maxf(recede, 0.01)
+	return {"phase": "recede", "level01": 0.6 * (1.0 - f3),
+		"warn_progress": 0.0, "cycle_t": ct}
+
+
+## Flood state at a world position on Floor 7 at time t. Returns
+## {in_zone, on_safe_path, safe_id, near_zone, zone_id, phase,
+## level01, warn_progress, flooding (in zone, unsheltered, flood
+## phase — the only damaging state), edge_dist, push_dir (world
+## XZ unit vector toward the nearest dry ground)}. Safe paths
+## win over zones; Y is the caller's business (jumping clears).
+static func flood_state_at(pos: Vector3, t: float,
+		centre: Vector3 = FLOOR7_CENTRE) -> Dictionary:
+	var local := Vector2(pos.x - centre.x, pos.z - centre.z)
+	# Nearest zone by signed edge.
+	var best_edge := 1e9
+	var best: Dictionary = {}
+	for zone in FLOOD_ZONES:
+		var edge := float(_shape_edge(local, zone).edge)
+		if edge < best_edge:
+			best_edge = edge
+			best = zone
+	var cycle := flood_cycle(t, float(best.get("offset", 0.0))) \
+		if not best.is_empty() else flood_cycle(t)
+	# Nearest safe path + whether we stand on it.
+	var safe_id := ""
+	var safe_dist := 1e9
+	var safe_point := Vector2.ZERO
+	for safe in FLOOD_SAFE_PATHS:
+		var sh := _shape_edge(local, safe)
+		var d := local.distance_to(sh.closest)
+		if d < safe_dist:
+			safe_dist = d
+			safe_point = sh.closest
+		if float(sh.edge) <= 0.0 and safe_id == "":
+			safe_id = str(safe.id)
+	var on_safe := safe_id != ""
+	var in_zone := best_edge < 0.0
+	var push := Vector2.ZERO
+	if safe_dist > 0.05:
+		push = (safe_point - local).normalized()
+	elif in_zone:
+		var away: Vector2 = local \
+			- (_shape_edge(local, best).closest as Vector2)
+		push = away.normalized() if away.length() > 0.05 \
+			else Vector2.RIGHT
+	return {"in_zone": in_zone, "on_safe_path": on_safe,
+		"safe_id": safe_id,
+		"near_zone": not in_zone and best_edge <= FLOOD_NEAR_M,
+		"zone_id": str(best.get("id", "")) \
+			if best_edge <= FLOOD_NEAR_M else "",
+		"phase": str(cycle.phase), "level01": float(cycle.level01),
+		"warn_progress": float(cycle.warn_progress),
+		"flooding": in_zone and not on_safe \
+			and str(cycle.phase) == "flood",
+		"edge_dist": best_edge,
+		"push_dir": Vector3(push.x, 0, push.y)}
+
+
+## Pure drowning state machine. Feed the previous state ({} at
+## first), whether the player is flooding this frame (flood phase,
+## in zone, unsheltered, grounded), and delta. Returns the new
+## state plus {damage} and {phase}: "safe" | "grace" (entry
+## telegraph, no damage) | "drowning" (escalating ticks). Leaving
+## the flood resets stacks. main.gd owns presentation.
+static func flood_step(state: Dictionary, flooding: bool,
+		delta: float) -> Dictionary:
+	if not flooding:
+		return {"phase": "safe", "timer": 0.0, "tick_timer": 0.0,
+			"stacks": 0, "damage": 0.0, "entered": false}
+	var phase := str(state.get("phase", "safe"))
+	var timer := float(state.get("timer", 0.0))
+	var tick_timer := float(state.get("tick_timer", 0.0))
+	var stacks := int(state.get("stacks", 0))
+	var entered := phase == "safe"
+	if entered:
+		phase = "grace"
+		timer = 0.0
+		tick_timer = 0.0
+		stacks = 0
+	timer += delta
+	var damage := 0.0
+	if phase == "grace" and timer >= FLOOD_GRACE_SEC:
+		phase = "drowning"
+		tick_timer = FLOOD_TICK_SEC  # first tick lands at once
+	if phase == "drowning":
+		tick_timer += delta
+		while tick_timer >= FLOOD_TICK_SEC:
+			tick_timer -= FLOOD_TICK_SEC
+			damage += minf(FLOOD_TICK_CAP,
+				FLOOD_TICK_DAMAGE + FLOOD_TICK_STEP * float(stacks))
+			stacks += 1
+	return {"phase": phase, "timer": timer, "tick_timer": tick_timer,
+		"stacks": stacks, "damage": damage, "entered": entered}
 
 
 # ---------------------------------------------------------------- builders
@@ -2736,14 +3010,14 @@ static func _build_skyreef_isles(root: Node3D, centre: Vector3,
 		["← Galehaven Roost", "Kitewatch Rest →",
 			"Gate · Aureth ↑"])
 
-## Floor 7 dressing (PREVIEW): the Sunken Choir — a flooded
-## cathedral ruin. Cantor's Landing (W, sole preview settlement,
-## Neris), the Drowned Nave (W pool), Sunken Belfry (NW, Thren),
-## the Organ Steps (E), broken colonnades, weeping statues,
-## drowned cypresses, satellite flooded islets beyond the rail,
-## boss arena at the gate. Water is shallow dressing in preview:
-## causeways and pews read as the dry route, no drowning hazard
-## is armed yet (that is live-promotion work, like lava/wind).
+## Floor 7 dressing (LIVE): the Sunken Choir — a flooded
+## cathedral ruin. Cantor's Landing (W, Neris) + Tidekeeper's
+## Rest (E, Maren), the Drowned Nave (W pool), Sunken Belfry
+## (NW, Thren), the Organ Steps (E), the Drowned Stalls (SE),
+## broken colonnades, weeping statues, drowned cypresses,
+## satellite flooded islets beyond the rail, boss arena at the
+## gate. Flood zones rise on the tide cycle (FLOOD_ZONES);
+## pews, aisle, pearl stones and causeway are the dry route.
 static func _build_sunken_choir(root: Node3D, centre: Vector3,
 		colliders: Array) -> void:
 	var rng := RandomNumberGenerator.new()
@@ -3014,7 +3288,7 @@ static func _build_sunken_choir(root: Node3D, centre: Vector3,
 			rng.randf_range(2.8, 4.6), Color.WHITE, Vector3(1.6, 0.42, 1.1))
 		puff.mesh.material = _alpha(Color(0.82, 0.96, 0.96, 0.42))
 		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# Cantor's Landing (W, sole preview settlement): tents, fire,
+	# Cantor's Landing (W settlement): tents, fire,
 	# dock planks toward the nave, crates, bell shrine, banners.
 	# Neris stands at (-22, 20).
 	_tent(root, Vector3(-31, 0, 23), 0.8, Color(0.24, 0.55, 0.58))
@@ -3054,6 +3328,147 @@ static func _build_sunken_choir(root: Node3D, centre: Vector3,
 		var stripe := _box(root, pole + Vector3(1.15, 3.95, 0.02),
 			Vector3(2.3, 0.28, 0.07), gold)
 		stripe.rotation.z = 0.06
+	# Flood zones (FLOOD_ZONES): named rising-water discs main.gd
+	# animates on the tide cycle (height + opacity = telegraph),
+	# tide-gauge poles at the zone edges, aqua studs on every safe
+	# pew, pearl stepping-stones across the lagoon and the raised
+	# causeway slab where the road crosses the north tide, so the
+	# hazard and the dry route both read at a glance.
+	for zone in FLOOD_ZONES:
+		var flood_water: MeshInstance3D
+		if str(zone.kind) == "circle":
+			var zc: Vector3 = zone.centre
+			flood_water = _cyl(root, zc + Vector3(0, 0.20, 0),
+				float(zone.radius), float(zone.radius), 0.18,
+				Color.WHITE, 32)
+		else:
+			var za: Vector3 = zone.a
+			var zb: Vector3 = zone.b
+			flood_water = _box(root, (za + zb) * 0.5
+				+ Vector3(0, 0.20, 0),
+				Vector3(za.distance_to(zb) + float(zone.radius) * 2.0,
+					0.18, float(zone.radius) * 2.0), Color.WHITE)
+		flood_water.name = "FloodWater_" + str(zone.id)
+		flood_water.mesh.material = _alpha(Color(0.12, 0.62, 0.70, 0.25))
+		flood_water.cast_shadow = \
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for gauge in [Vector3(-15, 0, -8), Vector3(22, 0, -4),
+			Vector3(-20, 0, -33), Vector3(12, 0, -33)]:
+		_cyl(root, gauge + Vector3(0, 1.5, 0), 0.09, 0.12, 3.0,
+			Color(0.36, 0.29, 0.20), 7)
+		for band in 3:
+			var band_mesh := _cyl(root, gauge
+				+ Vector3(0, 0.7 + float(band) * 0.8, 0),
+				0.16, 0.16, 0.22, Color.WHITE, 8)
+			band_mesh.mesh.material = _emissive(aqua, 1.6)
+		colliders.append({"pos": centre + gauge, "radius": 0.35})
+	for safe in FLOOD_SAFE_PATHS:
+		if str(safe.id).begins_with("pew_"):
+			for endp in [safe.a, safe.b]:
+				var stud2 := _sphere(root, endp + Vector3(0, 0.95, 0),
+					0.15, Color.WHITE)
+				stud2.mesh.material = _emissive(aqua, 1.8)
+				stud2.cast_shadow = \
+					GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		elif str(safe.id).begins_with("lagoon_stone"):
+			var sp4: Vector3 = safe.pos
+			_cyl(root, sp4 + Vector3(0, 0.25, 0),
+				float(safe.radius) * 0.85, float(safe.radius) * 0.95,
+				0.5, Color(0.72, 0.76, 0.70), 14)
+			var pearl2 := _sphere(root, sp4 + Vector3(0, 0.68, 0),
+				0.18, Color.WHITE)
+			pearl2.mesh.material = _emissive(aqua, 2.0)
+	_label(root, "SAFE PEWS — HIGH GROUND", Vector3(-26, 4.8, 4.5),
+		Color(0.70, 0.98, 0.95), 0.010)
+	_label(root, "THE EAST LAGOON", Vector3(30, 7.2, -4),
+		Color(0.70, 0.98, 0.95), 0.012)
+	_label(root, "PEARL STONES — SAFE", Vector3(30, 3.6, -4),
+		Color(0.70, 0.98, 0.95), 0.010)
+	var causeway_slab := _box(root, Vector3(0, 0.16, -33),
+		Vector3(6.4, 0.22, 6.4), Color(0.66, 0.70, 0.64))
+	causeway_slab.cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for cx2 in [-2.9, 2.9]:
+		for cz2 in [-35.9, -30.1]:
+			var cstud := _sphere(root, Vector3(cx2, 0.42, cz2),
+				0.17, Color.WHITE)
+			cstud.mesh.material = _emissive(aqua, 1.9)
+	_label(root, "CAUSEWAY — SAFE IN FLOOD", Vector3(0, 4.6, -33),
+		Color(0.70, 0.98, 0.95), 0.010)
+	_label(root, "THE NORTH TIDE", Vector3(-14, 5.4, -33),
+		Color(0.70, 0.98, 0.95), 0.011)
+	# Tidekeeper's Rest (E settlement): tents, fire, dock planks
+	# north toward the lagoon, crates, banners, tide-gauge board.
+	# Maren stands at (32, 26).
+	_tent(root, Vector3(37, 0, 30), -0.7, Color(0.24, 0.55, 0.58))
+	_tent(root, Vector3(27, 0, 31), 0.6, Color(0.62, 0.72, 0.66))
+	_tent(root, Vector3(38, 0, 21), 2.2, Color(0.78, 0.68, 0.48))
+	_campfire(root, Vector3(32, 0, 26))
+	_label(root, "TIDEKEEPER'S REST", Vector3(32, 6.4, 26),
+		Color(0.75, 0.98, 0.95), 0.015)
+	for i in 7:
+		_box(root, Vector3(30.0 + rng.randf_range(-0.15, 0.15), 0.38,
+			19.0 - float(i) * 1.55), Vector3(2.6, 0.14, 1.35),
+			Color(0.42, 0.33, 0.22), rng.randf_range(-0.04, 0.04))
+	for i in 4:
+		var kp2 := Vector3(32, 0.4, 26) + Vector3(
+			rng.randf_range(-4.5, 4.5), 0, rng.randf_range(-4.5, 4.5))
+		_box(root, kp2, Vector3(0.85, 0.8, 0.85),
+			Color(0.50, 0.42, 0.30), rng.randf() * TAU)
+		colliders.append({"pos": centre + kp2, "radius": 0.6})
+	_cyl(root, Vector3(28.6, 0.55, 23.5), 0.42, 0.48, 1.1,
+		Color(0.45, 0.36, 0.26), 10)
+	for pole2 in [Vector3(28.5, 0, 22.5), Vector3(35.5, 0, 29.5)]:
+		_cyl(root, pole2 + Vector3(0, 2.6, 0), 0.07, 0.09, 5.2,
+			Color(0.36, 0.29, 0.20), 6)
+		var banner2 := _box(root, pole2 + Vector3(1.15, 4.35, 0),
+			Vector3(2.3, 1.15, 0.07), Color(0.16, 0.50, 0.55))
+		banner2.rotation.z = 0.06
+		var stripe2 := _box(root, pole2 + Vector3(1.15, 3.95, 0.02),
+			Vector3(2.3, 0.28, 0.07), gold)
+		stripe2.rotation.z = 0.06
+		colliders.append({"pos": centre + pole2, "radius": 0.4})
+	# Tide-gauge board: frame, pale board, aqua level marks.
+	var gauge_board := Vector3(34.5, 0, 23.0)
+	for sx2 in [-0.9, 0.9]:
+		_cyl(root, gauge_board + Vector3(sx2, 1.4, 0), 0.08, 0.10,
+			2.8, Color(0.36, 0.29, 0.20), 6)
+	_box(root, gauge_board + Vector3(0, 2.2, 0),
+		Vector3(2.2, 1.7, 0.12), Color(0.72, 0.76, 0.70))
+	for mark in 4:
+		var mark_mesh := _box(root, gauge_board
+			+ Vector3(-0.55 + float(mark) * 0.18,
+				1.65 + float(mark) * 0.36, 0.09),
+			Vector3(0.85, 0.13, 0.05), Color.WHITE)
+		mark_mesh.mesh.material = _emissive(aqua, 1.5)
+	colliders.append({"pos": centre + gauge_board, "radius": 0.7})
+	# The Drowned Stalls (SE): tilted market canopies, counters,
+	# crates and pearl strings over flooded ground.
+	var stalls := Vector3(38, 0, 36)
+	for stall_pos in [Vector3(33, 0, 32), Vector3(43, 0, 32),
+			Vector3(33, 0, 41), Vector3(43, 0, 41)]:
+		for px in [-1.7, 1.7]:
+			for pz in [-1.3, 1.3]:
+				_cyl(root, stall_pos + Vector3(px, 1.25, pz),
+					0.07, 0.09, 2.5, Color(0.36, 0.29, 0.20), 6)
+		var canopy := _box(root, stall_pos + Vector3(0, 2.75, 0),
+			Vector3(4.2, 0.14, 3.4),
+			Color(0.16, 0.50, 0.55) if int(stall_pos.x) < 38
+				else Color(0.62, 0.52, 0.30),
+			rng.randf_range(-0.08, 0.08))
+		canopy.rotation.z = rng.randf_range(-0.10, 0.10)
+		_box(root, stall_pos + Vector3(0, 0.55, 0.9),
+			Vector3(3.4, 1.1, 0.9), Color(0.46, 0.38, 0.27))
+		for pearl_i in 5:
+			var pstud := _sphere(root, stall_pos
+				+ Vector3(-1.6 + float(pearl_i) * 0.8, 2.35, 1.55),
+				0.11, Color.WHITE)
+			pstud.mesh.material = _emissive(aqua, 1.7)
+			pstud.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		colliders.append({"pos": centre + stall_pos, "radius": 1.6})
+	_label(root, "THE DROWNED STALLS", stalls + Vector3(0, 6.2, 0),
+		Color(0.85, 0.98, 0.95), 0.012)
 	# Boss arena at the gate: broken arch ring, hanging bells,
 	# aqua braziers.
 	for i in 12:
@@ -3079,7 +3494,7 @@ static func _build_sunken_choir(root: Node3D, centre: Vector3,
 	_label(root, "VESPERA'S ARENA", Vector3(0, 8.2, -42),
 		Color(0.70, 0.98, 0.95), 0.014)
 	_signpost(root, Vector3(4.5, 0, 30),
-		["← Cantor's Landing", "The Organ Steps →",
+		["← Cantor's Landing", "Tidekeeper's Rest →",
 			"Gate · Vespera ↑"])
 
 
@@ -3111,8 +3526,8 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			var local: Vector3 = obj.pos - centre_for_floor(int(def.floor))
 			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
 				errors.append("quest %s objective outside zone" % def.id)
-	# Live floors 2-6: full 6-quest chains. Floor 7 preview: 3.
-	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6, 6: 6, 7: 3}
+	# Live floors 2-7: full 6-quest chains.
+	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6, 6: 6, 7: 6}
 	for floor_num in [2, 3, 4, 5, 6, 7]:
 		if quest_ids_for_floor(floor_num).size() < int(min_quests[floor_num]):
 			errors.append("floor %d quest chain too short (%d)"
@@ -3318,4 +3733,96 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 		if bool(wind_state_at(spec2.pos, 0.0).in_lane):
 			errors.append("floor6 fauna %s spawns in gust lane"
 				% spec2.data.id)
+	# Flood hazard fairness: telegraph constants sane (warn window
+	# real, calm window crossable, current beatable by running),
+	# warning never floods, zones staggered so only one floods at
+	# a time, safe paths really sit on flood water and negate it,
+	# lagoon stones chain into a walkable crossing, and no spawn/
+	# camp/NPC/objective/arena/gate-road position starts flooding.
+	# Fauna is exempt by design: shallows species swim.
+	if FLOOD_WARN_SEC < 1.5 or FLOOD_CALM_SEC < 4.0 \
+			or FLOOD_GRACE_SEC < 0.5 \
+			or FLOOD_TICK_DAMAGE <= 0.0 \
+			or FLOOD_TICK_CAP < FLOOD_TICK_DAMAGE \
+			or FLOOD_CURRENT_SPEED <= 0.0 \
+			or FLOOD_CURRENT_SPEED >= 5.2 \
+			or FLOOD_CALM_SEC + FLOOD_WARN_SEC + FLOOD_SEC \
+				> FLOOD_PERIOD_SEC:
+		errors.append("flood telegraph/current constants unfair")
+	if str(flood_cycle(FLOOD_CALM_SEC + FLOOD_WARN_SEC * 0.5)
+			.phase) != "warning":
+		errors.append("flood warning phase missing")
+	var flood_peak := FLOOD_CALM_SEC + FLOOD_WARN_SEC + FLOOD_SEC * 0.5
+	if str(flood_cycle(flood_peak).phase) != "flood" \
+			or float(flood_cycle(flood_peak).level01) < 0.99:
+		errors.append("flood peak phase/level wrong")
+	for zone in FLOOD_ZONES:
+		var peak_t := flood_peak - float(zone.offset)
+		for other in FLOOD_ZONES:
+			if str(other.id) == str(zone.id):
+				continue
+			if str(flood_cycle(peak_t, float(other.offset)).phase) \
+					== "flood":
+				errors.append("flood zones %s/%s flood together"
+					% [zone.id, other.id])
+	var pew_count := 0
+	for safe in FLOOD_SAFE_PATHS:
+		if str(safe.id).begins_with("pew_"):
+			pew_count += 1
+		var mid: Vector3
+		if str(safe.kind) == "circle":
+			mid = safe.pos
+		else:
+			mid = ((safe.a as Vector3) + (safe.b as Vector3)) * 0.5
+		var on_water := false
+		for zone2 in FLOOD_ZONES:
+			if float(_shape_edge(Vector2(mid.x, mid.z), zone2).edge) \
+					< float(safe.radius):
+				on_water = true
+		if not on_water:
+			errors.append("flood safe path %s not on any zone"
+				% safe.id)
+		for probe_t in [0.5, 4.5, 8.5]:
+			var st := flood_state_at(FLOOR7_CENTRE + mid, probe_t)
+			if not bool(st.on_safe_path) or bool(st.flooding):
+				errors.append("flood safe path %s floods at t=%.1f"
+					% [safe.id, probe_t])
+	if pew_count != 8:
+		errors.append("expected 8 safe pews, found %d" % pew_count)
+	var lagoon_stones: Array = []
+	for safe2 in FLOOD_SAFE_PATHS:
+		if str(safe2.id).begins_with("lagoon_stone"):
+			lagoon_stones.append(safe2)
+	for i in lagoon_stones.size() - 1:
+		var pa: Vector3 = lagoon_stones[i].pos
+		var pb: Vector3 = lagoon_stones[i + 1].pos
+		if pa.distance_to(pb) > float(lagoon_stones[i].radius) \
+				+ float(lagoon_stones[i + 1].radius) + 0.6:
+			errors.append("lagoon stone gap between stones %d/%d"
+				% [i, i + 1])
+	var flood_safe: Array = [Vector3(0, 0, 34), Vector3(10, 0, 38),
+		Vector3(0, 0, -42), Vector3(0, 0, -50), Vector3(-23, 0, 19),
+		Vector3(32, 0, 26), Vector3(40, 0, -28), Vector3(-40, 0, -34),
+		Vector3(-34, 0, -24), Vector3(38, 0, 36)]
+	for z2 in range(-50, 36, 5):  # the whole causeway gate road
+		flood_safe.append(Vector3(0, 0, float(z2)))
+	for local3 in flood_safe:
+		var st2 := flood_state_at(FLOOR7_CENTRE + local3, 8.5)
+		if bool(st2.in_zone) and not bool(st2.on_safe_path):
+			errors.append("floor7 safe spot %s inside flood zone"
+				% str(local3))
+	for npc3 in NPCS:
+		if int(npc3.floor) == 7:
+			var st3 := flood_state_at(npc3.pos, 8.5)
+			if bool(st3.in_zone) and not bool(st3.on_safe_path):
+				errors.append("floor7 npc %s stands in flood zone"
+					% npc3.id)
+	for def3 in QUESTS:
+		if int(def3.floor) != 7:
+			continue
+		for obj3 in def3.objectives:
+			var st4 := flood_state_at(obj3.pos, 8.5)
+			if bool(st4.in_zone) and not bool(st4.on_safe_path):
+				errors.append("quest %s objective inside flood zone"
+					% def3.id)
 	return errors

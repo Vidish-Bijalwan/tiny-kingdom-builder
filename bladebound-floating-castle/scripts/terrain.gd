@@ -2508,7 +2508,9 @@ static func road_material() -> ShaderMaterial:
 ## tinted toward grass so the track melts into the terrain dirt blend.
 ## Vertices sample height() (which already carves the ruts), so the
 ## ribbon, feet and horse all agree. 1 draw call per road.
-static func build_roads(parent: Node) -> Array:
+## only_index >= 0 builds just ROADS[only_index] (boot streaming:
+## one road per deferred step in main.gd); -1 builds all.
+static func build_roads(parent: Node, only_index := -1) -> Array:
 	_ensure()
 	var made: Array = []
 	var mat: Material = road_material()
@@ -2516,7 +2518,10 @@ static func build_roads(parent: Node) -> Array:
 	var offsets := [-2.9, -2.05, -1.35, -0.78, -0.38, 0.0,
 		0.38, 0.78, 1.35, 2.05, 2.9]
 	var across := offsets.size()
-	for road in ROADS:
+	for road_i in ROADS.size():
+		if only_index >= 0 and road_i != only_index:
+			continue
+		var road: Dictionary = ROADS[road_i]
 		# Densify authored polyline to ~2.5 m steps (ruts follow curves).
 		var pts: Array = []
 		var src: Array = road.pts
@@ -3098,19 +3103,26 @@ static func world_markers() -> Array:
 ## the authored world; rebuild (spread over frames) if the player
 ## travels >400 m from its centre. Roads/river ribbon sit on it at
 ## distance instead of floating over sky.
+## row_start/row_end select a vertex-row band (boot streaming: one
+## band per deferred step in main.gd; bands share edge rows and
+## heights are deterministic, so no cracks). -1 row_end = all rows.
 static func build_distant_terrain(parent: Node,
 		centre: Vector2 = Vector2.ZERO, size_m: float = 2600.0,
-		cells: int = 130) -> MeshInstance3D:
+		cells: int = 130, row_start := 0,
+		row_end := -1) -> MeshInstance3D:
 	_ensure()
+	if row_end < 0:
+		row_end = cells
+	var rows := row_end - row_start + 1
 	var step := size_m / float(cells)
 	var n := cells + 1
 	var ox := centre.x - size_m * 0.5
 	var oz := centre.y - size_m * 0.5
 	var heights := PackedFloat32Array()
-	heights.resize(n * n)
+	heights.resize(rows * n)
 	var colors := PackedColorArray()
-	colors.resize(n * n)
-	for j in n:
+	colors.resize(rows * n)
+	for j in range(row_start, row_end + 1):
 		for i in n:
 			var wx := ox + float(i) * step
 			var wz := oz + float(j) * step
@@ -3127,31 +3139,34 @@ static func build_distant_terrain(parent: Node,
 			# 20 m triangles poking through streamed chunks on convex
 			# ridges (B2). Minimum sink 1.2 m.
 			var relief: float = info[0] - hmin
-			heights[j * n + i] = hmin - 1.2 - relief * 0.6
+			heights[(j - row_start) * n + i] = hmin - 1.2 - relief * 0.6
 			var ao := clampf(0.55 + info[0] * 0.045, 0.45, 1.0)
-			colors[j * n + i] = Color(ao, info[2], info[3], info[1])
+			colors[(j - row_start) * n + i] = Color(ao, info[2], info[3], info[1])
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var uvs := PackedVector2Array()
-	verts.resize(n * n)
-	normals.resize(n * n)
-	uvs.resize(n * n)
-	for j in n:
+	verts.resize(rows * n)
+	normals.resize(rows * n)
+	uvs.resize(rows * n)
+	for j in range(row_start, row_end + 1):
+		var jj := j - row_start
 		for i in n:
-			var idx := j * n + i
+			var idx := jj * n + i
 			verts[idx] = Vector3(ox + float(i) * step, heights[idx],
 				oz + float(j) * step)
-			var dx: float = heights[j * n + mini(i + 1, cells)] \
-				- heights[j * n + maxi(i - 1, 0)]
-			var dz: float = heights[mini(j + 1, cells) * n + i] \
-				- heights[maxi(j - 1, 0) * n + i]
+			var dx: float = heights[jj * n + mini(i + 1, cells)] \
+				- heights[jj * n + maxi(i - 1, 0)]
+			# Band-edge normals clamp inside the band (20 m cells,
+			# fogged horizon ring: seam is invisible).
+			var dz: float = heights[mini(jj + 1, rows - 1) * n + i] \
+				- heights[maxi(jj - 1, 0) * n + i]
 			normals[idx] = Vector3(-dx, 2.0 * step, -dz).normalized()
 			uvs[idx] = Vector2(ox + float(i) * step,
 				oz + float(j) * step) * 0.135
 	var indices := PackedInt32Array()
-	indices.resize(cells * cells * 6)
+	indices.resize(cells * (rows - 1) * 6)
 	var k := 0
-	for j in cells:
+	for j in rows - 1:
 		for i in cells:
 			var a := j * n + i
 			var b := a + 1

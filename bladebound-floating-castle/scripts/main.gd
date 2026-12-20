@@ -242,6 +242,12 @@ var _wind_state := {}  # Floor 6 wind hazard state (floor_zones)
 var _wind_telegraph: Node3D = null  # warning ring in a gust lane
 var _wind_near_msg_cd := 0.0
 var _wind_warn_lane := ""  # lane already warned this cycle
+var _flood_state := {}  # Floor 7 flood hazard state (floor_zones)
+var _flood_step := {}  # drowning state machine (floor_zones)
+var _flood_telegraph: Node3D = null  # warning ring in a flood zone
+var _flood_near_msg_cd := 0.0
+var _flood_warn_zone := ""  # zone already warned this cycle
+var _flood_water_nodes := {}  # zone id -> rising-water disc
 var loot: Array = []  # {node, kind, amount, vel, state, base_y}
 var xp_orbs: Array = []  # {node, amount, vel, delay}
 var xp_display := 0.0  # animated XP bar value (lags real xp, then catches up)
@@ -529,8 +535,142 @@ func _exit_tree() -> void:
 	UiKitRef.ui_sound_hook = Callable()
 
 
+# ---- Deferred world build (boot streaming) ------------------------------
+# Profiled 2026-12-20 (VM, contention-inflated ~2.3x, proportions real):
+# synchronous _ready was ~19 s VM; _build_world ~69% of it (env rounds
+# ~9.2, roads ~8.4, town props ~6.0, HUD ~2.3, chat ~2.2,
+# adventurers+villains ~2.0, grass ~1.6, enemies ~1.0 in inflated ms).
+# _ready now builds only the critical path (sky/camera/town core/
+# player/creator/dive intro + system objects); the rest is queued as
+# named steps and streamed from _process with a per-state ms budget
+# (creator/dive-intro 14, dive fade 60, playing 7), so the creator is
+# interactive almost immediately and the world finishes behind the
+# creator/dive/early play instead of on a black screen. At least one
+# step runs per frame, so coarse steps hitch once rather than stall
+# progress. Steps are NAMED callables, never lambdas (lambda capture
+# teardown crash, see _init_swarm_systems note). Priority: 0 UI,
+# 1 town/gameplay, 2 near world, 3 far/heavy. _ensure_deferred(name)
+# builds a step on demand (panel/map/chat first-open);
+# _flush_deferred_world() drains all (tests). --boot-profile prints
+# per-step timings.
+var _deferred_steps: Array = []  # [{name, fn: Callable, prio}]
+var _deferred_total := 0
+var world_build_complete := false
+var _boot_profile := false
+var _boot_mark_last := 0
+
+
+func _boot_mark(label: String) -> void:
+	if not _boot_profile:
+		return
+	var now := Time.get_ticks_msec()
+	print("[boot-phase] ", label, " +", now - _boot_mark_last,
+		"ms @", now)
+	_boot_mark_last = now
+var _forest_avoid: Array = []
+var _villain_spawn_queue: Array = []  # [[villain_data, pos], ...]
+
+
+func _defer_step(step_name: String, fn: Callable, prio := 2) -> void:
+	var step := {"name": step_name, "fn": fn, "prio": prio}
+	var at := _deferred_steps.size()
+	for i in _deferred_steps.size():
+		if int(_deferred_steps[i].prio) > prio:
+			at = i
+			break
+	_deferred_steps.insert(at, step)
+	_deferred_total += 1
+
+
+func _run_deferred_step(step: Dictionary) -> void:
+	var t0 := Time.get_ticks_msec()
+	(step.fn as Callable).call()
+	if _boot_profile:
+		print("[boot-step] ", step.name, " ",
+			Time.get_ticks_msec() - t0, "ms, ",
+			_deferred_steps.size(), " left")
+	if _deferred_steps.is_empty() and not world_build_complete:
+		world_build_complete = true
+		if _boot_profile:
+			print("[boot-step] world build complete @",
+				Time.get_ticks_msec(), "ms")
+
+
+func _ensure_deferred(step_name: String) -> void:
+	for i in _deferred_steps.size():
+		if _deferred_steps[i].name == step_name:
+			var step: Dictionary = _deferred_steps[i]
+			_deferred_steps.remove_at(i)
+			_run_deferred_step(step)
+			return
+
+
+func _flush_deferred_world() -> void:
+	while not _deferred_steps.is_empty():
+		_run_deferred_step(_deferred_steps.pop_front())
+
+
+func deferred_steps_remaining() -> int:
+	return _deferred_steps.size()
+
+
+func _stream_deferred_world(delta: float) -> void:
+	if _deferred_steps.is_empty():
+		return
+	var budget := 7.0  # playing: keep frame hitches small
+	var cap := 20.0
+	if game_state == "creator" or game_state == "dive_intro":
+		budget = 14.0  # menu sway tolerates more; load while customising
+		cap = 40.0
+	elif game_state == "dive":
+		budget = 60.0  # fade + LOADING text: the designed load screen
+		cap = 120.0
+	# Slow frames (weak GPU / software rendering) may spend a slice
+	# of the frame they already cost, up to the state cap.
+	budget = clampf(delta * 250.0, budget, cap)
+	var t0 := Time.get_ticks_msec()
+	while not _deferred_steps.is_empty():
+		_run_deferred_step(_deferred_steps.pop_front())
+		if Time.get_ticks_msec() - t0 >= budget:
+			break
+
+
+func _spawn_initial_enemies(batch: int) -> void:
+	var counts := [5, 5, 3]
+	for i in counts[batch]:
+		_spawn_enemy(false)
+	if batch == 2:
+		_spawn_enemy(true)  # Floor Boss near the gate
+
+
+func _spawn_villain_batch(batch: int) -> void:
+	var start := batch * 5
+	var end := mini(start + 5, _villain_spawn_queue.size())
+	for i in range(start, end):
+		_spawn_villain(_villain_spawn_queue[i][0],
+			_villain_spawn_queue[i][1])
+
+
+func _build_hud_deferred() -> void:
+	_build_hud()
+	_set_bars_visible(game_state == "playing")
+	call_deferred("_bake_hud_statics")
+
+
+func _build_minimap_deferred() -> void:
+	_build_minimap(hud_layer)
+	call_deferred("_bake_hud_statics")
+
+
+func _build_chat_deferred() -> void:
+	_build_chat(hud_layer)
+
+
 func _ready() -> void:
 	randomize()
+	_boot_profile = OS.get_cmdline_user_args().has("--boot-profile")
+	_boot_mark_last = Time.get_ticks_msec()
+	_boot_mark("_ready start (compile/preloads before this)")
 	perf_settings = PerfRef.load_settings()
 	render_chunks = int(perf_settings.render_chunks)
 	sim_distance = float(perf_settings.sim_distance)
@@ -539,25 +679,31 @@ func _ready() -> void:
 	_random_tick_rng.seed = 20261219
 	_build_roster()
 	_init_villages()
-	_build_world()
+	_boot_mark("roster+villages")
+	_build_world()  # core only; dressing queued as deferred steps
+	_boot_mark("world core")
 	_build_player()
-	_build_hud()
-	_build_minimap(hud_layer)
-	_build_chat(hud_layer)
+	# HUD layer exists from boot (creator/clock/survival parent to it);
+	# its contents stream in as priority-0 steps during the creator.
+	hud_layer = CanvasLayer.new()
+	add_child(hud_layer)
+	_defer_step("hud", Callable(self, "_build_hud_deferred"), 0)
+	_defer_step("minimap", Callable(self, "_build_minimap_deferred"), 0)
+	_defer_step("chat", Callable(self, "_build_chat_deferred"), 0)
 	_build_alchemy(Vector3(-7, 0, 8))
 	_build_anvil(Vector3(15.5, 0, 19.5))
 	_build_town_landmarks()
 	_build_contact_shadows()
-	_build_panels()
+	_defer_step("panels", Callable(self, "_build_panels"), 0)
 	_build_landmarks()
 	for i in 4:
 		_spawn_goblin(Vector3(-138 + i * 5.0, 0, -338 + (i % 2) * 6.0))
-	_spawn_adventurers()
+	_defer_step("adventurers", Callable(self, "_spawn_adventurers"), 1)
 	for spec in [[1, Vector3(215, 0, 128)], [3, Vector3(-238, 0, -168)],
 			[9, Vector3(308, 0, -248)], [4, Vector3(-240, 0, -222)],
 			[2, Vector3(168, 0, 182)]]:
-		_spawn_villain(VILLAIN_DATA[spec[0]], spec[1])
-	_spawn_villain(VILLAIN_DATA[0], Vector3(-430, 0, 352))
+		_villain_spawn_queue.append([VILLAIN_DATA[spec[0]], spec[1]])
+	_villain_spawn_queue.append([VILLAIN_DATA[0], Vector3(-430, 0, 352)])
 	for spec2 in [["kobold_lord", Vector3(24, 0, -52)], ["reaper", Vector3(-150, 0, 210)],
 			["skull_mask", Vector3(150, 0, -150)], ["golem", Vector3(-330, 0, 60)],
 			["arcane_lady", Vector3(520, 0, 96)], ["orc_brute", Vector3(-120, 0, -320)],
@@ -565,16 +711,30 @@ func _ready() -> void:
 			["gargoyle", Vector3(-398, 0, 300)]]:
 		for vd in VILLAIN_DATA:
 			if vd.id == spec2[0]:
-				_spawn_villain(vd, spec2[1])
+				_villain_spawn_queue.append([vd, spec2[1]])
+	for batch in 3:
+		_defer_step("villains_%d" % batch,
+			Callable(self, "_spawn_villain_batch").bind(batch), 3)
 	_set_bars_visible(false)
 	_update_objective()
-	for i in 13:
-		_spawn_enemy(false)
-	_spawn_enemy(true)  # Floor Boss near the gate
-	_build_creator()
+	for batch in 3:
+		_defer_step("enemies_%d" % batch,
+			Callable(self, "_spawn_initial_enemies").bind(batch), 1)
+	_boot_mark("player+town sync")
+	# Creator layer exists from boot (dive intro parents to it); its
+	# UI streams in first (priority -1) behind the dive intro.
+	creator_layer = CanvasLayer.new()
+	add_child(creator_layer)
+	_defer_step("creator", Callable(self, "_build_creator"), -1)
+	_boot_mark("creator queued")
 	_init_swarm_systems()
+	_boot_mark("swarm systems")
 	_show_dive_intro()
 	_show_message("Create your swordsman, then dive in.")
+	if _boot_profile:
+		print("[boot-step] _ready critical done @",
+			Time.get_ticks_msec(), "ms, ", _deferred_total,
+			" steps queued")
 
 
 func _init_swarm_systems() -> void:
@@ -586,6 +746,7 @@ func _init_swarm_systems() -> void:
 	# heap-corrupts the process at static teardown (exit 134,
 	# bisected 2026-12-20). Cleared again in _exit_tree.
 	UiKitRef.ui_sound_hook = Callable(self, "_ui_sound")
+	_boot_mark("swarm audio")
 	quests = BBQuestsRef.new()
 	# Lane T2: story depth — branching choices/flags, faction standing,
 	# named-NPC schedules + dialogue trees (scripts/story.gd).
@@ -593,10 +754,12 @@ func _init_swarm_systems() -> void:
 	add_child(story)
 	quests.bind_story(story)
 	quests.set_time_of_day(time_of_day)
-	story.spawn_named_npcs(self, time_of_day)
+	_defer_step("story_npcs",
+		Callable(self, "_spawn_story_npcs"), 1)
 	story.dialogue_action.connect(_story_action)
 	story.choice_applied.connect(_story_choice)
 	story.sync_pending_choices(quests)
+	_boot_mark("swarm quests/story/npcs")
 	weather = BBWeatherRef.new()
 	# Lane N3 accessibility: loads user://accessibility.cfg, builds the
 	# subtitle overlay, captions audio cues (barks/bell/thunder/jingles).
@@ -616,6 +779,7 @@ func _init_swarm_systems() -> void:
 	clock_hud = BBWorldCalendarRef.build_clock_hud(hud_layer,
 		{"y_offset": 134.0, "width": 330.0, "height": 104.0})
 	clock_hud.set_calendar(calendar, weather.current, floor_num)
+	_boot_mark("swarm weather/a11y/calendar/clock")
 	achievements = BBAchievementsRef.new()
 	# Lane N2 content pack: mini-bosses (villain-shaped, telegraphed
 	# abilities armed in _villain_ability), 8 lore plaques
@@ -623,22 +787,16 @@ func _init_swarm_systems() -> void:
 	# labels: clutter + draw calls), bounty board for today. The 12 side
 	# quests + 3 bounties already merge into BBQuests.all_quests(); they
 	# become playable via the quest-giver [E] interact below.
-	ContentPackRef.spawn_mini_bosses(
-		func(d, pos): return _spawn_villain(d, pos))
-	for plaque in ContentPackRef.plaques():
-		var pp: Vector3 = plaque.pos
-		pp.y = 0.0 if pp.x > 620.0 else Terrain.height(pp.x, pp.z)
-		_build_plaque(pp, {"name": plaque.title, "lore": plaque.body})
 	_bounty_day = calendar.day_of_year()
-	quests.refresh_bounty_board(_bounty_day)
-	_chat_system("Bounty board refreshed — %d posters today. Quest log [J]."
-		% quests.bounty_board().size())
+	_defer_step("content_pack",
+		Callable(self, "_spawn_content_pack"), 3)
 	if water_fx:
 		water_fx.setup({"audio": audio, "environment": environment_ref,
 			"camera": camera})
 	_update_env_context(0.5, true)
 	rain_particles = weather.build_rain_particles()
 	add_child(rain_particles)
+	_boot_mark("swarm content-queue/water/rain")
 	ui_layer = CanvasLayer.new()
 	ui_layer.layer = 9
 	add_child(ui_layer)
@@ -646,42 +804,23 @@ func _init_swarm_systems() -> void:
 	fps_widget.position = Vector2(14, 640)
 	fps_widget.visible = false
 	ui_layer.add_child(fps_widget)
-	shop_screen = BBShopScreenRef.new()
-	ui_layer.add_child(shop_screen)
-	shop_screen.transaction.connect(func(r):
-		if quests and bool(r.get("ok", false)) \
-				and str(r.get("action", "")) == "buy":
-			_quest_events(quests.on_collect(str(r.get("item_id", "")),
-				int(r.get("qty", 1))))
-		_update_hud())
-	shop_screen.closed.connect(func(_v): _refresh_panel_hud())
-	crafting_screen = BBCraftingScreen.new()
-	add_child(crafting_screen)
-	crafting_screen.free_brew_requested.connect(_on_free_brew)
-	crafting_screen.closed.connect(func(): _refresh_panel_hud(); _update_hud())
-	crafting_screen.upgraded.connect(func(_t, _n):
-		_train_skill("craft")
-		_update_hud())
+	_defer_step("shop_screen",
+		Callable(self, "_build_shop_screen"), 0)
+	_defer_step("crafting_screen",
+		Callable(self, "_build_crafting_screen"), 0)
 	skill_tree = BBSkillTreeRef.new(level)
 	skill_mods = skill_tree.modifiers()
 	skill_tree.modifiers_changed.connect(func(m): skill_mods = m; _apply_character_stats())
-	skill_tree_screen = skill_tree.make_screen({
-		"close": func(): _refresh_panel_hud(),
-		"slots": func(): _show_skill_slots()})
-	skill_tree_screen.visible = false
-	ui_layer.add_child(skill_tree_screen)
+	_defer_step("skill_tree_screen",
+		Callable(self, "_build_skill_tree_screen"), 0)
 	# Lane V1: skill slots/mastery panel, tabbed with the skill tree on [K].
 	skill_slots = BBSkillSlotsRef.new(level)
 	slot_mods = skill_slots.modifiers()
 	skill_slots.modifiers_changed.connect(func(m):
 		slot_mods = m
 		_apply_character_stats())
-	skill_slots_screen = skill_slots.make_screen({
-		"close": func(): _refresh_panel_hud(),
-		"tree": func(): _show_skill_tree(),
-		"changed": func(): _update_hud()})
-	skill_slots_screen.visible = false
-	ui_layer.add_child(skill_slots_screen)
+	_defer_step("skill_slots_screen",
+		Callable(self, "_build_skill_slots_screen"), 0)
 	# Lane R3: housing + social state; panels built on open.
 	housing = BBHousingRef.new()
 	social = BBSocialRef.new()
@@ -705,12 +844,8 @@ func _init_swarm_systems() -> void:
 	# grapple anchors, updrafts, boat, carts) + HUD chip + glider.
 	traversal = TraversalRef.new()
 	add_child(traversal)
-	traversal.build_world(
-		func(x: float, z: float) -> float: return Terrain.height(x, z),
-		Terrain.LAKE_WATER_Y)
-	colliders.append_array(traversal.colliders)
-	traversal.build_hud(hud_layer)
-	glider_node = traversal.build_glider(player)
+	_defer_step("traversal_world",
+		Callable(self, "_build_traversal_world"), 1)
 	_chat_system("Main menu [Tab] · Quest log [J] · Standing & story [Y] · Stall [B] · Trade contract [T] · Pause [Esc] · Help [F1]")
 	_chat_system("Skills [K]: 12 skill slots — equipped skills train by use to 1000 mastery; tab to the skill tree")
 	_chat_system("Traversal: climb handhold cliffs [W] · glider [V] · grapple [X] · horse [H] · boat/cart/shrines [E]")
@@ -721,8 +856,8 @@ func _init_swarm_systems() -> void:
 	survival = BBSurvivalRef.new()
 	add_child(survival)
 	survival.build_hud(hud_layer)
-	survival.build_world(self,
-		func(x: float, z: float) -> float: return Terrain.height(x, z))
+	_defer_step("survival_world",
+		Callable(self, "_build_survival_world"), 1)
 	for starter in [["bread_loaf", 2], ["apple_sky", 1], ["antidote", 1],
 			["splint", 1], ["bedroll", 1]]:
 		if int(inventory.get(starter[0], 0)) <= 0:
@@ -731,6 +866,75 @@ func _init_swarm_systems() -> void:
 	_init_pvp()  # Lane U2 (after hud/ui layers + adventurers exist)
 	_init_party()  # Lane V2 party/raid/Switch
 	call_deferred("_bake_hud_statics")  # perf: static HUD -> textures
+
+
+func _spawn_story_npcs() -> void:
+	story.spawn_named_npcs(self, time_of_day)
+
+
+func _spawn_content_pack() -> void:
+	ContentPackRef.spawn_mini_bosses(
+		func(d, pos): return _spawn_villain(d, pos))
+	for plaque in ContentPackRef.plaques():
+		var pp: Vector3 = plaque.pos
+		pp.y = 0.0 if pp.x > 620.0 else Terrain.height(pp.x, pp.z)
+		_build_plaque(pp, {"name": plaque.title, "lore": plaque.body})
+	quests.refresh_bounty_board(_bounty_day)
+	_chat_system("Bounty board refreshed — %d posters today. Quest log [J]."
+		% quests.bounty_board().size())
+
+
+func _build_shop_screen() -> void:
+	shop_screen = BBShopScreenRef.new()
+	ui_layer.add_child(shop_screen)
+	shop_screen.transaction.connect(func(r):
+		if quests and bool(r.get("ok", false)) \
+				and str(r.get("action", "")) == "buy":
+			_quest_events(quests.on_collect(str(r.get("item_id", "")),
+				int(r.get("qty", 1))))
+		_update_hud())
+	shop_screen.closed.connect(func(_v): _refresh_panel_hud())
+
+
+func _build_crafting_screen() -> void:
+	crafting_screen = BBCraftingScreen.new()
+	add_child(crafting_screen)
+	crafting_screen.free_brew_requested.connect(_on_free_brew)
+	crafting_screen.closed.connect(func(): _refresh_panel_hud(); _update_hud())
+	crafting_screen.upgraded.connect(func(_t, _n):
+		_train_skill("craft")
+		_update_hud())
+
+
+func _build_skill_tree_screen() -> void:
+	skill_tree_screen = skill_tree.make_screen({
+		"close": func(): _refresh_panel_hud(),
+		"slots": func(): _show_skill_slots()})
+	skill_tree_screen.visible = false
+	ui_layer.add_child(skill_tree_screen)
+
+
+func _build_skill_slots_screen() -> void:
+	skill_slots_screen = skill_slots.make_screen({
+		"close": func(): _refresh_panel_hud(),
+		"tree": func(): _show_skill_tree(),
+		"changed": func(): _update_hud()})
+	skill_slots_screen.visible = false
+	ui_layer.add_child(skill_slots_screen)
+
+
+func _build_traversal_world() -> void:
+	traversal.build_world(
+		func(x: float, z: float) -> float: return Terrain.height(x, z),
+		Terrain.LAKE_WATER_Y)
+	colliders.append_array(traversal.colliders)
+	traversal.build_hud(hud_layer)
+	glider_node = traversal.build_glider(player)
+
+
+func _build_survival_world() -> void:
+	survival.build_world(self,
+		func(x: float, z: float) -> float: return Terrain.height(x, z))
 
 
 func _mod(key: String) -> float:
@@ -840,6 +1044,8 @@ func _trade_contract_key() -> void:
 
 
 func _open_crafting(mode: String, spot: Dictionary = {}) -> void:
+	_ensure_deferred("crafting_screen")
+	_ensure_deferred("panels")
 	if not crafting_screen:
 		return
 	_economy_daily_tick()
@@ -968,13 +1174,14 @@ func _build_world() -> void:
 	# Terrain heightfield replaces the floating-island disc/cone.
 
 	# Grass partial swap (round 4): 3,200 kit tufts + 3,400 SimpleGrass
-	# textured tufts = 6,600 combined (<= 7,000 budget).
-	var grass_avoid: Array = [Rect2(-3.4, -80, 6.8, 130),
-		{"pos": Vector3(0, 0, 16), "radius": 9.0}]
-	WV.grass_field(self, Vector3.ZERO, WORLD_RADIUS - 3.0, 3200, 7, grass_avoid)
-	call_deferred("_build_textured_grass")  # SimpleGrass singleton needs root ready
+	# textured tufts = 6,600 combined (<= 7,000 budget). Streamed:
+	# ground cover pops in during the creator, town core first.
+	_defer_step("grass_kit", Callable(self, "_build_grass_kit"), 1)
+	_defer_step("grass_textured",
+		Callable(self, "_build_textured_grass"), 1)
 
 	# Dirt path from spawn plaza to the boss gate.
+	_boot_mark("world env/sky/camera")
 	WV.path_strip(self, Vector3(0, 0, 30), Vector3(0, 0, -76), 5.0)
 	WV.plaza_disc(self, Vector3(0, 0, 16), 8.0)
 
@@ -993,22 +1200,35 @@ func _build_world() -> void:
 	for entry in town:
 		_build_house(entry[0], entry[1], entry[2], entry[3], entry[4])
 
-	_build_props()
-	Terrain.build_distant_terrain(self)
+	# Town props: 27 glTF loads, streamed in 3 ranges (plaza first).
+	_defer_step("props_a",
+		Callable(self, "_build_props_range").bind(0, 9), 1)
+	_defer_step("props_b",
+		Callable(self, "_build_props_range").bind(9, 18), 1)
+	_defer_step("props_c",
+		Callable(self, "_build_props_range").bind(18, 99), 1)
+	_boot_mark("world path/plaza/houses")
+	for band in 4:
+		_defer_step("distant_terrain_%d" % band,
+			Callable(self, "_build_distant_terrain").bind(band), 2)
 	# E2 water: river/lake presets + authored dressing (waterfall, hot
 	# spring, foam rocks, wet bands, reflections, ice, puddles, life).
 	# setup() runs again in _init_swarm_systems once audio exists.
 	water_fx = WaterFxRef.new()
 	add_child(water_fx)
 	water_fx.setup({"environment": environment_ref, "camera": camera})
-	water_fx.apply_river(Terrain.build_river(self))
-	water_fx.apply_lake(Terrain.build_lake(self))
-	colliders.append_array(water_fx.build_all(self))
-	Terrain.build_roads(self)
+	_defer_step("water_dressing",
+		Callable(self, "_build_water_dressing"), 2)
+	# Roads: one step per authored road (was the single biggest
+	# synchronous block after the env rounds).
+	for road_i in Terrain.ROADS.size():
+		_defer_step("road_%d" % road_i,
+			Callable(self, "_build_road_deferred").bind(road_i), 3)
 	colliders.append_array(Terrain.build_bridges(self))
 	var caves := Terrain.build_caves(self)
 	colliders.append_array(caves.colliders)
 	cave_lights = caves.lights
+	_boot_mark("world distant/water-setup/bridges/caves")
 	_build_env_terrain()
 
 	# The gate to Floor 2, guarded by the boss.
@@ -1053,29 +1273,143 @@ func _build_world() -> void:
 		return Terrain.height(x, z)
 	# height_fn now passed: unique trees were planted at y=0 while
 	# Quaternius used terrain height, so edge trees could float/sink.
-	colliders.append_array(WV.scatter_forest(self, Vector3.ZERO,
-		WORLD_RADIUS - 4.0, 42, 0.60, avoid, 0.88, "", height_fn))
-	colliders.append_array(ExternalAssetsRef.scatter_nature(self,
-		Vector3.ZERO, WORLD_RADIUS - 6.0, 4242, 0.16, avoid, height_fn))
-	ExternalAssetsRef.scatter_undergrowth(self, Vector3.ZERO,
-		WORLD_RADIUS - 6.0, 420, 5151, avoid, height_fn)
-	ExternalAssetsRef.scatter_mushrooms(self, Vector3(0, 0, -34), 46.0,
-		90, 6161, false, avoid, height_fn)
-	# Twisted-tree hero landmark by the plaza approach (collider added).
-	var twisted_pos := Vector3(-26, 0, 34)
-	twisted_pos.y = Terrain.height(twisted_pos.x, twisted_pos.z)
-	ExternalAssetsRef.twisted_tree(self, twisted_pos, 0.85, 0.7)
-	colliders.append({"pos": twisted_pos, "radius": 1.1})
-	WV.scatter_meadow_flowers(self, Vector3.ZERO, WORLD_RADIUS - 6.0, 500, 11, avoid)
-	_build_floor_edge_and_tower()
-	colliders.append_array(WV.scatter_rocks(self, Vector3.ZERO,
-		WORLD_RADIUS - 6.0, 26, 13))
+	# Scatter streams in (forest ring first, undergrowth after).
+	_forest_avoid = avoid
+	_defer_step("forest_scatter",
+		Callable(self, "_build_forest_scatter"), 2)
+	_defer_step("undergrowth",
+		Callable(self, "_build_undergrowth"), 2)
+	_defer_step("floor_edge",
+		Callable(self, "_build_floor_edge_and_tower"), 2)
 	clouds = WV.cloud_bank(self)
 	WV.hero_tree(self, Vector3(-38, 0, 34), 1.3, 5)
 	WV.hero_tree(self, Vector3(40, 0, -30), 1.1, 9)
 	WV.fireflies(self, Vector3(0, 1.2, 0), 60.0, 60)
 	WV.pollen(self, Vector3(0, 1.0, 10), 50.0, 50)
+	_boot_mark("world gate/scatter-queue/clouds/heroes")
 	_build_env_lanes(avoid, height_fn)
+	_boot_mark("world env lanes core (elements/ecosystem)")
+
+
+# ---- Deferred world-build steps (boot streaming) ------------------------
+
+func _build_distant_terrain(band: int) -> void:
+	var edges := [0, 33, 66, 98, 130]
+	Terrain.build_distant_terrain(self, Vector2.ZERO, 2600.0, 130,
+		edges[band], edges[band + 1])
+
+
+func _build_grass_kit() -> void:
+	var grass_avoid: Array = [Rect2(-3.4, -80, 6.8, 130),
+		{"pos": Vector3(0, 0, 16), "radius": 9.0}]
+	WV.grass_field(self, Vector3.ZERO, WORLD_RADIUS - 3.0, 3200, 7,
+		grass_avoid)
+
+
+func _build_water_dressing() -> void:
+	water_fx.apply_river(Terrain.build_river(self))
+	water_fx.apply_lake(Terrain.build_lake(self))
+	colliders.append_array(water_fx.build_all(self))
+	# Water dressing culling (MultiMesh pools keep origin-free ranges).
+	var wstack: Array = [water_fx]
+	while not wstack.is_empty():
+		var wnode: Node = wstack.pop_back()
+		for child in wnode.get_children():
+			wstack.append(child)
+		if wnode is MeshInstance3D:
+			(wnode as MeshInstance3D).visibility_range_end = 220.0
+			(wnode as MeshInstance3D).visibility_range_end_margin = 16.0
+
+
+func _build_road_deferred(road_i: int) -> void:
+	Terrain.build_roads(self, road_i)
+
+
+func _build_forest_scatter() -> void:
+	var height_fn := func(x: float, z: float) -> float:
+		return Terrain.height(x, z)
+	colliders.append_array(WV.scatter_forest(self, Vector3.ZERO,
+		WORLD_RADIUS - 4.0, 42, 0.60, _forest_avoid, 0.88, "",
+		height_fn))
+	colliders.append_array(ExternalAssetsRef.scatter_nature(self,
+		Vector3.ZERO, WORLD_RADIUS - 6.0, 4242, 0.16, _forest_avoid,
+		height_fn))
+
+
+func _build_undergrowth() -> void:
+	var height_fn := func(x: float, z: float) -> float:
+		return Terrain.height(x, z)
+	ExternalAssetsRef.scatter_undergrowth(self, Vector3.ZERO,
+		WORLD_RADIUS - 6.0, 420, 5151, _forest_avoid, height_fn)
+	ExternalAssetsRef.scatter_mushrooms(self, Vector3(0, 0, -34), 46.0,
+		90, 6161, false, _forest_avoid, height_fn)
+	# Twisted-tree hero landmark by the plaza approach (collider added).
+	var twisted_pos := Vector3(-26, 0, 34)
+	twisted_pos.y = Terrain.height(twisted_pos.x, twisted_pos.z)
+	ExternalAssetsRef.twisted_tree(self, twisted_pos, 0.85, 0.7)
+	colliders.append({"pos": twisted_pos, "radius": 1.1})
+	WV.scatter_meadow_flowers(self, Vector3.ZERO, WORLD_RADIUS - 6.0,
+		500, 11, _forest_avoid)
+	colliders.append_array(WV.scatter_rocks(self, Vector3.ZERO,
+		WORLD_RADIUS - 6.0, 26, 13))
+
+
+## One env-round category per deferred step (build_part in
+## env_round*.gd); the node is created on part 0, colliders and
+## summary land on the final part.
+func _build_env_round_part(round_i: int, part: int) -> void:
+	var node: Node = null
+	match round_i:
+		2:
+			if not env_round2:
+				env_round2 = EnvRound2Ref.new()
+				add_child(env_round2)
+			node = env_round2
+		3:
+			if not env_round3:
+				env_round3 = EnvRound3Ref.new()
+				add_child(env_round3)
+			node = env_round3
+		4:
+			if not env_round4:
+				env_round4 = EnvRound4Ref.new()
+				add_child(env_round4)
+			node = env_round4
+	colliders.append_array(node.build_part(part))
+	if part == int(node.BUILD_PARTS) - 1:
+		match round_i:
+			2:
+				env_round2_counts = node.summary()
+			3:
+				env_round3_counts = node.summary()
+			4:
+				env_round4_counts = node.summary()
+
+
+func _populate_ecosystem_biomes() -> void:
+	var eco_height_fn := func(x: float, z: float) -> float:
+		return Terrain.height_cached(x, z)
+	var forest_pop: Dictionary = ecosystem.populate(Vector3(322, 0, 318),
+		46.0, "forest", "spring", 6161,
+		{"height_fn": eco_height_fn, "density": 0.4})
+	colliders.append_array(forest_pop.get("colliders", []))
+	var mountain_pop: Dictionary = ecosystem.populate(
+		Vector3(-468, 0, 242), 42.0, "mountain", "spring", 7272,
+		{"height_fn": eco_height_fn, "density": 0.4})
+	colliders.append_array(mountain_pop.get("colliders", []))
+	var cave_pop: Dictionary = ecosystem.populate(Vector3(152, 0, -118),
+		30.0, "cave", "spring", 8383,
+		{"height_fn": eco_height_fn, "density": 0.4})
+	colliders.append_array(cave_pop.get("colliders", []))
+	# Critter parts cull at 65 m, same as the core meadow/shore pass.
+	var estack: Array = [ecosystem]
+	while not estack.is_empty():
+		var enode: Node = estack.pop_back()
+		for child in enode.get_children():
+			estack.append(child)
+		if enode is MeshInstance3D:
+			(enode as MeshInstance3D).visibility_range_end = 65.0
+			(enode as MeshInstance3D).visibility_range_end_margin = 8.0
 
 
 # ---- Enterable houses -------------------------------------------------------
@@ -1183,16 +1517,8 @@ func _build_env_lanes(avoid: Array, height_fn: Callable) -> void:
 		if node is GeometryInstance3D and node.get_parent() \
 				and str(node.get_parent().name).begins_with("Fire_"):
 			(node as GeometryInstance3D).visibility_range_end = 110.0
-	# Water dressing culling (MultiMesh pools keep origin-free ranges).
-	if water_fx:
-		var wstack: Array = [water_fx]
-		while not wstack.is_empty():
-			var wnode: Node = wstack.pop_back()
-			for child in wnode.get_children():
-				wstack.append(child)
-			if wnode is MeshInstance3D:
-				(wnode as MeshInstance3D).visibility_range_end = 220.0
-				(wnode as MeshInstance3D).visibility_range_end_margin = 16.0
+	# Water dressing culling lives in _build_water_dressing now (the
+	# dressing itself streams in after this core pass).
 	# E4 ecosystem: town meadow + Mirror Lake shore, vine-dressed ruins.
 	ecosystem = EcosystemRef.new()
 	add_child(ecosystem)
@@ -1232,38 +1558,22 @@ func _build_env_lanes(avoid: Array, height_fn: Callable) -> void:
 		_show_message("Harvested %s x%d" % [
 			str(result.get("item", "herbs")).replace("_", " "),
 			int(result.get("yield", 1))]))
-	# Lane R1 environment round 2: 91 authored sites (terrain/ground/
-	# water/elements/vegetation), distance-culled MultiMesh batches.
-	env_round2 = EnvRound2Ref.new()
-	add_child(env_round2)
-	colliders.append_array(env_round2.build())
-	env_round2_counts = env_round2.summary()
-	# Lane S1 environment round 3: 78 authored sites (terrain/ground/
-	# water/weather/vegetation/sky/particles/bird audio), culled.
-	env_round3 = EnvRound3Ref.new()
-	add_child(env_round3)
-	colliders.append_array(env_round3.build())
-	env_round3_counts = env_round3.summary()
-	# Lane T1 environment round 4: final 127 ENVIRONMENT-500 items
-	# (126 authored sites/drivers in env_round4.gd, culled) plus #344
-	# ecosystem catalog flipped below by populating the remaining
-	# forest/mountain/cave biomes (meadow+shore already live above).
-	var forest_pop: Dictionary = ecosystem.populate(Vector3(322, 0, 318),
-		46.0, "forest", season0, 6161,
-		{"height_fn": eco_height_fn, "density": 0.4})
-	colliders.append_array(forest_pop.get("colliders", []))
-	var mountain_pop: Dictionary = ecosystem.populate(
-		Vector3(-468, 0, 242), 42.0, "mountain", season0, 7272,
-		{"height_fn": eco_height_fn, "density": 0.4})
-	colliders.append_array(mountain_pop.get("colliders", []))
-	var cave_pop: Dictionary = ecosystem.populate(Vector3(152, 0, -118),
-		30.0, "cave", season0, 8383,
-		{"height_fn": eco_height_fn, "density": 0.4})
-	colliders.append_array(cave_pop.get("colliders", []))
-	env_round4 = EnvRound4Ref.new()
-	add_child(env_round4)
-	colliders.append_array(env_round4.build())
-	env_round4_counts = env_round4.summary()
+	# Env rounds 2/3/4 + far ecosystem biomes: the heaviest dressing
+	# in the old synchronous _ready, streamed last (priority 3).
+	# Lane R1 round 2: 91 authored sites; S1 round 3: 78 sites;
+	# T1 round 4: final 127 ENVIRONMENT-500 items (126 sites) plus
+	# #344 forest/mountain/cave biomes (meadow+shore live above).
+	for part in EnvRound2Ref.BUILD_PARTS:
+		_defer_step("env_round2_%d" % part,
+			Callable(self, "_build_env_round_part").bind(2, part), 3)
+	for part in EnvRound3Ref.BUILD_PARTS:
+		_defer_step("env_round3_%d" % part,
+			Callable(self, "_build_env_round_part").bind(3, part), 3)
+	_defer_step("ecosystem_biomes",
+		Callable(self, "_populate_ecosystem_biomes"), 3)
+	for part in EnvRound4Ref.BUILD_PARTS:
+		_defer_step("env_round4_%d" % part,
+			Callable(self, "_build_env_round_part").bind(4, part), 3)
 
 
 ## Lane S1: consume the 12 E1 partial data APIs at the player (2 Hz).
@@ -2035,7 +2345,7 @@ func _build_floor_zone(n: int) -> Dictionary:
 	# Terrain pad at floor offset is flat y=0.
 	_box(root, Vector3(0, 0.03, -8), Vector3(5, 0.06, 92), Color(0.42, 0.34, 0.23))
 	# Lane W1: floors 2-7 get authored dressing (floor_zones.gd; Floor 7
-	# Sunken Choir is preview) instead of the generic scatter below.
+	# Sunken Choir is live) instead of the generic scatter below.
 	var authored := n in [2, 3, 4, 5, 6, 7]
 	# Trees / rocks / crystals dressing.
 	var rng := RandomNumberGenerator.new()
@@ -2081,7 +2391,7 @@ func _build_floor_zone(n: int) -> Dictionary:
 		4: ["Fernshade Lodge", "Vinebridge Rest House"],
 		5: ["Cinderwatch Lodge", "Caldera Rest House"],
 		6: ["Galehaven Lodge", "Skyreef Rest House"],
-		7: ["Cantor's Landing Lodge", "Sunken Choir Rest House"]}
+		7: ["Cantor's Landing Lodge", "Tidekeeper's Rest House"]}
 	var hn: Array = house_names.get(n, ["House", "Rest House"])
 	_build_house(hn[0], centre + Vector3(-18, 0, 26), 0.6,
 		Color(0.78, 0.68, 0.54), palette.tree.darkened(0.25))
@@ -2162,6 +2472,9 @@ func _clear_enemies() -> void:
 
 
 func _enter_floor(n: int) -> void:
+	# Boot streaming: never carry floor-1 dressing/enemy steps
+	# across a portal transit (teleport-rush edge case).
+	_flush_deferred_world()
 	_lava_state = {}
 	if _lava_telegraph and is_instance_valid(_lava_telegraph):
 		_lava_telegraph.queue_free()
@@ -2171,6 +2484,13 @@ func _enter_floor(n: int) -> void:
 	if _wind_telegraph and is_instance_valid(_wind_telegraph):
 		_wind_telegraph.queue_free()
 	_wind_telegraph = null
+	_flood_state = {}
+	_flood_step = {}
+	_flood_warn_zone = ""
+	_flood_water_nodes = {}
+	if _flood_telegraph and is_instance_valid(_flood_telegraph):
+		_flood_telegraph.queue_free()
+	_flood_telegraph = null
 	# Portal transit auto-dismisses the VICTORY battle-results panel
 	# (and any menu page): it pauses the tree and covered the new
 	# floor's vista after transit (QA Floor 2/3 shots).
@@ -2233,7 +2553,7 @@ func _enter_floor(n: int) -> void:
 		if not live:
 			_spawn_villain(spec.data, spec.pos)
 	# Floor-zone mini-bosses (Floor 4: Orun; Floor 5: Vorath;
-	# Floor 6: Vey; Floor 7 preview: Thren) — re-crown
+	# Floor 6: Vey; Floor 7: Thren) — re-crown
 	# rule as content-pack mini-bosses, no duplicates while live.
 	for spec in FloorZonesRef.mini_boss_plan(n):
 		var live2 := false
@@ -2384,6 +2704,102 @@ func _update_wind_hazard(delta: float) -> void:
 		_vfx_particles(player.position + Vector3(0, 1.0, 0),
 			Color(0.65, 0.97, 1.0), "res://assets/vfx/light_01.png",
 			4, 1.4, 0.3, 50.0, dir, Vector3.ZERO, 0.4)
+
+
+## Floor 7 flood/tide hazard: telegraphed rising water. The nave,
+## lagoon and north tide channel flood on a staggered cycle
+## (floor_zones.FLOOD_ZONES): the warning phase raises the water
+## disc and shows an aqua ring + message with NO damage; the
+## flood phase drags the player toward the nearest dry ground
+## and drowning ticks escalate via _hurt_player. Safe pews, the
+## nave aisle, lagoon pearl stones and the causeway negate it,
+## bracing cuts the current, and a jump clears the water.
+func _update_flood_hazard(delta: float) -> void:
+	_flood_near_msg_cd = maxf(0.0, _flood_near_msg_cd - delta)
+	if floor_num != 7 or dead or not player:
+		return
+	# Rising-water visuals: one named disc per zone, height and
+	# opacity follow the deterministic tide cycle.
+	if _flood_water_nodes.is_empty():
+		for zone in FloorZonesRef.FLOOD_ZONES:
+			var node := find_child("FloodWater_" + str(zone.id),
+				true, false)
+			if node:
+				_flood_water_nodes[str(zone.id)] = node
+	for zone in FloorZonesRef.FLOOD_ZONES:
+		var water: Node3D = _flood_water_nodes.get(str(zone.id))
+		if not (water and is_instance_valid(water)):
+			continue
+		var cycle: Dictionary = FloorZonesRef.flood_cycle(elapsed,
+			float(zone.offset))
+		var level := float(cycle.level01)
+		water.position.y = 0.20 + level * 0.62
+		var mat := (water as MeshInstance3D).mesh.material \
+			as StandardMaterial3D
+		if mat:
+			var col := mat.albedo_color
+			col.a = 0.22 + level * 0.45
+			mat.albedo_color = col
+	var centre: Vector3 = floor_zones.get(7, {}).get("center",
+		FloorZonesRef.FLOOR7_CENTRE)
+	var at: Dictionary = FloorZonesRef.flood_state_at(player.position,
+		elapsed, centre)
+	_flood_state = at
+	var airborne := not grounded and player.position.y > 0.55
+	var flooding := bool(at.flooding) and not airborne
+	_flood_step = FloorZonesRef.flood_step(_flood_step, flooding, delta)
+	if not bool(at.in_zone) or bool(at.on_safe_path):
+		if _flood_telegraph and is_instance_valid(_flood_telegraph):
+			_flood_telegraph.finish()
+			_flood_telegraph = null
+		_flood_warn_zone = ""
+		if bool(at.near_zone) and _flood_near_msg_cd <= 0.0:
+			_flood_near_msg_cd = 6.0
+			_show_message("Flood water ahead — cross on the pews, pearl stones or causeway.")
+		return
+	var phase := str(at.phase)
+	if phase == "calm" or phase == "recede":
+		if _flood_telegraph and is_instance_valid(_flood_telegraph):
+			_flood_telegraph.finish()
+			_flood_telegraph = null
+		_flood_warn_zone = ""
+		return
+	# Warning / flood: telegraph ring rides the player, closing
+	# through the rising-water grace, then held while it floods.
+	if not (_flood_telegraph and is_instance_valid(_flood_telegraph)):
+		_flood_telegraph = EnemyAIRef.telegraph(self,
+			player.position + Vector3(0, 0.05, 0), 1.9,
+			Color(0.35, 0.95, 0.90))
+	_flood_telegraph.position = player.position + Vector3(0, 0.05, 0)
+	if phase == "warning":
+		_flood_telegraph.set_progress(clampf(
+			float(at.warn_progress), 0.0, 1.0))
+		if _flood_warn_zone != str(at.zone_id):
+			_flood_warn_zone = str(at.zone_id)
+			_show_message("Tide rising — get onto a pew or the causeway!")
+			_play_sfx("hurt", 0.5)
+		return
+	if str(_flood_step.phase) == "grace":
+		_flood_telegraph.set_progress(clampf(
+			float(_flood_step.timer) / FloorZonesRef.FLOOD_GRACE_SEC,
+			0.0, 1.0))
+	else:
+		_flood_telegraph.set_progress(1.0)
+		hurt_flash_alpha = maxf(hurt_flash_alpha, 0.26)
+	if bool(_flood_step.get("entered", false)):
+		_show_message("The flood takes hold — swim for a pew!")
+	var push: Vector3 = at.get("push_dir", Vector3.ZERO)
+	if push.length() < 0.1:
+		push = Vector3(1, 0, 0)
+	if not airborne:
+		var mult := 0.4 if blocking else 1.0
+		player.position += push \
+			* FloorZonesRef.FLOOD_CURRENT_SPEED * mult * delta
+		if not blocking:
+			stamina = maxf(0.0, stamina - 8.0 * delta)
+	var damage := float(_flood_step.get("damage", 0.0))
+	if damage > 0.0:
+		_hurt_player(damage, push, "flood")
 
 
 func _set_portal_visual(node: MeshInstance3D, open: bool) -> void:
@@ -3246,6 +3662,8 @@ func _interact() -> void:
 		"shop":
 			if target.vendor_id == "blacksmith":
 				_onboard_talk_blacksmith()
+			_ensure_deferred("shop_screen")
+			_ensure_deferred("panels")
 			inventory_layer.visible = false
 			skills_layer.visible = false
 			if skill_tree_screen:
@@ -4528,6 +4946,8 @@ func _update_minimap() -> void:
 
 
 func _toggle_map(open: bool) -> void:
+	if open:
+		_ensure_deferred("minimap")
 	map_open = open
 	if open and map_canvas and map_canvas.has_method("request_world_bake"):
 		map_canvas.request_world_bake()  # B3 deferred 4096px bake
@@ -5777,6 +6197,10 @@ func _build_chat(layer: CanvasLayer) -> void:
 	layer.add_child(party_frames_ui)
 	party_label.modulate.a = 0.0
 	party_label.visible = false  # legacy; kit party frames render
+	# Replay lines pushed before the panel existed (boot streaming:
+	# swarm help/bounty lines land in chat_lines first).
+	for segment in chat_lines:
+		UiKitRef.add_chat_line(chat_panel, str(segment))
 	_chat_system("Welcome. [Enter] chat · [M] map · [E] interact")
 	_update_party()
 	_layout_hud()
@@ -5840,6 +6264,7 @@ func _set_chat_active(active: bool) -> void:
 
 
 func _open_chat() -> void:
+	_ensure_deferred("chat")
 	if not chat_input or _chat_active:
 		return
 	_chat_idle = 0.0
@@ -6344,6 +6769,7 @@ func _refresh_panel_hud() -> void:
 
 
 func _toggle_inventory() -> void:
+	_ensure_deferred("panels")
 	if shop_screen and shop_screen.is_open:
 		shop_screen.close()
 	if skill_tree_screen and skill_tree_screen.visible:
@@ -6414,6 +6840,7 @@ func _menu_callbacks() -> Dictionary:
 
 
 func _open_main_menu(mode := "menu", selected_slot := "main_hand") -> void:
+	_ensure_deferred("panels")
 	if menu_screen:
 		menu_screen.queue_free()
 	inventory_layer.visible = false
@@ -6528,6 +6955,9 @@ func _show_battle_results(kill_name: String) -> void:
 ## Lane V1: [K] opens the skill-slots panel; its tab strip switches
 ## to the skill tree and back. K/Esc on either panel closes it.
 func _toggle_skills() -> void:
+	_ensure_deferred("panels")
+	_ensure_deferred("skill_slots_screen")
+	_ensure_deferred("skill_tree_screen")
 	if shop_screen and shop_screen.is_open:
 		shop_screen.close()
 	inventory_layer.visible = false
@@ -6542,6 +6972,7 @@ func _toggle_skills() -> void:
 
 
 func _show_skill_slots() -> void:
+	_ensure_deferred("skill_slots_screen")
 	if skill_tree_screen:
 		skill_tree_screen.visible = false
 	if skill_slots:
@@ -6552,6 +6983,7 @@ func _show_skill_slots() -> void:
 
 
 func _show_skill_tree() -> void:
+	_ensure_deferred("skill_tree_screen")
 	if skill_slots_screen:
 		skill_slots_screen.visible = false
 	if skill_tree:
@@ -6600,6 +7032,7 @@ func _r3_close() -> void:
 
 
 func _r3_open(kind: String) -> void:
+	_ensure_deferred("panels")
 	for scr in [housing_screen, guild_screen, friends_screen]:
 		if scr:
 			scr.queue_free()
@@ -7625,7 +8058,12 @@ func _tint_model(node: Node, tint: Color) -> void:
 
 
 func _build_props() -> void:
-	# Town props (KayKit CC0): well, fences, barrels, crates, tent.
+	_build_props_range(0, 99)
+
+
+# Boot streaming: entries 0-19 town props, 20-26 island-edge
+# landmarks; each deferred step builds one range (plaza first).
+func _build_props_range(start: int, end: int) -> void:
 	var props := [
 		["building_well_blue", Vector3(-8, 0, 16), 0.4, 2.65, 1.6],
 		["tent", Vector3(24, 0, 30), -0.8, 3.65, 2.2],
@@ -7648,21 +8086,6 @@ func _build_props() -> void:
 		["wall_straight_gate", Vector3(-13.5, 0, -58), 0.0, 2.4, 0.0],
 		["wall_straight_gate", Vector3(13.5, 0, -58), 0.0, 2.4, 0.0],
 	]
-	for entry in props:
-		var prop_node := _model("res://assets/props/%s.gltf" % entry[0],
-			entry[1], entry[2], entry[3])
-		if prop_node and str(entry[0]).begins_with("fence_wood"):
-			# Salmon-pink atlas -> weathered town wood (multiply tint).
-			_tint_model(prop_node, Color(0.50, 0.42, 0.34))
-		elif prop_node and str(entry[0]).begins_with("fence_stone"):
-			_tint_model(prop_node, Color(0.78, 0.74, 0.68))
-		if entry[4] > 0.0:
-			colliders.append({"pos": entry[1], "radius": entry[4]})
-		if entry[0].begins_with("fence") or entry[0].begins_with("wall"):
-			# Segment colliders along the fence/wall length (was missing).
-			var dir := Vector3(cos(entry[2]), 0, -sin(entry[2]))
-			for offset in [-1.4, 0.0, 1.4]:
-				colliders.append({"pos": entry[1] + dir * offset, "radius": 0.5})
 	# Big nature at the island edge: landmark trees, hills, a mountain.
 	var landmarks := [
 		["trees_A_large", Vector3(-58, 0, -38), 0.5, 3.2],
@@ -7673,14 +8096,33 @@ func _build_props() -> void:
 		["hills_A_trees", Vector3(50, 0, 62), 2.6, 4.0],
 		["mountain_A_grass_trees", Vector3(38, 0, -68), 0.3, 4.5],
 	]
-	for entry in landmarks:
-		var lm := _model("res://assets/props/%s.gltf" % entry[0], entry[1], entry[2], entry[3])
-		if lm and entry[0].ends_with("_large"):
-			lm.scale = Vector3(3.4, 10.0, 3.4)
-		elif lm and entry[0].ends_with("_medium"):
-			lm.scale = Vector3(3.0, 6.0, 3.0)
-		colliders.append({"pos": entry[1], "radius": 4.5})
-
+	var entries: Array = []
+	entries.append_array(props)
+	entries.append_array(landmarks)
+	for i in range(start, mini(end, entries.size())):
+		var entry: Array = entries[i]
+		if entry.size() == 5:
+			var prop_node := _model("res://assets/props/%s.gltf" % entry[0],
+				entry[1], entry[2], entry[3])
+			if prop_node and str(entry[0]).begins_with("fence_wood"):
+				# Salmon-pink atlas -> weathered town wood (multiply tint).
+				_tint_model(prop_node, Color(0.50, 0.42, 0.34))
+			elif prop_node and str(entry[0]).begins_with("fence_stone"):
+				_tint_model(prop_node, Color(0.78, 0.74, 0.68))
+			if entry[4] > 0.0:
+				colliders.append({"pos": entry[1], "radius": entry[4]})
+			if entry[0].begins_with("fence") or entry[0].begins_with("wall"):
+				# Segment colliders along the fence/wall length (was missing).
+				var dir := Vector3(cos(entry[2]), 0, -sin(entry[2]))
+				for offset in [-1.4, 0.0, 1.4]:
+					colliders.append({"pos": entry[1] + dir * offset, "radius": 0.5})
+		else:
+			var lm := _model("res://assets/props/%s.gltf" % entry[0], entry[1], entry[2], entry[3])
+			if lm and entry[0].ends_with("_large"):
+				lm.scale = Vector3(3.4, 10.0, 3.4)
+			elif lm and entry[0].ends_with("_medium"):
+				lm.scale = Vector3(3.0, 6.0, 3.0)
+			colliders.append({"pos": entry[1], "radius": 4.5})
 
 func _find_anim(node: Node) -> AnimationPlayer:
 	return BBActorRef.find_anim(node)
@@ -7909,8 +8351,9 @@ func _stage_creator_preview() -> void:
 
 func _build_creator() -> void:
 	_stage_creator_preview()
-	creator_layer = CanvasLayer.new()
-	add_child(creator_layer)
+	if not creator_layer:
+		creator_layer = CanvasLayer.new()
+		add_child(creator_layer)
 	# Responsive ancient select (Valkyrie batch6): roster plaques left,
 	# live preview centre, medallion stats + gear right, CHOOSE banner
 	# bottom-centre. Every rect is computed in _layout_creator() from
@@ -8316,6 +8759,7 @@ func _on_dive_intro_finished(result: Dictionary) -> void:
 		dive_intro.queue_free()
 	dive_intro = null
 	game_state = "creator"
+	_ensure_deferred("creator")
 	if creator_layer and creator_layer.has_meta("ui"):
 		(creator_layer.get_meta("ui").root as Control).visible = true
 	_build_player()  # applies height_scale from the dive appearance
@@ -8326,6 +8770,7 @@ func _on_dive_intro_finished(result: Dictionary) -> void:
 
 
 func _start_dive() -> void:
+	_ensure_deferred("creator")  # dive overlay/label live there
 	if dive_intro and is_instance_valid(dive_intro):
 		dive_intro.queue_free()
 		dive_intro = null
@@ -8411,9 +8856,12 @@ var compass_panel_ui: PanelContainer  # dark bronze compass plate
 
 
 func _build_hud() -> void:
-	var layer := CanvasLayer.new()
-	hud_layer = layer
-	add_child(layer)
+	# hud_layer is created in _ready (boot streaming); reuse it so
+	# clock/survival/party children parented earlier stay put.
+	if not hud_layer:
+		hud_layer = CanvasLayer.new()
+		add_child(hud_layer)
+	var layer := hud_layer
 	hurt_flash = ColorRect.new()
 	hurt_flash.color = Color(0.9, 0.1, 0.08, 0.0)
 	hurt_flash.visible = false  # alpha-0 full-rect still costs a draw
@@ -8752,6 +9200,7 @@ func _layout_hud() -> void:
 ## filigree alone was ~172 canvas draws; see UiKit.bake_static).
 ## Dynamic parts (bars, labels, buttons, needles) stay live.
 var _hud_bake_running := false
+var _hud_bake_queued := false
 var _baked_hud_clusters: Array = []
 
 
@@ -8769,7 +9218,10 @@ func _sync_hud_bakes() -> void:
 
 
 func _bake_hud_statics() -> void:
-	if _hud_bake_running or not hud_layer:
+	if _hud_bake_running:
+		_hud_bake_queued = true  # HUD/minimap built mid-bake: rebake
+		return
+	if not hud_layer:
 		return
 	if OS.get_cmdline_user_args().has("--no-hud-bake"):
 		return  # perf A/B: measure/screenshot the unbaked HUD
@@ -8893,6 +9345,9 @@ func _bake_hud_statics() -> void:
 				_baked_hud_clusters.append(ctrl)
 	_sync_hud_bakes()
 	_hud_bake_running = false
+	if _hud_bake_queued:
+		_hud_bake_queued = false
+		call_deferred("_bake_hud_statics")
 
 
 func _update_hotbar() -> void:
@@ -9163,6 +9618,7 @@ func _show_message(text: String) -> void:
 
 func _process(delta: float) -> void:
 	elapsed += delta
+	_stream_deferred_world(delta)  # boot streaming, budgeted
 	if hitstop_timer > 0.0:
 		hitstop_timer -= delta / maxf(Engine.time_scale, 0.01)
 		if hitstop_timer <= 0.0:
@@ -9232,6 +9688,7 @@ func _process(delta: float) -> void:
 		_update_player(delta)
 		_update_lava_hazard(delta)
 		_update_wind_hazard(delta)
+		_update_flood_hazard(delta)
 		_update_enemies(delta)
 		_update_villages(delta)
 		_update_animals(delta)

@@ -1645,6 +1645,11 @@ func _bird_stream(kind: String) -> AudioStreamWAV:
 
 
 func _build_sound() -> void:
+	_build_sound_a()
+	_build_sound_b()
+
+
+func _build_sound_a() -> void:
 	# 489 dawn chorus: perch trees + chorus player at the oak woodland
 	# edge; volume driven by dawn factor + focus distance.
 	var s := _site_g(489, "dawn_chorus", Vector2(-84, 18), 220.0)
@@ -1657,10 +1662,13 @@ func _build_sound() -> void:
 	player.volume_db = -60.0
 	s.add_child(player)
 	_audio["chorus"] = player
+
+
+func _build_sound_b() -> void:
 	# 490 owl hoots: dead perch snag + hoot player in the deep forest.
-	s = _site_g(490, "owl_woods", Vector2(338, 344), 220.0)
+	var s := _site_g(490, "owl_woods", Vector2(338, 344), 220.0)
 	_grove_perch(s, 490)
-	player = AudioStreamPlayer3D.new()
+	var player := AudioStreamPlayer3D.new()
 	player.stream = _bird_stream("owl")
 	player.position = Vector3(0, 6.0, 0)
 	player.unit_size = 16.0
@@ -1716,20 +1724,45 @@ func _grove_perch(site: Node3D, seed_off: int) -> void:
 
 # ---- build / context / animation -------------------------------------------
 
+## Boot streaming: build_part() builds one category per call
+## (main.gd deferred steps, parts in order 0..9);
+## colliders return from the final part only. build() = all.
+const BUILD_PARTS := 10
+
+
 func build() -> Array:
 	if _built:
 		return _colliders
-	set_meta("wv_no_batch", true)
-	_build_terrain()
-	_build_ground()
-	_build_water()
-	_build_elements()
-	_build_vegetation()
-	_build_sky()
-	_build_sound()
-	_built = true
-	set_context(_ctx)
+	for part in BUILD_PARTS:
+		build_part(part)
 	return _colliders
+
+
+func build_part(part: int) -> Array:
+	match part:
+		0:
+			set_meta("wv_no_batch", true)
+		1:
+			_build_terrain()
+		2:
+			_build_ground()
+		3:
+			_build_water()
+		4:
+			_build_elements()
+		5:
+			_build_vegetation()
+		6:
+			_build_sky()
+		7:
+			_build_sound_a()  # bird-stream synthesis: split per site
+		8:
+			_build_sound_b()
+		9:
+			_built = true
+			set_context(_ctx)
+			return _colliders
+	return []
 
 
 ## 2 Hz context from main. Factors gate conditional features honestly:

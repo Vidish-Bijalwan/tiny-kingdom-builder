@@ -1724,18 +1724,39 @@ func _build_vegetation() -> void:
 
 # ---- build / context / animation -----------------------------------------
 
+## Boot streaming: build_part() builds one category per call
+## (main.gd deferred steps, parts in order 0..6);
+## colliders return from the final part only. build() = all.
+const BUILD_PARTS := 7
+
+
 func build() -> Array:
 	if _built:
 		return _colliders
-	set_meta("wv_no_batch", true)  # batcher must not merge+free anim nodes
-	_build_terrain()
-	_build_ground()
-	_build_water()
-	_build_elements()
-	_build_vegetation()
-	_built = true
-	set_context(_ctx)
+	for part in BUILD_PARTS:
+		build_part(part)
 	return _colliders
+
+
+func build_part(part: int) -> Array:
+	match part:
+		0:
+			set_meta("wv_no_batch", true)  # batcher must not merge+free anim nodes
+		1:
+			_build_terrain()
+		2:
+			_build_ground()
+		3:
+			_build_water()
+		4:
+			_build_elements()
+		5:
+			_build_vegetation()
+		6:
+			_built = true
+			set_context(_ctx)
+			return _colliders
+	return []
 
 
 ## 2 Hz context from main: season/weather/time drive conditional

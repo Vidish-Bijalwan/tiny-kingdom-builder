@@ -32,10 +32,10 @@ extends RefCounted
 ## Galehaven Roost + Kitewatch Rest, Vey mini-boss, Aureth Floor
 ## Boss, telegraphed wind gust lanes with lee-stone shelters in
 ## floor_zones.gd, return portal to Floor 5). Floor 7 the Sunken
-## Choir is a PREVIEW (flooded cathedral ruins: Cantor's Landing +
-## Bellkeeper Neris, 3-quest preview chain, Thren mini-boss,
-## Vespera boss preview, return portal to Floor 6; water is
-## shallow dressing, no hazard armed yet).
+## Choir is LIVE (promoted from the preview: full 6-quest chain,
+## Cantor's Landing + Tidekeeper's Rest, Thren mini-boss, Vespera
+## Floor Boss, telegraphed flood/tide hazard with safe pews and
+## causeway in floor_zones.gd, return portal to Floor 6).
 ## All names are original to Bladebound.
 
 ## Top rail height. Player jump apex is 0.96 m (scale_config JUMP_VEL 6.5 at
@@ -283,7 +283,7 @@ const THEMES: Dictionary = {
 		"ambience": "amb_wind (high) / distant kite cries",
 	},
 	7: {
-		"floor": 7, "name": "the Sunken Choir", "status": "preview",
+		"floor": 7, "name": "the Sunken Choir", "status": "live",
 		"epithet": "A flooded cathedral still singing under the water",
 		"biome": "flooded_ruins",
 		"palette": {
@@ -313,12 +313,15 @@ const THEMES: Dictionary = {
 		"climate": {"temp_c": Vector2(10.0, 21.0), "humidity": 0.92,
 			"rainfall": "permanent mist, slow drizzle",
 			"wind_ms": Vector2(1.0, 5.0),
-			"notes": "Preview: shallows are dressing, no drowning hazard yet; bells toll under the water."},
-		"settlements": ["Cantor's Landing"],
+			"notes": "Tide rises on a cycle; bells toll and water climbs before each flood, pews and causeway stay dry."},
+		"settlements": ["Cantor's Landing", "Tidekeeper's Rest"],
 		"landmarks": ["Labyrinth Tower (choir head)", "The Drowned Nave",
-			"Sunken Belfry", "The Organ Steps", "Broken Colonnades",
+			"Sunken Belfry", "The Organ Steps", "The East Lagoon",
+			"The Drowned Stalls", "Broken Colonnades",
 			"Vespera's Arena"],
 		"hazards": ["world-edge fall", "tide hounds",
+			"flood/tide: rising-water zones (telegraphed, safe pews "
+			+ "+ aisle + pearl stones + causeway)",
 			"bell tolls (telegraphed)", "boss chime (telegraphed)"],
 		"ambience": "amb_river / distant drowned bells",
 	},
