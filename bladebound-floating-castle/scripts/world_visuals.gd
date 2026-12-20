@@ -1691,18 +1691,25 @@ shader_type spatial;
 render_mode cull_disabled, diffuse_lambert, specular_disabled;
 uniform vec4 root_color : source_color = vec4(0.085, 0.21, 0.065, 1.0);
 uniform vec4 tip_color : source_color = vec4(0.32, 0.50, 0.17, 1.0);
+// Bare-ground colour the far sparse ring melts into (terrain meadow
+// mid tone, _paint_grass "mid"): past the grass cutoff the ground
+// texture alone reads as the same green, so no bald-earth edge.
+uniform vec4 ground_color : source_color = vec4(0.17, 0.36, 0.115, 1.0);
 uniform float wind_strength = 0.14;
 uniform float wind_speed = 1.7;
 varying vec2 blade_uv;
 varying vec3 tint;
+varying float ground_fade;
 void vertex() {
 	blade_uv = UV;
 	tint = COLOR.rgb;
 	vec3 world_pos = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-	// Distance shrink: tufts fade out 55-90 m instead of shimmering
-	// as sub-pixel stripes against the ground texture (layer glitch).
+	// Distance shrink (grass-chunk rings): tufts grow/shrink smoothly
+	// 50-74 m, matching the chunk density cutoff (~78 m), instead of
+	// popping at a ring boundary or shimmering as sub-pixel stripes.
 	float cam_dist = distance(world_pos, CAMERA_POSITION_WORLD);
-	VERTEX.y *= clamp(1.0 - (cam_dist - 55.0) / 35.0, 0.0, 1.0);
+	VERTEX.y *= clamp(1.0 - (cam_dist - 50.0) / 24.0, 0.0, 1.0);
+	ground_fade = smoothstep(28.0, 68.0, cam_dist) * 0.55;
 	float phase = world_pos.x * 0.35 + world_pos.z * 0.27;
 	float sway = sin(TIME * wind_speed + phase) + 0.5 * sin(TIME * wind_speed * 2.3 + phase * 1.7);
 	float bend = UV.y * UV.y;
@@ -1717,7 +1724,7 @@ void fragment() {
 		discard;
 	}
 	vec3 col = mix(root_color.rgb, tip_color.rgb, blade_uv.y);
-	ALBEDO = col * tint;
+	ALBEDO = mix(col * tint, ground_color.rgb, ground_fade);
 	ROUGHNESS = 0.95;
 }
 """
@@ -1734,6 +1741,11 @@ static func grass_material() -> ShaderMaterial:
 	m.shader = _shader_cache["grass"]
 	_mat_cache["grass_shader"] = m
 	return m
+
+
+## Public tuft mesh for grass_chunks.gd (shared, cached).
+static func tuft_mesh() -> Mesh:
+	return _tuft_mesh()
 
 
 ## Crossed tapered tuft (3 quads), UV.y 0 at root, 1 at tip.

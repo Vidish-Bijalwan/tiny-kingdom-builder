@@ -436,14 +436,14 @@ static func grass_runtime_ready() -> bool:
 ## or replaces world_visuals.grass_field in meadow zones — not both at
 ## full count on UHD. count 4000 over radius 45 is the sane ceiling.
 ## albedo tints the addon's grass texture toward the game's palette.
-static func textured_grass_field(parent: Node, centre: Vector3, radius: float,
-		count: int, seed_v: int, avoid_rects: Array = [],
-		height_fn := Callable(),
+## One configured SimpleGrass node with no instances yet — the chunk
+## builder (grass_chunks.gd) fills its MultiMesh per 24 m chunk.
+## Distance optimisation matches the chunk rings: full size to 30 m,
+## shrinking to nothing by 74 m (density cutoff ~78 m), so ring
+## transitions grow/shrink instead of popping.
+static func textured_grass_node(owner: Node,
 		albedo := Color(0.55, 0.72, 0.42)) -> MultiMeshInstance3D:
-	ensure_grass_runtime(parent.get_tree())
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_v
-	count = clampi(count, 0, 6000)
+	ensure_grass_runtime(owner.get_tree())
 	var grass: MultiMeshInstance3D = load(
 		"res://addons/simplegrasstextured/grass.gd").new()
 	grass.set("interactive", false)
@@ -452,12 +452,28 @@ static func textured_grass_field(parent: Node, centre: Vector3, radius: float,
 	grass.set("scale_w", 0.8)
 	grass.set("grass_strength", 0.45)
 	grass.set("optimization_by_distance", true)
-	grass.set("optimization_dist_min", 18.0)
-	grass.set("optimization_dist_max", 55.0)
+	grass.set("optimization_dist_min", 30.0)
+	grass.set("optimization_dist_max", 74.0)
 	# Addon's default_mesh.tres is saved in Godot 4.6 format; supply an
 	# equivalent crossed-quad tuft (1x1 m, UV.y 0 root -> 1 tip).
 	grass.set("mesh", _grass_tuft_mesh())
 	grass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return grass
+
+
+## Public tuft mesh for grass_chunks.gd (shared, cached).
+static func grass_tuft_mesh() -> Mesh:
+	return _grass_tuft_mesh()
+
+
+static func textured_grass_field(parent: Node, centre: Vector3, radius: float,
+		count: int, seed_v: int, avoid_rects: Array = [],
+		height_fn := Callable(),
+		albedo := Color(0.55, 0.72, 0.42)) -> MultiMeshInstance3D:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	count = clampi(count, 0, 6000)
+	var grass := textured_grass_node(parent, albedo)
 	grass.visibility_range_end = radius + 70.0
 	grass.visibility_range_end_margin = 10.0
 	parent.add_child(grass)

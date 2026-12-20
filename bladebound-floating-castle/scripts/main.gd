@@ -83,6 +83,7 @@ const BBNodeFactoryRef = preload("res://scripts/systems/node_factory.gd")  # str
 const BBGearRef = preload("res://scripts/systems/gear_factory.gd")  # structure round 3
 const BBWorldRef = preload("res://scripts/systems/world_queries.gd")  # structure round 3
 const BBActorRef = preload("res://scripts/systems/actor_helpers.gd")  # structure round 3
+const GrassChunksRef = preload("res://scripts/grass_chunks.gd")  # grass trick: chunked LOD rings
 const BBHudRef = preload("res://scripts/systems/hud_helpers.gd")  # structure round 3
 const ARC_GRAVITY := BBArcRef.GRAVITY
 const CHARACTER_REGISTRY := BBContentRef.CHARACTER_REGISTRY
@@ -169,6 +170,7 @@ var _creator_sway_t := 0.0  # creator preview sway clock (front 3/4)
 var dragging := false
 
 var player: Node3D
+var grass_chunks: Node3D  # GrassChunks node (chunked LOD-ring grass)
 var player_model: Node3D
 var player_anim: AnimationPlayer
 var player_anim_name := ""
@@ -1184,12 +1186,12 @@ func _build_world() -> void:
 
 	# Terrain heightfield replaces the floating-island disc/cone.
 
-	# Grass partial swap (round 4): 3,200 kit tufts + 3,400 SimpleGrass
-	# textured tufts = 6,600 combined (<= 7,000 budget). Streamed:
-	# ground cover pops in during the creator, town core first.
-	_defer_step("grass_kit", Callable(self, "_build_grass_kit"), 1)
-	_defer_step("grass_textured",
-		Callable(self, "_build_textured_grass"), 1)
+	# Grass trick: 3,200 kit tufts + 3,400 SimpleGrass textured tufts
+	# = 6,600 placed, but bucketed into 24 m instanced chunks with
+	# density-falloff LOD rings around the player (full near, sparse
+	# far, none past ~78 m over colour-matched green ground) and
+	# tight AABBs so off-frustum chunks are culled. See grass_chunks.gd.
+	_defer_step("grass_chunks", Callable(self, "_build_grass_chunks"), 1)
 
 	# Dirt path from spawn plaza to the boss gate.
 	_boot_mark("world env/sky/camera")
@@ -1316,11 +1318,28 @@ func _build_distant_terrain(band: int) -> void:
 		edges[band], edges[band + 1])
 
 
-func _build_grass_kit() -> void:
+func _build_grass_chunks() -> void:
 	var grass_avoid: Array = [Rect2(-3.4, -80, 6.8, 130),
 		{"pos": Vector3(0, 0, 16), "radius": 9.0}]
-	WV.grass_field(self, Vector3.ZERO, WORLD_RADIUS - 3.0, 3200, 7,
-		grass_avoid)
+	grass_chunks = GrassChunksRef.new()
+	grass_chunks.name = "GrassChunks"
+	add_child(grass_chunks)
+	# Named callables only (no lambdas — teardown crash history).
+	grass_chunks.build(Vector3.ZERO, WORLD_RADIUS, 3200, 3400, 7,
+		grass_avoid, Callable(self, "_grass_height"),
+		Callable(self, "_grass_focus"))
+
+
+func _grass_height(x: float, z: float) -> float:
+	return Terrain.height(x, z)
+
+
+func _grass_focus() -> Vector3:
+	if player:
+		return player.position
+	if camera:
+		return camera.global_position
+	return Vector3(0, 0, 16)
 
 
 func _build_water_dressing() -> void:
@@ -1869,14 +1888,6 @@ func _check_fall_death() -> void:
 		blocking = false
 		_hurt_player(9999.0, Vector3.UP, "fall")
 		_show_message("You fell from the castle edge. Press R to respawn.")
-
-
-func _build_textured_grass() -> void:
-	var grass_avoid: Array = [Rect2(-3.4, -80, 6.8, 130),
-		{"pos": Vector3(0, 0, 16), "radius": 9.0}]
-	ExternalAssetsRef.textured_grass_field(self, Vector3.ZERO,
-		WORLD_RADIUS - 8.0, 3400, 71, grass_avoid,
-		func(x: float, z: float) -> float: return Terrain.height(x, z))
 
 
 func _house_world(house: Dictionary, local: Vector3) -> Vector3:
