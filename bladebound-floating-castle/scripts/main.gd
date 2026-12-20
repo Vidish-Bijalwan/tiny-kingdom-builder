@@ -238,6 +238,10 @@ var floor_zones := {}  # floor_num -> {center, portal_pos, return_pos}
 var _lava_state := {}  # Floor 5 lava hazard state machine (floor_zones)
 var _lava_telegraph: Node3D = null  # warning ring while in lava
 var _lava_near_msg_cd := 0.0
+var _wind_state := {}  # Floor 6 wind hazard state (floor_zones)
+var _wind_telegraph: Node3D = null  # warning ring in a gust lane
+var _wind_near_msg_cd := 0.0
+var _wind_warn_lane := ""  # lane already warned this cycle
 var loot: Array = []  # {node, kind, amount, vel, state, base_y}
 var xp_orbs: Array = []  # {node, amount, vel, delay}
 var xp_display := 0.0  # animated XP bar value (lags real xp, then catches up)
@@ -510,6 +514,21 @@ var message_label: Label
 var boss_label: Label
 
 
+func _ui_sound(kind: String, pitch: float) -> void:
+	if audio:
+		audio.play_ui(kind, pitch)
+
+
+func _exit_tree() -> void:
+	# Wait out any in-flight async save before teardown: quitting with
+	# a WorkerThreadPool task unwaited aborts at pool shutdown (exit
+	# 134), and draining guarantees the save file lands complete.
+	# Map-bake tasks drain themselves in map_canvas._exit_tree.
+	BBSaveSystemRef.drain_async()
+	# Drop the static UI-sound hook so it never outlives this instance.
+	UiKitRef.ui_sound_hook = Callable()
+
+
 func _ready() -> void:
 	randomize()
 	perf_settings = PerfRef.load_settings()
@@ -562,9 +581,11 @@ func _init_swarm_systems() -> void:
 	audio = AudioDirectorRef.new()
 	add_child(audio)
 	audio.set_music_zone("town")
-	UiKitRef.ui_sound_hook = func(kind: String, pitch: float) -> void:
-		if audio:
-			audio.play_ui(kind, pitch)
+	# Named callable, NEVER a lambda: a GDScript lambda stored in a
+	# static var (UiKit.ui_sound_hook) that captures this instance
+	# heap-corrupts the process at static teardown (exit 134,
+	# bisected 2026-12-20). Cleared again in _exit_tree.
+	UiKitRef.ui_sound_hook = Callable(self, "_ui_sound")
 	quests = BBQuestsRef.new()
 	# Lane T2: story depth — branching choices/flags, faction standing,
 	# named-NPC schedules + dialogue trees (scripts/story.gd).
@@ -2144,6 +2165,11 @@ func _enter_floor(n: int) -> void:
 	if _lava_telegraph and is_instance_valid(_lava_telegraph):
 		_lava_telegraph.queue_free()
 	_lava_telegraph = null
+	_wind_state = {}
+	_wind_warn_lane = ""
+	if _wind_telegraph and is_instance_valid(_wind_telegraph):
+		_wind_telegraph.queue_free()
+	_wind_telegraph = null
 	# Portal transit auto-dismisses the VICTORY battle-results panel
 	# (and any menu page): it pauses the tree and covered the new
 	# floor's vista after transit (QA Floor 2/3 shots).
@@ -2206,7 +2232,7 @@ func _enter_floor(n: int) -> void:
 		if not live:
 			_spawn_villain(spec.data, spec.pos)
 	# Floor-zone mini-bosses (Floor 4: Orun; Floor 5: Vorath;
-	# Floor 6 preview: Vey) — re-crown
+	# Floor 6: Vey) — re-crown
 	# rule as content-pack mini-bosses, no duplicates while live.
 	for spec in FloorZonesRef.mini_boss_plan(n):
 		var live2 := false
@@ -2290,6 +2316,73 @@ func _update_lava_hazard(delta: float) -> void:
 		if push.length() < 0.1:
 			push = Vector3(1, 0, 0)
 		_hurt_player(damage, push, "lava")
+
+
+## Floor 6 wind hazard: telegraphed gust lanes. Standing in a lane
+## during its warning phase shows a cyan ring closing on the player
+## + message (NO push for WIND_WARN_SEC); the gust then shoves the
+## player along the lane direction (peak beats a run, not a
+## sprint). Bracing (blocking) cuts the shove to WIND_BRACE_MULT,
+## airborne catches WIND_AIR_MULT, lee-stone shelters negate it,
+## and fighting the gust drains stamina. Lanes blow toward the
+## gate road, never the edge (floor_zones.validate proves it).
+func _update_wind_hazard(delta: float) -> void:
+	_wind_near_msg_cd = maxf(0.0, _wind_near_msg_cd - delta)
+	if floor_num != 6 or dead or not player:
+		return
+	var centre: Vector3 = floor_zones.get(6, {}).get("center",
+		FloorZonesRef.FLOOR6_CENTRE)
+	var at: Dictionary = FloorZonesRef.wind_state_at(player.position,
+		elapsed, centre)
+	_wind_state = at
+	if not bool(at.in_lane) or bool(at.sheltered):
+		if _wind_telegraph and is_instance_valid(_wind_telegraph):
+			_wind_telegraph.finish()
+			_wind_telegraph = null
+		_wind_warn_lane = ""
+		if bool(at.near_lane) and _wind_near_msg_cd <= 0.0:
+			_wind_near_msg_cd = 6.0
+			_show_message("Gust lane ahead — cross on the calm, shelter at the lee stone.")
+		return
+	var phase := str(at.phase)
+	if phase == "calm":
+		if _wind_telegraph and is_instance_valid(_wind_telegraph):
+			_wind_telegraph.finish()
+			_wind_telegraph = null
+		_wind_warn_lane = ""
+		return
+	# Warning / gust: telegraph ring rides the player, closing
+	# through the grace period, then held while the gust blows.
+	if not (_wind_telegraph and is_instance_valid(_wind_telegraph)):
+		_wind_telegraph = EnemyAIRef.telegraph(self,
+			player.position + Vector3(0, 0.05, 0), 1.9,
+			Color(0.45, 0.95, 1.0))
+	_wind_telegraph.position = player.position + Vector3(0, 0.05, 0)
+	if phase == "warning":
+		_wind_telegraph.set_progress(clampf(
+			float(at.warn_progress), 0.0, 1.0))
+		if _wind_warn_lane != str(at.lane_id):
+			_wind_warn_lane = str(at.lane_id)
+			_show_message("Gust incoming — shelter at the lee stone or brace [Ctrl]!")
+			_play_sfx("hurt", 0.5)
+		return
+	_wind_telegraph.set_progress(1.0)
+	var push_speed := float(at.push_speed)
+	if push_speed <= 0.0:
+		return
+	var mult := 1.0
+	if blocking:
+		mult = FloorZonesRef.WIND_BRACE_MULT
+	elif not grounded:
+		mult = FloorZonesRef.WIND_AIR_MULT
+	var dir: Vector3 = at.dir
+	player.position += dir * push_speed * mult * delta
+	if not blocking:
+		stamina = maxf(0.0, stamina - 6.0 * float(at.strength01)
+			* delta)
+		_vfx_particles(player.position + Vector3(0, 1.0, 0),
+			Color(0.65, 0.97, 1.0), "res://assets/vfx/light_01.png",
+			4, 1.4, 0.3, 50.0, dir, Vector3.ZERO, 0.4)
 
 
 func _set_portal_visual(node: MeshInstance3D, open: bool) -> void:
@@ -9137,6 +9230,7 @@ func _process(delta: float) -> void:
 			and not _chat_active:
 		_update_player(delta)
 		_update_lava_hazard(delta)
+		_update_wind_hazard(delta)
 		_update_enemies(delta)
 		_update_villages(delta)
 		_update_animals(delta)

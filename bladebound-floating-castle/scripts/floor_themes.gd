@@ -28,8 +28,9 @@ extends RefCounted
 ## Cinderwatch Camp + Ventkeeper's Rest, Vorath mini-boss, Pyrax
 ## Floor Boss, telegraphed lava hazard with basalt safe paths in
 ## floor_zones.gd, return portal to Floor 4). Floor 6 Skyreef
-## Isles is a PREVIEW (Galehaven Roost + Windkeeper Nia, 3-quest
-## preview chain, Vey mini-boss, Aureth boss preview in
+## Isles is LIVE (promoted from the preview: full 6-quest chain,
+## Galehaven Roost + Kitewatch Rest, Vey mini-boss, Aureth Floor
+## Boss, telegraphed wind gust lanes with lee-stone shelters in
 ## floor_zones.gd, return portal to Floor 5).
 ## All names are original to Bladebound.
 
@@ -237,8 +238,8 @@ const THEMES: Dictionary = {
 		"ambience": "amb_wind (hot) / distant eruption rumble",
 	},
 	6: {
-		"floor": 6, "name": "Skyreef Isles", "status": "preview",
-		"epithet": "Floating islets and sky-coral in a turning wind (preview)",
+		"floor": 6, "name": "Skyreef Isles", "status": "live",
+		"epithet": "Floating islets and sky-coral in a turning wind",
 		"biome": "skyreef_isles",
 		"palette": {
 			"ground": Color(0.42, 0.72, 0.58), "tree": Color(0.20, 0.72, 0.72),
@@ -266,13 +267,15 @@ const THEMES: Dictionary = {
 				"habitat": "isle updrafts"}],
 		"climate": {"temp_c": Vector2(12.0, 24.0), "humidity": 0.62,
 			"rainfall": "sea-mist showers", "wind_ms": Vector2(6.0, 18.0),
-			"notes": "Preview floor: the wind turns without warning; banners stream east."},
-		"settlements": ["Galehaven Roost"],
+			"notes": "Gust lanes blow on a cycle; banners snap before each gust, lee stones shelter."},
+		"settlements": ["Galehaven Roost", "Kitewatch Rest"],
 		"landmarks": ["Labyrinth Tower (skyreef head)", "The Sky-Pool",
-			"Gale Spires", "Windward Lookout",
-			"Aureth's Arena (Preview)"],
+			"Gale Spires", "Windward Lookout", "Banner Hollow",
+			"Aureth's Arena"],
 		"hazards": ["world-edge fall", "gale hounds",
-			"gale bursts (telegraphed)", "preview boss cyclone"],
+			"wind: gust lanes (telegraphed, lee-stone shelters, "
+			+ "brace to resist)", "gale bursts (telegraphed)",
+			"boss cyclone (telegraphed)"],
 		"ambience": "amb_wind (high) / distant kite cries",
 	},
 }

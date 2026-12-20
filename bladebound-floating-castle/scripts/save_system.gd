@@ -345,25 +345,70 @@ static func position_from_array(arr: Array) -> Vector3:
 ## (result then available synchronously via last_async_result).
 static var _async_results := {}
 static var _async_mutex := Mutex.new()
+## Every async-save task id, main-thread bookkeeping only. EVERY task
+## must be wait_for_task_completion()'d before process teardown: an
+## unwaited task (even a completed GDScript-lambda task, or a named
+## task still running at quit) aborts at WorkerThreadPool shutdown
+## (heap corruption / SIGSEGV, exit 134 — bisected 2026-12-20). So the
+## worker is a named bound callable (never a lambda), completed ids
+## are reaped on every async entry point, and drain_async() (called
+## from main.gd _exit_tree) waits out anything still in flight — which
+## also guarantees the save file is fully written before quit.
+static var _pending_tasks: Array[int] = []
+## Ids already waited/released, so async_done(task) stays true (and
+## valid) when polled again after reaping — is_task_completed on a
+## released id errors "Invalid Task ID". One int per save; negligible.
+static var _completed_tasks := {}
 
 static func save_game_async(slot: int, state: Dictionary,
 		base_dir: String = DEFAULT_DIR) -> int:
 	if slot < 1 or slot > MAX_SLOTS:
 		return -1
+	_reap_async()
 	# Deep-copy on the main thread: the worker must never read dicts
 	# the game is still mutating.
 	var snapshot := sanitize(state.duplicate(true))
-	var task_id := WorkerThreadPool.add_task(func() -> void:
-		var res := save_game(slot, snapshot, base_dir)
-		_async_mutex.lock()
-		_async_results[slot] = res
-		_async_mutex.unlock())
+	var task_id := WorkerThreadPool.add_task(
+		Callable(BBSaveSystem, "_save_worker").bind(
+			slot, snapshot, base_dir))
+	_pending_tasks.append(task_id)
 	return task_id
 
+static func _save_worker(slot: int, snapshot: Dictionary,
+		base_dir: String) -> void:
+	var res := save_game(slot, snapshot, base_dir)
+	_async_mutex.lock()
+	_async_results[slot] = res
+	_async_mutex.unlock()
+
+## Release ids of tasks that already finished. wait on a completed
+## task returns immediately; is_task_completed alone does not release
+## it (polling without waiting still aborted at exit).
+static func _reap_async() -> void:
+	for i in range(_pending_tasks.size() - 1, -1, -1):
+		if WorkerThreadPool.is_task_completed(_pending_tasks[i]):
+			WorkerThreadPool.wait_for_task_completion(_pending_tasks[i])
+			_completed_tasks[_pending_tasks[i]] = true
+			_pending_tasks.remove_at(i)
+
+## Block until every in-flight async save has landed. Call before
+## quit / scene teardown (main.gd _exit_tree).
+static func drain_async() -> void:
+	for task_id in _pending_tasks:
+		WorkerThreadPool.wait_for_task_completion(task_id)
+		_completed_tasks[task_id] = true
+	_pending_tasks.clear()
+
 static func async_done(task_id: int) -> bool:
-	return task_id < 0 or WorkerThreadPool.is_task_completed(task_id)
+	if task_id < 0 or _completed_tasks.has(task_id):
+		return true
+	var done := WorkerThreadPool.is_task_completed(task_id)
+	if done:
+		_reap_async()
+	return done
 
 static func async_result(slot: int) -> Dictionary:
+	_reap_async()
 	_async_mutex.lock()
 	var res: Dictionary = _async_results.get(slot, {})
 	_async_mutex.unlock()

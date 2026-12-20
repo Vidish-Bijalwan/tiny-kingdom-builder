@@ -35,18 +35,22 @@ extends RefCounted
 ## LAVA_HAZARDS / lava_step below), with authored basalt
 ## stepping-stone safe paths across the lake and both channels.
 ##
-## Floor 6 "Skyreef Isles" is a PREVIEW zone (until-stop round):
-## Galehaven Roost settlement + Windkeeper Nia, a 3-quest preview
-## chain (ids kept on promotion, like floors 3-5), restockable
-## skyreef fauna, Vey the Gale Warden (mini-boss, authored
-## telegraph profile below) and Aureth, the Skyreef Sovereign, as
-## boss preview at the gate arena — her death opens the gate
-## onward, return portal steps to Floor 5. Floating islets, wind
-## ribbons and sky-coral spires dress the pad; no new hazard.
+## Floor 6 "Skyreef Isles" is a full live zone (promoted from the
+## preview): Galehaven Roost + Kitewatch Rest settlements,
+## Windkeeper Nia + Kitemaster Lior, a 6-quest chain (the three
+## preview quest ids are kept for save compat; three quests are
+## inserted before the boss), restockable skyreef fauna, Vey the
+## Gale Warden (mini-boss, authored telegraph profile below) and
+## Aureth, the Skyreef Sovereign, as Floor Boss at the gate
+## arena — her death opens the gate onward, return portal steps
+## to Floor 5. Wind is a real hazard here: three gust lanes blow
+## on a staggered cycle (telegraphed warning, then a push; see
+## WIND_LANES / wind_state_at below), with authored lee-stone
+## shelters in every lane and bracing as the counterplay.
 ##
 ## Data-first like content_pack.gd: quests merge into BBQuests via
 ## quests.gd; main.gd owns spawning/colliders/portal state and calls
-## build_dressing() from _build_floor_zone() for floors 2-5.
+## build_dressing() from _build_floor_zone() for floors 2-6.
 ## All names are original to Bladebound. Centres follow main's
 ## FLOOR_OFFSET (700 m per floor on +X): Floor 2 = (700,0,0),
 ## Floor 3 = (1400,0,0), Floor 4 = (2100,0,0), Floor 5 = (2800,0,0),
@@ -105,6 +109,10 @@ const NPCS: Array = [
 		"floor": 6, "model": "Mage", "tint": Color(0.22, 0.52, 0.58),
 		"accent": Color(0.55, 0.95, 1.0), "pos": Vector3(3478, 0, 20),
 		"yaw": 0.8},
+	{"id": "lior", "name": "Kitemaster Lior", "title": "Kitewatch Rest",
+		"floor": 6, "model": "Knight", "tint": Color(0.58, 0.36, 0.30),
+		"accent": Color(0.55, 0.95, 1.0), "pos": Vector3(3532, 0, 26),
+		"yaw": -0.9},
 ]
 
 ## Named floor bosses (villain-shaped for main._spawn_villain; main tags
@@ -141,7 +149,7 @@ const BOSSES := {
 			"radius_m": 9.5, "damage_mult": 1.0, "adds": 0},
 		"lore": "Pyrax forged his crown in the caldera's throat and has worn the mountain's temper ever since. The ash kneels; the gate does not."},
 	6: {"id": "aureth_skyreef_sovereign", "name": "Aureth",
-		"title": "the Skyreef Sovereign, Floor 6 Boss (Preview)",
+		"title": "the Skyreef Sovereign, Floor 6 Boss",
 		"model": "Mage", "scale": 1.52, "hp": 2700.0,
 		"damage": 48.0, "xp": 1350, "tint": Color(0.30, 0.55, 0.62),
 		"accent": Color(0.55, 0.95, 1.0),
@@ -328,7 +336,7 @@ const FLOOR6_FAUNA: Array = [
 ]
 
 ## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 chain (6)
-## + Floor 5 chain (6) + Floor 6 preview chain (3).
+## + Floor 5 chain (6) + Floor 6 chain (6).
 ## Kill/visit only — every
 ## objective is fed by systems main already runs (animal/villain/boss
 ## kills, check_visit). First quest has no prereq: a climber who rushed
@@ -747,7 +755,7 @@ const QUESTS: Array = [
 		"category": "floor6", "floor": 6,
 		"title": "First Wind", "giver": "Windkeeper Nia",
 		"giver_pos": Vector3(3478, 0, 20), "prereq": "",
-		"story": "The Skyreef Isles do not greet climbers; the wind interviews them. Windkeeper Nia of Galehaven Roost wants the sky-pool checked and the gale hounds on its shore thinned before the gate road is trusted. (Floor 6 preview.)",
+		"story": "The Skyreef Isles do not greet climbers; the wind interviews them. Windkeeper Nia of Galehaven Roost wants the sky-pool checked and the gale hounds on its shore thinned before the gate road is trusted. The gust lanes blow on a cycle — banners snap and a cyan ring warns before each gust; shelter behind the lee stones or brace.",
 		"objectives": [
 			{"type": "visit", "target": "sky_pool", "count": 1,
 				"radius": 16.0, "label": "Check the sky-pool west of the gate road",
@@ -758,7 +766,7 @@ const QUESTS: Array = [
 		"rewards": {"gold": 760, "xp": 1040, "items": {"hp_potion": 2,
 				"elixir_swift": 1}, "reputation": {"aurelion": 20}},
 		"dialogue": {"offer": ["Welcome to the Skyreef Isles, climber. Mind the edge — the wind minds you back. Pool west, hounds on the pale shore."],
-			"progress": ["If your cloak snaps sideways, you are close. The hounds hunt by gust, not by scent."],
+			"progress": ["If your cloak snaps sideways, you are close. When the banners crack and the ring closes, shelter behind a lee stone or brace — the gust shoves, it does not ask."],
 			"complete": ["Pool checked, shore quiet. The isles approve of you. Provisionally. Next, the Gale Spires north-west — something tolls the weather there."]}},
 	{"id": "f6_gale_warden", "kind": "side", "village": "aurelion",
 		"category": "floor6", "floor": 6,
@@ -776,16 +784,70 @@ const QUESTS: Array = [
 				"elixir_swift": 1}, "reputation": {"aurelion": 30}},
 		"dialogue": {"offer": ["Spires, north-west. Vey paints a cyan ring before the burst — when you see it, move or jump."],
 			"progress": ["Watch the ground, not the warden. The ring is the honest part; the wind lies for fun."],
-			"complete": ["Warden retired, spires surveyed. One name left on this floor, and she holds the gate. Aureth. Say it quietly — the wind carries."]}},
+			"complete": ["Warden retired, spires surveyed. Lior at Kitewatch Rest, east, reads this floor's weather — hear him before the mountain of wind hears you."]}},
+	{"id": "f6_kites_over_lookout", "kind": "side", "village": "aurelion",
+		"category": "floor6", "floor": 6,
+		"title": "Kites over the Lookout", "giver": "Kitemaster Lior",
+		"giver_pos": Vector3(3532, 0, 26), "prereq": "f6_gale_warden",
+		"story": "East of the gate road the Windward Lookout watches the gate, and cloudback boars have taken to rooting in its lee where the gust lane cannot reach them. Kitemaster Lior flies signal kites from Kitewatch Rest and wants the lookout checked and the boars thinned before a kite-line snaps over the road.",
+		"objectives": [
+			{"type": "visit", "target": "windward_lookout", "count": 1,
+				"radius": 16.0, "label": "Check the Windward Lookout north-east (cross the east gust lane between gusts, or shelter at its lee stone)",
+				"pos": Vector3(3540, 0, -28)},
+			{"type": "kill", "target": "cloudback_boar", "count": 2,
+				"label": "Thin cloudback boars in the windward grass",
+				"pos": Vector3(3524, 0, -8)}],
+		"rewards": {"gold": 1080, "xp": 1420, "items": {"antidote": 2,
+				"elixir_swift": 1}, "reputation": {"aurelion": 30}},
+		"dialogue": {"offer": ["Nia sends me climbers who still have their hats. Good. Lookout north-east — mind the east lane: banners first, gust second, dignity third."],
+			"progress": ["Boars love the lee grass. The gust lane loves nobody. Cross on the warning, shelter on the lee stone, never argue mid-gust."],
+			"complete": ["Lookout clear, kites flying true. South-east next: Banner Hollow. Something there stands in ranks, facing the wind."]}},
+	{"id": "f6_banner_hollow", "kind": "side", "village": "aurelion",
+		"category": "floor6", "floor": 6,
+		"title": "The Banner Hollow", "giver": "Kitemaster Lior",
+		"giver_pos": Vector3(3532, 0, 26),
+		"prereq": "f6_kites_over_lookout",
+		"story": "South-east of Kitewatch, the Banner Hollow holds every standard the Skyreef ever tore down — and reef skeletons have started standing among the poles in ranks, facing into the wind, waiting. Lior wants the Hollow surveyed and its ranks broken.",
+		"objectives": [
+			{"type": "visit", "target": "banner_hollow", "count": 1,
+				"radius": 14.0, "label": "Survey the Banner Hollow south-east of Kitewatch Rest",
+				"pos": Vector3(3538, 0, 36)},
+			{"type": "kill", "target": "skeleton", "count": 3,
+				"label": "Break the skeleton ranks among the banner poles",
+				"pos": Vector3(3534, 0, 30)}],
+		"rewards": {"gold": 1160, "xp": 1540, "items": {"aether_shard": 1,
+				"mp_potion": 2}, "reputation": {"aurelion": 35}},
+		"dialogue": {"offer": ["Hollow, south-east. If the bones are standing in ranks, they are waiting for a gust to carry orders. Make sure the orders never arrive."],
+			"progress": ["Count the torn banners if you like. I count the gaps between the poles — that is where they stand."],
+			"complete": ["Ranks broken, banners quiet. Nia wants one patrol of the gate road before anyone knocks on the sovereign's court."]}},
+	{"id": "f6_skyreef_patrol", "kind": "side", "village": "aurelion",
+		"category": "floor6", "floor": 6,
+		"title": "Skyreef Patrol", "giver": "Windkeeper Nia",
+		"giver_pos": Vector3(3478, 0, 20),
+		"prereq": "f6_banner_hollow",
+		"story": "Before anyone faces Aureth, the gate road itself must hold — gust lanes and all. Nia orders one full patrol: gale hounds west of the road and a cloudback boar on its east flank.",
+		"objectives": [
+			{"type": "kill", "target": "gale_hound", "count": 2,
+				"label": "Patrol: thin gale hounds west of the gate road",
+				"pos": Vector3(3470, 0, -21)},
+			{"type": "kill", "target": "cloudback_boar", "count": 1,
+				"label": "Patrol: clear the cloudback boar from the road's east flank",
+				"pos": Vector3(3524, 0, -8)}],
+		"rewards": {"gold": 1280, "xp": 1700, "items": {"hp_potion": 2,
+				"elixir_swift": 1}, "reputation": {"aurelion": 40}},
+		"dialogue": {"offer": ["Aureth can wait one patrol. Roads first — even roads the wind keeps trying to move."],
+			"progress": ["Both sides of the road, all the way north. Time the north lane's gust before the arena — she will not wait for the weather."],
+			"complete": ["Road held. Now the Skyreef Sovereign has nowhere to hide behind."]}},
 	{"id": "f6_aureth_preview", "kind": "side", "village": "aurelion",
 		"category": "floor6", "floor": 6,
-		"title": "Aureth, the Skyreef Sovereign (Preview)",
+		"title": "Aureth, the Skyreef Sovereign",
 		"giver": "Windkeeper Nia",
-		"giver_pos": Vector3(3478, 0, 20), "prereq": "f6_gale_warden",
-		"story": "Aureth holds the Floor 6 gate arena where the wind changes its mind. This is a preview of her court: end the sovereign's watch and the gate onward opens, though the floor beyond is not yet charted.",
+		"giver_pos": Vector3(3478, 0, 20),
+		"prereq": "f6_skyreef_patrol",
+		"story": "Aureth holds the Floor 6 gate arena where the wind changes its mind. End the sovereign's watch and the gate onward opens.",
 		"objectives": [
 			{"type": "kill", "target": "aureth_skyreef_sovereign", "count": 1,
-				"label": "Defeat Aureth, the Skyreef Sovereign, at the gate arena (preview)",
+				"label": "Defeat Aureth, the Skyreef Sovereign, at the gate arena",
 				"pos": Vector3(3500, 0, -42)},
 			{"type": "visit", "target": "floor6_gate", "count": 1,
 				"radius": 14.0, "label": "Stand at the open gate beyond the Skyreef Isles",
@@ -994,6 +1056,121 @@ static func lava_step(state: Dictionary, in_lava: bool,
 			stacks += 1
 	return {"phase": phase, "timer": timer, "tick_timer": tick_timer,
 		"stacks": stacks, "damage": damage, "entered": entered}
+
+
+# ------------------------------------------------------------- wind hazard
+## Floor 6 wind hazard (live): three gust lanes (capsules, zone-
+## local) blow on a staggered deterministic cycle — calm, then a
+## WIND_WARN_SEC telegraph (banners snap, cyan ring + message, NO
+## push), then a WIND_GUST_SEC gust that shoves the player along
+## the lane direction. Fairness contract, mirroring lava: the push
+## is always telegraphed first, peak push (WIND_PUSH_SPEED) beats a
+## run but not a sprint, bracing (blocking) cuts it to
+## WIND_BRACE_MULT, airborne players catch it harder
+## (WIND_AIR_MULT), and authored lee-stone shelters
+## (WIND_SHELTERS) inside every lane negate it completely. Lanes
+## blow toward the gate road / back down it — never toward the
+## world edge, the arena, a camp or a quest objective (validate()
+## proves the safe spots). main.gd owns presentation + the shove.
+const WIND_PERIOD_SEC := 9.0    # full calm->warn->gust cycle
+const WIND_CALM_SEC := 4.5      # safe crossing window each cycle
+const WIND_WARN_SEC := 1.6      # telegraph grace before the gust
+const WIND_GUST_SEC := 2.2      # push window (sin envelope)
+const WIND_PUSH_SPEED := 7.0    # peak shove m/s (> run 5.2, < sprint 9.5)
+const WIND_BRACE_MULT := 0.25   # blocking/brace counterplay
+const WIND_AIR_MULT := 1.5      # airborne catches the gust harder
+const WIND_NEAR_M := 3.0        # "near a gust lane" warning band
+
+const WIND_LANES: Array = [
+	{"id": "west_crosswind", "a": Vector3(-14, 0, -2),
+		"b": Vector3(-14, 0, 14), "radius": 3.2,
+		"dir": Vector3(1, 0, 0), "offset": 0.0},
+	{"id": "east_crosswind", "a": Vector3(18, 0, -18),
+		"b": Vector3(18, 0, 6), "radius": 3.2,
+		"dir": Vector3(-1, 0, 0), "offset": 3.0},
+	{"id": "north_crosswind", "a": Vector3(-20, 0, -33),
+		"b": Vector3(12, 0, -33), "radius": 2.8,
+		"dir": Vector3(0, 0, 1), "offset": 6.0},
+]
+
+## Lee-stone shelter discs (zone-local) inside the lanes: standing
+## in one negates the gust. Dressing builds a standing stone slab
+## + cyan ring at each disc so shelter reads at a glance.
+const WIND_SHELTERS: Array = [
+	{"id": "west_lee_stone", "pos": Vector3(-14, 0, 6),
+		"radius": 2.2, "lane": "west_crosswind"},
+	{"id": "east_lee_stone", "pos": Vector3(18, 0, -6),
+		"radius": 2.2, "lane": "east_crosswind"},
+	{"id": "north_lee_stone", "pos": Vector3(0, 0, -33),
+		"radius": 2.2, "lane": "north_crosswind"},
+]
+
+
+## Pure gust cycle for one lane at time t (seconds, any clock).
+## Returns {phase: "calm"|"warning"|"gust", strength01 (0 unless
+## gusting, sin envelope), warn_progress (0..1 through the
+## telegraph), cycle_t}. Deterministic: same t, same weather.
+static func wind_cycle(t: float, offset: float = 0.0) -> Dictionary:
+	var ct := fposmod(t + offset, WIND_PERIOD_SEC)
+	if ct < WIND_CALM_SEC:
+		return {"phase": "calm", "strength01": 0.0,
+			"warn_progress": 0.0, "cycle_t": ct}
+	if ct < WIND_CALM_SEC + WIND_WARN_SEC:
+		return {"phase": "warning", "strength01": 0.0,
+			"warn_progress": (ct - WIND_CALM_SEC) / WIND_WARN_SEC,
+			"cycle_t": ct}
+	if ct < WIND_CALM_SEC + WIND_WARN_SEC + WIND_GUST_SEC:
+		var f := (ct - WIND_CALM_SEC - WIND_WARN_SEC) / WIND_GUST_SEC
+		return {"phase": "gust", "strength01": sin(f * PI),
+			"warn_progress": 1.0, "cycle_t": ct}
+	return {"phase": "calm", "strength01": 0.0,
+		"warn_progress": 0.0, "cycle_t": ct}
+
+
+## Wind state at a world position on Floor 6 at time t. Returns
+## {in_lane, sheltered, shelter_id, near_lane, lane_id, phase,
+## strength01, warn_progress, dir (world XZ unit push direction),
+## push_speed (m/s before brace/air multipliers; 0 unless gusting
+## unsheltered in a lane)}. Shelter discs win over lanes.
+static func wind_state_at(pos: Vector3, t: float,
+		centre: Vector3 = FLOOR6_CENTRE) -> Dictionary:
+	var local := Vector2(pos.x - centre.x, pos.z - centre.z)
+	for shelter in WIND_SHELTERS:
+		var sp: Vector3 = shelter.pos
+		if local.distance_to(Vector2(sp.x, sp.z)) \
+				<= float(shelter.radius):
+			return {"in_lane": true, "sheltered": true,
+				"shelter_id": str(shelter.id), "near_lane": false,
+				"lane_id": str(shelter.lane), "phase": "calm",
+				"strength01": 0.0, "warn_progress": 0.0,
+				"dir": Vector3.ZERO, "push_speed": 0.0}
+	var best_edge := 1e9
+	var best: Dictionary = {}
+	for lane in WIND_LANES:
+		var a3: Vector3 = lane.a
+		var b3: Vector3 = lane.b
+		var seg := _seg_dist_2d(local, Vector2(a3.x, a3.z),
+			Vector2(b3.x, b3.z))
+		var edge := float(seg.dist) - float(lane.radius)
+		if edge < best_edge:
+			best_edge = edge
+			best = lane
+	if best.is_empty() or best_edge > WIND_NEAR_M:
+		return {"in_lane": false, "sheltered": false,
+			"shelter_id": "", "near_lane": false, "lane_id": "",
+			"phase": "calm", "strength01": 0.0,
+			"warn_progress": 0.0, "dir": Vector3.ZERO,
+			"push_speed": 0.0}
+	var cycle := wind_cycle(t, float(best.offset))
+	var in_lane := best_edge < 0.0
+	var strength := float(cycle.strength01) if in_lane else 0.0
+	return {"in_lane": in_lane, "sheltered": false,
+		"shelter_id": "", "near_lane": not in_lane,
+		"lane_id": str(best.id), "phase": str(cycle.phase),
+		"strength01": strength,
+		"warn_progress": float(cycle.warn_progress),
+		"dir": best.dir,
+		"push_speed": WIND_PUSH_SPEED * strength}
 
 
 # ---------------------------------------------------------------- builders
@@ -2072,11 +2249,12 @@ static func _build_emberfall_caldera(root: Node3D, centre: Vector3,
 		["← Cinderwatch Camp", "Ventkeeper's Rest →",
 			"Gate · Pyrax ↑"])
 
-## Floor 6 preview dressing: floating skyreef isles. Galehaven
-## Roost (W, sole settlement, Nia + windmill), sky-pool (W), Gale
-## Spires (NW, Vey), Windward Lookout (NE), sky-coral trees,
-## satellite floating islets with waterfalls beyond the rail, wind
-## ribbons, boss arena at the gate. Preview: no new hazard.
+## Floor 6 dressing: floating skyreef isles. Galehaven Roost (W,
+## Nia + windmill), Kitewatch Rest (E, Lior + signal kites),
+## sky-pool (W), Gale Spires (NW, Vey), Windward Lookout (NE),
+## Banner Hollow (SE), sky-coral trees, satellite floating islets
+## with waterfalls beyond the rail, wind ribbons, gust-lane
+## streaks/banners/lee stones (WIND_LANES), boss arena at gate.
 static func _build_skyreef_isles(root: Node3D, centre: Vector3,
 		colliders: Array) -> void:
 	var rng := RandomNumberGenerator.new()
@@ -2103,7 +2281,7 @@ static func _build_skyreef_isles(root: Node3D, centre: Vector3,
 	_box(root, Vector3(-12, 0.06, 20), Vector3(24, 0.05, 3.2),
 		Color(0.55, 0.60, 0.55), 0.05).cast_shadow = \
 		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_label(root, "SKYREEF ISLES (PREVIEW)", Vector3(0, 14.5, -56),
+	_label(root, "SKYREEF ISLES", Vector3(0, 14.5, -56),
 		Color(0.65, 0.98, 1.0), 0.015)
 	# Satellite floating islets beyond the rail: grass cap, inverted
 	# rock cone, sky-coral tree, waterfall sheet on some.
@@ -2332,11 +2510,100 @@ static func _build_skyreef_isles(root: Node3D, centre: Vector3,
 		var flame := _sphere(root, Vector3(sx, 1.9, -36), 0.5, Color.WHITE,
 			Vector3(0.85, 1.4, 0.85))
 		flame.mesh.material = _emissive(Color(0.45, 0.92, 1.0), 2.8)
-	_label(root, "AURETH'S ARENA (PREVIEW)", Vector3(0, 7.8, -42),
+	_label(root, "AURETH'S ARENA", Vector3(0, 7.8, -42),
 		Color(0.70, 0.98, 1.0), 0.014)
+	# Kitewatch Rest (E settlement): tents, fire, signal-kite poles
+	# with streaming kite diamonds. Lior stands at (32, 26).
+	_tent(root, Vector3(37, 0, 30), -0.7, Color(0.88, 0.62, 0.55))
+	_tent(root, Vector3(27, 0, 31), 0.6, Color(0.55, 0.78, 0.78))
+	_tent(root, Vector3(38, 0, 21), 2.2, Color(0.62, 0.82, 0.72))
+	_campfire(root, Vector3(32, 0, 26))
+	_label(root, "KITEWATCH REST", Vector3(32, 6.4, 26),
+		Color(0.75, 0.98, 1.0), 0.015)
+	for i in 4:
+		var kp := Vector3(32, 0.4, 26) + Vector3(
+			rng.randf_range(-4.5, 4.5), 0, rng.randf_range(-4.5, 4.5))
+		_box(root, kp, Vector3(0.85, 0.8, 0.85),
+			Color(0.55, 0.46, 0.34), rng.randf() * TAU)
+		colliders.append({"pos": centre + kp, "radius": 0.6})
+	for pole2 in [Vector3(28.5, 0, 22.5), Vector3(35.5, 0, 29.5)]:
+		_cyl(root, pole2 + Vector3(0, 3.1, 0), 0.07, 0.10, 6.2,
+			Color(0.42, 0.34, 0.24), 6)
+		var kite := _box(root, pole2 + Vector3(-1.6, 6.6, 0),
+			Vector3(1.5, 1.9, 0.07), coral)
+		kite.rotation.z = 0.78
+		var ktail := _box(root, pole2 + Vector3(-2.9, 5.5, 0),
+			Vector3(1.6, 0.28, 0.07), teal)
+		ktail.rotation.z = 0.45
+		colliders.append({"pos": centre + pole2, "radius": 0.4})
+	# Banner Hollow (SE): torn standards ring, coral rubble.
+	var hollow := Vector3(38, 0, 36)
+	for i in 9:
+		var ha := TAU * float(i) / 9.0
+		var hp := hollow + Vector3(cos(ha), 0, sin(ha)) * 6.5
+		_cyl(root, hp + Vector3(0, 2.0, 0), 0.06, 0.09, 4.0,
+			Color(0.42, 0.34, 0.24), 6)
+		var torn := _box(root, hp + Vector3(-0.85, 3.45, 0),
+			Vector3(1.7, 0.7, 0.06),
+			coral if i % 2 == 0 else teal)
+		torn.rotation.z = rng.randf_range(0.05, 0.30)
+		_sphere(root, hp + Vector3(0.6, 0.3, 0.4),
+			rng.randf_range(0.4, 0.7), stone_dark, Vector3(1, 0.7, 1))
+		colliders.append({"pos": centre + hp, "radius": 0.4})
+	_label(root, "BANNER HOLLOW", hollow + Vector3(0, 6.2, 0),
+		Color(0.85, 0.98, 1.0), 0.012)
+	# Gust lanes (WIND_LANES): pale streak strips streaming along
+	# the push direction, banner poles at both ends, and a lee
+	# stone + cyan shelter ring at every WIND_SHELTERS disc, so a
+	# lane, its direction and its shelter read at a glance.
+	for lane in WIND_LANES:
+		var la: Vector3 = lane.a
+		var lb: Vector3 = lane.b
+		var ldir: Vector3 = lane.dir
+		var yaw := atan2(ldir.x, ldir.z)
+		var steps := int(la.distance_to(lb) / 3.0)
+		for i in steps + 1:
+			var lp2 := la.lerp(lb, float(i) / float(maxi(1, steps)))
+			for side in [-1.6, 0.0, 1.6]:
+				var off: Vector3 = Vector3(ldir.z, 0, -ldir.x) * float(side)
+				var streak := _box(root, lp2 + off
+					+ Vector3(0, 0.10, 0), Vector3(0.5, 0.06, 2.4),
+					Color.WHITE, yaw)
+				streak.mesh.material = _alpha(
+					Color(0.65, 0.97, 1.0, 0.38))
+				streak.cast_shadow = \
+					GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for endp in [la, lb]:
+			_cyl(root, endp + Vector3(0, 2.6, 0), 0.07, 0.09, 5.2,
+				Color(0.42, 0.34, 0.24), 6)
+			var lban := _box(root, endp + ldir * 1.35
+				+ Vector3(0, 4.5, 0), Vector3(0.07, 0.85, 2.7)
+				if absf(ldir.z) > 0.5 else Vector3(2.7, 0.85, 0.07),
+				teal)
+			lban.rotation.z = 0.10 * ldir.x
+			lban.rotation.x = -0.10 * ldir.z
+			colliders.append({"pos": centre + endp, "radius": 0.4})
+	for shelter in WIND_SHELTERS:
+		var sp3: Vector3 = shelter.pos
+		var ring := _cyl(root, sp3 + Vector3(0, 0.09, 0),
+			float(shelter.radius), float(shelter.radius), 0.08,
+			Color.WHITE, 24)
+		ring.mesh.material = _alpha(Color(0.45, 0.95, 1.0, 0.30))
+		ring.cast_shadow = \
+			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var slab2 := _box(root, sp3 + Vector3(0, 1.5, 0),
+			Vector3(0.7, 3.0, 3.4) if absf(sp3.x) > 1.0
+			else Vector3(3.4, 3.0, 0.7), stone_dark)
+		slab2.rotation.z = 0.06
+		var stip := _sphere(root, sp3 + Vector3(0, 3.25, 0), 0.26,
+			Color.WHITE)
+		stip.mesh.material = _emissive(Color(0.55, 0.95, 1.0), 1.8)
+		colliders.append({"pos": centre + sp3, "radius": 0.8})
+	_label(root, "LEE STONE — SHELTER", Vector3(-14, 4.6, 6),
+		Color(0.70, 0.98, 1.0), 0.010)
 	_signpost(root, Vector3(4.5, 0, 30),
-		["← Galehaven Roost", "Windward Lookout →",
-			"Gate · Aureth (Preview) ↑"])
+		["← Galehaven Roost", "Kitewatch Rest →",
+			"Gate · Aureth ↑"])
 
 ## Self-check used by tests: quests/bosses/fauna/NPC anchors consistent.
 static func validate(known_quest_ids: Array = []) -> Array[String]:
@@ -2366,8 +2633,8 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			var local: Vector3 = obj.pos - centre_for_floor(int(def.floor))
 			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
 				errors.append("quest %s objective outside zone" % def.id)
-	# Live floors 2-5: full 6-quest chains. Floor 6 preview: 3.
-	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6, 6: 3}
+	# Live floors 2-6: full 6-quest chains.
+	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6, 6: 6}
 	for floor_num in [2, 3, 4, 5, 6]:
 		if quest_ids_for_floor(floor_num).size() < int(min_quests[floor_num]):
 			errors.append("floor %d quest chain too short (%d)"
@@ -2499,4 +2766,78 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 	for spec in fauna_plan(5, FLOOR5_CENTRE):
 		if bool(lava_state_at(spec.pos).in_lava):
 			errors.append("floor5 fauna %s spawns in lava" % spec.data.id)
+	# Wind hazard fairness: telegraph constants sane (warn window
+	# real, calm window crossable, push beatable by sprint/brace),
+	# shelters really sit in their lane and negate it at gust peak,
+	# lanes never blow toward the world edge, and no spawn/camp/
+	# NPC/objective/fauna/arena/gate position starts in a lane.
+	if WIND_WARN_SEC < 1.0 or WIND_CALM_SEC < 3.0 \
+			or WIND_PUSH_SPEED <= 5.2 or WIND_PUSH_SPEED >= 9.5 \
+			or WIND_BRACE_MULT <= 0.0 or WIND_BRACE_MULT >= 0.5 \
+			or WIND_CALM_SEC + WIND_WARN_SEC + WIND_GUST_SEC \
+				> WIND_PERIOD_SEC:
+		errors.append("wind telegraph/push constants unfair")
+	# A warning must never push; a gust peak must.
+	if float(wind_cycle(WIND_CALM_SEC + WIND_WARN_SEC * 0.5)
+			.strength01) != 0.0:
+		errors.append("wind warning phase pushes")
+	if float(wind_cycle(WIND_CALM_SEC + WIND_WARN_SEC
+			+ WIND_GUST_SEC * 0.5).strength01) < 0.99:
+		errors.append("wind gust peak too weak")
+	for shelter in WIND_SHELTERS:
+		var sp2: Vector3 = shelter.pos
+		var in_its_lane := false
+		for lane in WIND_LANES:
+			if str(lane.id) != str(shelter.lane):
+				continue
+			var la: Vector3 = lane.a
+			var lb: Vector3 = lane.b
+			if float(_seg_dist_2d(Vector2(sp2.x, sp2.z),
+					Vector2(la.x, la.z),
+					Vector2(lb.x, lb.z)).dist) < float(lane.radius):
+				in_its_lane = true
+			# Push must head back toward the zone centre half, never
+			# out over the edge: dir . (lane midpoint) <= 0.
+			var mid := (la + lb) * 0.5
+			if (lane.dir as Vector3).dot(
+					Vector3(mid.x, 0, mid.z).normalized()) > 0.01:
+				errors.append("wind lane %s blows toward the edge"
+					% lane.id)
+		if not in_its_lane:
+			errors.append("wind shelter %s not in its lane"
+				% shelter.id)
+		# Sheltered at gust peak for its lane: zero push.
+		var lane_offset := 0.0
+		for lane2 in WIND_LANES:
+			if str(lane2.id) == str(shelter.lane):
+				lane_offset = float(lane2.offset)
+		var peak_t := WIND_CALM_SEC + WIND_WARN_SEC \
+			+ WIND_GUST_SEC * 0.5 - lane_offset
+		var sheltered := wind_state_at(FLOOR6_CENTRE + sp2, peak_t)
+		if not bool(sheltered.sheltered) \
+				or float(sheltered.push_speed) != 0.0:
+			errors.append("wind shelter %s does not negate gust"
+				% shelter.id)
+	var wind_safe: Array = [Vector3(0, 0, 34), Vector3(10, 0, 38),
+		Vector3(0, 0, -42), Vector3(0, 0, -50), Vector3(-23, 0, 19),
+		Vector3(32, 0, 26), Vector3(-26, 0, -8), Vector3(40, 0, -28)]
+	for local2 in wind_safe:
+		if bool(wind_state_at(FLOOR6_CENTRE + local2, 0.0).in_lane):
+			errors.append("floor6 safe spot %s inside gust lane"
+				% str(local2))
+	for npc2 in NPCS:
+		if int(npc2.floor) == 6 \
+				and bool(wind_state_at(npc2.pos, 0.0).in_lane):
+			errors.append("floor6 npc %s stands in gust lane" % npc2.id)
+	for def2 in QUESTS:
+		if int(def2.floor) != 6:
+			continue
+		for obj2 in def2.objectives:
+			if bool(wind_state_at(obj2.pos, 0.0).in_lane):
+				errors.append("quest %s objective inside gust lane"
+					% def2.id)
+	for spec2 in fauna_plan(6, FLOOR6_CENTRE):
+		if bool(wind_state_at(spec2.pos, 0.0).in_lane):
+			errors.append("floor6 fauna %s spawns in gust lane"
+				% spec2.data.id)
 	return errors

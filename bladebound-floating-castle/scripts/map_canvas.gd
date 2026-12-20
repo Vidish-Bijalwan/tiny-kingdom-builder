@@ -69,6 +69,15 @@ const BAKE_CACHE_VERSION := 1
 var _is_bake_owner := false
 var _job_queue: Array = []
 var _processing := false
+## WorkerThreadPool task ids owned by the bake owner. EVERY task must be
+## wait_for_task_completion()'d before teardown: an unwaited task (even a
+## completed GDScript-lambda task, or a named task still running at quit)
+## aborts the process at pool shutdown (heap corruption / SIGSEGV in
+## pthread_mutex_lock, exit 134 — bisected 2026-12-20). Tasks therefore
+## use named bound callables (never lambdas), completed ids are reaped in
+## _process, and _exit_tree drains whatever is still in flight.
+var _task_ids: Array[int] = []
+var _pending_draw := {}  # job_name -> draw Callable awaiting cache verdict
 var _view_size := Vector2.ZERO  # size in current draw space (bake-aware)
 var _pos_scale := 0.55          # world->draw-space scale for positions
 var _bake_mode := false
@@ -135,14 +144,42 @@ var _idle_bake_t := 0.0
 
 
 func _process(delta: float) -> void:
+	if not _is_bake_owner:
+		return
+	_reap_tasks()
 	# Bake owner only: start the deferred world bake after 25 s so a
 	# player who never opens the map still gets it before they do,
 	# without competing with boot/first-play frames.
-	if not _is_bake_owner or _world_requested:
+	if _world_requested:
 		return
 	_idle_bake_t += delta
 	if _idle_bake_t >= 25.0:
 		request_world_bake()
+
+
+func _exit_tree() -> void:
+	# Drain in-flight worker tasks before teardown (see _task_ids note):
+	# quitting with a cache load / PNG save still running aborts at
+	# WorkerThreadPool shutdown, and waiting also guarantees the disk
+	# cache file is fully written instead of truncated.
+	if _is_bake_owner:
+		for task_id in _task_ids:
+			WorkerThreadPool.wait_for_task_completion(task_id)
+		_task_ids.clear()
+
+
+func _add_task(callable: Callable) -> void:
+	_task_ids.append(WorkerThreadPool.add_task(callable))
+
+
+func _reap_tasks() -> void:
+	# wait_for_task_completion on an already-completed task returns
+	# immediately and releases the task; is_task_completed alone does
+	# NOT (polling without waiting still aborted at exit).
+	for i in range(_task_ids.size() - 1, -1, -1):
+		if WorkerThreadPool.is_task_completed(_task_ids[i]):
+			WorkerThreadPool.wait_for_task_completion(_task_ids[i])
+			_task_ids.remove_at(i)
 
 
 static func _cache_path(store: String) -> String:
@@ -157,17 +194,9 @@ func _queue_job(job_name: String, tex_size: Vector2i, transparent: bool,
 		_cache_tried[store] = true
 		if FileAccess.file_exists(_cache_path(store)):
 			_queued[job_name] = true
-			var owner = self
-			WorkerThreadPool.add_task(func() -> void:
-				var img := Image.load_from_file(_cache_path(store))
-				if img != null and not img.is_empty():
-					img.generate_mipmaps()
-					owner.call_deferred("_cache_loaded", store,
-						job_name, img)
-				else:
-					owner.call_deferred("_cache_missed", store,
-						job_name, tex_size, transparent, mipmaps,
-						draw_fn))
+			_pending_draw[job_name] = draw_fn
+			_add_task(Callable(self, "_cache_load_worker").bind(
+				store, job_name, tex_size, transparent, mipmaps))
 			return
 	_queued[job_name] = true
 	_job_queue.append({"name": job_name, "size": tex_size,
@@ -253,10 +282,8 @@ func _process_queue() -> void:
 				# instead of rebaking (see _try_cache_load).
 				var img_copy := img.duplicate() as Image
 				var store_name := str(job.store)
-				WorkerThreadPool.add_task(func() -> void:
-					DirAccess.make_dir_recursive_absolute(
-						"user://map_cache")
-					img_copy.save_png(_cache_path(store_name)))
+				_add_task(Callable(self, "_cache_save_worker").bind(
+					img_copy, store_name))
 		_notify_instances()
 	_processing = false
 
@@ -280,17 +307,42 @@ func _store_tex(store: String, tex: Texture2D) -> void:
 				_sprites[store.substr(7)] = tex
 
 
+## Worker thread: load + mipmap the disk-cached bake. Named callable
+## (never a lambda — see _task_ids note); result returns via deferred
+## call so texture creation stays on the main thread.
+func _cache_load_worker(store: String, job_name: String,
+		tex_size: Vector2i, transparent: bool, mipmaps: bool) -> void:
+	var img := Image.load_from_file(_cache_path(store))
+	if img != null and not img.is_empty():
+		img.generate_mipmaps()
+		call_deferred("_cache_loaded", store, job_name, img)
+	else:
+		call_deferred("_cache_missed", store, job_name, tex_size,
+			transparent, mipmaps)
+
+
+## Worker thread: PNG-encode a finished bake into the disk cache.
+func _cache_save_worker(img_copy: Image, store_name: String) -> void:
+	DirAccess.make_dir_recursive_absolute("user://map_cache")
+	img_copy.save_png(_cache_path(store_name))
+
+
 func _cache_loaded(store: String, job_name: String, img: Image) -> void:
 	_queued.erase(job_name)
+	_pending_draw.erase(job_name)
 	_store_tex(store, ImageTexture.create_from_image(img))
 	print("[map-bake] cache hit ", store, " ", img.get_size())
 	_notify_instances()
 
 
 func _cache_missed(store: String, job_name: String, tex_size: Vector2i,
-		transparent: bool, mipmaps: bool, draw_fn: Callable) -> void:
+		transparent: bool, mipmaps: bool) -> void:
 	_queued.erase(job_name)
-	_queue_job(job_name, tex_size, transparent, mipmaps, store, draw_fn)
+	var draw_fn: Callable = _pending_draw.get(job_name, Callable())
+	_pending_draw.erase(job_name)
+	if draw_fn.is_valid():
+		_queue_job(job_name, tex_size, transparent, mipmaps, store,
+			draw_fn)
 
 
 func _notify_instances() -> void:
