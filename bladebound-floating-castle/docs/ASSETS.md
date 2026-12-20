@@ -118,3 +118,42 @@ const EXT = preload("res://scripts/external_assets.gd")
 - Draw calls in test scene: 38 MultiMesh batches / 4,196 instances for
   the full scatter set. Caps in helpers: trees ≤240, undergrowth
   ≤1500, mushrooms ≤800, grass ≤6000.
+
+## Kavex GameDev-Resources sweep (2026-12-20)
+
+Source list: https://github.com/kavex/gamedev-resources (archived list;
+every asset source in its Assets sections evaluated, licence checked
+per item before download). Integrated subset in `assets/kavex/`
+(119 files, ~9.1 MB) + registry `scripts/kavex_assets.gd`
+(`K.spawn(path, target_height)`, `K.icon(name)`), test
+`tests/kavex_assets_test.tscn` 117 PASS headless Godot 4.3.
+Full per-file credits: `assets/kavex/CREDITS-*.md`.
+
+| Kavex source | Verdict | Integrated |
+|---|---|---|
+| game-icons.net | CC BY 3.0, credit in CREDITS-icons-textures.md | 32 skill/item SVG icons (Lorc/Delapouite/Skoll) |
+| Polyhaven | CC0 | 4 PBR texture sets 512px (grass/cliff/cedar/snow); HDR sky + realistic models rejected (size/style) |
+| ambientCG | CC0 verified | Not downloaded: 8-9 MB/set, Polyhaven covered gaps; safe later |
+| Kenney | CC0 | Mini Characters/Dungeon + Castle catapult/tower/gate GLBs (town/nature already in game) |
+| Poly Pizza | CC0 per model | NPC woman, 5 animals, dragon/goblin/giant/slime/bat/skeleton, weapons/armour, fireplace/inn/house/tower/windmill/props, rocks |
+| OpenGameArt | CC0/CC-BY per item | Music/SFX/ambience selections below; blend-only models rejected |
+| FreePD (mirror, site closed) | CC0 | Town + forest music (Kevin MacLeod) |
+| Freesound | CC0 candidates exist | Not downloaded: login + 10-26 MB wav; OGA covered |
+| GameSounds/Kavex | GPL-3.0 | Rejected: copyleft vs MIT repo |
+| Octave UI | No hosting | Rejected: public repo = hosting |
+| Musopen | Mixed/NC/ND | Rejected |
+| PlainTextures | No redistribution | Rejected |
+| Matcaps | No licence/provenance | Rejected |
+| PBRPX | Licence unverifiable on site | Rejected |
+| OpenClipart | CC0 | Skipped: style/provenance inconsistent |
+| Reiner's Tilesets | Custom, no re-hosting | Rejected |
+| Blender models/Blendkit | Royalty-free, no redistribution | Rejected |
+| Sketchfab/CGTextures/LotPixel/GameDevMarket/Vecteezy/TimeFantasy/Oryx/GameartGuppy/Soundrangers/PacDV/FreeSFX/SpriteLib/420 icons/2D UI pack | Paid, limited, custom or style-mismatch | Not integrated; check licence per item before any future use |
+
+Audio integrated: town/forest music, forest-yellow-witch loop
+(CC-BY 4.0), water stream ambience (CC-BY 3.0), chest open
+(CC-BY 3.0), levelup/coin/magic/sword SFX (CC0). Attribution lines
+in `assets/kavex/CREDITS-audio.md` must ship in game credits.
+Scale caveat: model native sizes vary; always spawn via
+`K.spawn(path, target_height)`. Kenney GLBs need their sibling
+`Textures/colormap.png` (kept per kit).
