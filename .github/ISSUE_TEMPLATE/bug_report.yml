@@ -1,0 +1,62 @@
+name: Bug report
+description: Report a bug so we can fix it
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting! Clear steps help us fix it fast.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What went wrong, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start the game, choose ...
+        2. Go to ...
+        3. Press ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Game version / commit
+      description: Output of `git log -1 --oneline`, if you pulled from GitHub
+  - type: input
+    id: godot
+    attributes:
+      label: Godot version
+      placeholder: e.g. 4.8
+  - type: input
+    id: hardware
+    attributes:
+      label: OS and hardware
+      placeholder: e.g. Ubuntu, i3, Intel UHD, 8 GB RAM
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Gameplay / combat
+        - Death / respawn
+        - Weapons / gear / cape
+        - World / terrain / chunks
+        - Visual glitch (white patches, flicker, clipping)
+        - Performance / lag
+        - UI / HUD / menus
+        - Quests / NPCs
+        - Audio
+        - Multiplayer
+        - Accessibility barrier
+        - Other
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots / console errors
+      description: Drag screenshots here. Paste any red console errors.

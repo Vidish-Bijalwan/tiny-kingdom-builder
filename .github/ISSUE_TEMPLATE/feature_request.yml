@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest an idea for the game
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to see?
+      description: Describe the feature or content.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help?
+      description: What problem does it solve, or what fun does it add?
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - World / environment
+        - Combat / sword skills
+        - Quests / story
+        - Characters / gear
+        - UI / HUD
+        - Multiplayer / social
+        - Performance
+        - Accessibility
+        - Other
+  - type: checkboxes
+    id: offer
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to help build this
