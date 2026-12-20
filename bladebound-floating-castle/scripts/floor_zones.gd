@@ -63,13 +63,22 @@ extends RefCounted
 ## pews, a nave aisle, pearl stepping-stones and the gate-road
 ## causeway as the dry route.
 ##
+## Floor 8 "Starfall Observatory" is a PREVIEW zone (original
+## night/crystal theme): sole settlement Lensfall Camp with
+## Stargazer Iona, a 3-quest preview chain, restockable crystal
+## fauna, Cael the Lens Warden (mini-boss, authored telegraph
+## profile below) and Nyxara, the Starfall Sovereign, as boss
+## preview at the gate arena — her death opens the gate onward,
+## return portal steps to Floor 7. Promotion to live later keeps
+## the three preview quest ids, like Floors 4-7 did.
+##
 ## Data-first like content_pack.gd: quests merge into BBQuests via
 ## quests.gd; main.gd owns spawning/colliders/portal state and calls
-## build_dressing() from _build_floor_zone() for floors 2-7.
+## build_dressing() from _build_floor_zone() for floors 2-8.
 ## All names are original to Bladebound. Centres follow main's
 ## FLOOR_OFFSET (700 m per floor on +X): Floor 2 = (700,0,0),
 ## Floor 3 = (1400,0,0), Floor 4 = (2100,0,0), Floor 5 = (2800,0,0),
-## Floor 6 = (3500,0,0), Floor 7 = (4200,0,0).
+## Floor 6 = (3500,0,0), Floor 7 = (4200,0,0), Floor 8 = (4900,0,0).
 ## Zone radius 62 = guard-rail ring.
 
 const ContentPack = preload("res://scripts/content_pack.gd")
@@ -81,6 +90,7 @@ const FLOOR4_CENTRE := Vector3(2100, 0, 0)
 const FLOOR5_CENTRE := Vector3(2800, 0, 0)
 const FLOOR6_CENTRE := Vector3(3500, 0, 0)
 const FLOOR7_CENTRE := Vector3(4200, 0, 0)
+const FLOOR8_CENTRE := Vector3(4900, 0, 0)
 const ZONE_RADIUS := 62.0
 ## Skeletons main.gd spawns per floor-zone entry; validate() budgets
 ## quest kill totals against this + fauna plan counts (one visit).
@@ -137,6 +147,10 @@ const NPCS: Array = [
 		"title": "Tidekeeper's Rest", "floor": 7, "model": "Knight",
 		"tint": Color(0.16, 0.38, 0.44), "accent": Color(0.35, 0.95, 0.90),
 		"pos": Vector3(4232, 0, 26), "yaw": -0.9},
+	{"id": "iona", "name": "Stargazer Iona",
+		"title": "Lensfall Camp", "floor": 8, "model": "Mage",
+		"tint": Color(0.20, 0.16, 0.42), "accent": Color(0.72, 0.55, 1.0),
+		"pos": Vector3(4878, 0, 20), "yaw": 0.8},
 ]
 
 ## Named floor bosses (villain-shaped for main._spawn_villain; main tags
@@ -190,9 +204,18 @@ const BOSSES := {
 			"telegraph_sec": 1.25, "cooldown_sec": 5.0,
 			"radius_m": 10.5, "damage_mult": 1.0, "adds": 0},
 		"lore": "Vespera sang the Sunken Choir under the water and stayed to conduct it. The bells toll in her time now; climbers who miss the beat do not get a second verse."},
+	8: {"id": "nyxara_starfall_sovereign", "name": "Nyxara",
+		"title": "the Starfall Sovereign, Floor 8 Boss (Preview)",
+		"model": "Mage", "scale": 1.60, "hp": 3600.0, "damage": 56.0,
+		"xp": 1750, "tint": Color(0.18, 0.14, 0.40),
+		"accent": Color(0.72, 0.55, 1.0),
+		"ability": {"id": "comet_crown", "pattern": "ground_slam",
+			"telegraph_sec": 1.3, "cooldown_sec": 5.0,
+			"radius_m": 11.0, "damage_mult": 1.0, "adds": 0},
+		"lore": "Nyxara crowned herself with a fallen star and has been collecting the rest ever since. The observatory lenses all point at her now; she prefers an audience that cannot look away."},
 }
 
-## Floor 4-7 mini-bosses (villain-shaped; main spawns via mini_boss_plan()
+## Floor 4-8 mini-bosses (villain-shaped; main spawns via mini_boss_plan()
 ## on floor entry and re-crowns it if it fell, like content-pack
 ## mini-bosses). The ability profile drives the authored telegraph:
 ## 1.0 s wind-up, 8.5 m danger ring (main reads villain.ability).
@@ -245,6 +268,18 @@ const MINI_BOSSES: Array = [
 			"radius_m": 9.5, "damage_mult": 0.9, "adds": 0},
 		"loot": {"rune_teal": 1, "mp_potion": 2},
 		"lore": "Thren dives for the bells the flood took and surfaces with whatever they were still ringing about. The aqua ring on the ground is the toll arriving early."},
+	{"id": "cael_lens_warden", "name": "Cael",
+		"title": "the Lens Warden", "kind": "mini_boss",
+		"model": "Rogue_Hooded", "scale": 1.48, "hp": 1780.0,
+		"damage": 50.0, "xp": 940, "tint": Color(0.22, 0.18, 0.44),
+		"accent": Color(0.72, 0.55, 1.0), "floor": 8,
+		"spawn_pos": Vector3(4866, 0, -24), "arena_radius": 20.0,
+		"quest_id": "f8_lens_warden", "enrage_at": 0.3,
+		"ability": {"id": "starfall_shards", "pattern": "ground_slam",
+			"telegraph_sec": 1.2, "cooldown_sec": 4.6,
+			"radius_m": 10.0, "damage_mult": 0.9, "adds": 0},
+		"loot": {"aether_shard": 2, "mp_potion": 2},
+		"lore": "Cael polishes the great lens and drops starlight on anyone who walks its ring uninvited. The violet ring on the ground is the shardfall arriving early."},
 ]
 
 ## Floor 3 fauna (animal-shaped for main._spawn_animal, stable ids for
@@ -417,8 +452,45 @@ const FLOOR7_FAUNA: Array = [
 			Vector3(26, 0, -36), Vector3(-44, 0, 16)]},
 ]
 
+
+## Floor 8 fauna (animal-shaped, stable ids for quest kills/loot).
+## Crystal-night species: they own the crater rim and crystal garden.
+const FLOOR8_FAUNA: Array = [
+	{"id": "star_hound", "species": "Star Hound", "hp": 245.0,
+		"xp": 116, "hostile": true, "speed": 6.3,
+		"body": Color(0.30, 0.24, 0.58), "scale": 0.62,
+		"temperament": "hostile", "level_band": Vector2i(22, 26),
+		"offsets": [Vector3(-36, 0, 2), Vector3(-18, 0, -18),
+			Vector3(30, 0, -20), Vector3(38, 0, 22), Vector3(-42, 0, -28),
+			Vector3(16, 0, -34)]},
+	{"id": "crystalback_boar", "species": "Crystalback Boar",
+		"hp": 265.0, "xp": 112, "hostile": true, "speed": 5.4,
+		"body": Color(0.42, 0.34, 0.62), "scale": 0.80,
+		"temperament": "hostile", "level_band": Vector2i(21, 25),
+		"offsets": [Vector3(-28, 0, -32), Vector3(24, 0, -8),
+			Vector3(-14, 0, 34), Vector3(42, 0, -30)]},
+	{"id": "moon_hare", "species": "Moon Hare", "hp": 40.0,
+		"xp": 36, "hostile": false, "speed": 6.7,
+		"body": Color(0.86, 0.84, 0.96), "scale": 0.26,
+		"temperament": "passive", "level_band": Vector2i(20, 21),
+		"offsets": [Vector3(-12, 0, 28), Vector3(14, 0, 30),
+			Vector3(-38, 0, 30), Vector3(36, 0, 34)]},
+	{"id": "obsidian_tortoise", "species": "Obsidian Tortoise",
+		"hp": 320.0, "xp": 84, "hostile": false, "speed": 1.2,
+		"body": Color(0.16, 0.14, 0.28), "scale": 0.76,
+		"temperament": "neutral", "level_band": Vector2i(22, 25),
+		"offsets": [Vector3(-18, 0, -2), Vector3(20, 0, -28)]},
+	{"id": "comet_kite", "species": "Comet Kite", "hp": 58.0,
+		"xp": 72, "hostile": false, "speed": 7.9,
+		"body": Color(0.62, 0.52, 0.98), "scale": 0.38,
+		"temperament": "passive", "level_band": Vector2i(21, 21),
+		"bird": true, "offsets": [Vector3(-22, 0, -38),
+			Vector3(26, 0, -36), Vector3(-44, 0, 16)]},
+]
+
 ## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 chain (6)
-## + Floor 5 chain (6) + Floor 6 chain (6) + Floor 7 chain (6).
+## + Floor 5 chain (6) + Floor 6 chain (6) + Floor 7 chain (6)
+## + Floor 8 preview chain (3).
 ## Kill/visit only — every
 ## objective is fed by systems main already runs (animal/villain/boss
 ## kills, check_visit). First quest has no prereq: a climber who rushed
@@ -1048,6 +1120,59 @@ const QUESTS: Array = [
 		"dialogue": {"offer": ["North, at the gate. When the aqua ring closes on the ground, jump the chime. Come back breathing — she collects the other kind."],
 			"progress": ["Her chime is telegraphed in aqua. The choir warns its own, in harmony."],
 			"complete": ["The hymn ends and the gate stands open. Whatever floor is next, it just heard the last bell."]}},
+	{"id": "f8_first_starfall", "kind": "side", "village": "aurelion",
+		"category": "floor8", "floor": 8,
+		"title": "First Starfall", "giver": "Stargazer Iona",
+		"giver_pos": Vector3(4878, 0, 20), "prereq": "",
+		"story": "The Starfall Observatory never sees morning; stars fall here instead of rain, and the crystals hum before each shower. Stargazer Iona of Lensfall Camp wants the Meteor Crater checked and the star hounds on its rim thinned before the gate road is trusted.",
+		"objectives": [
+			{"type": "visit", "target": "meteor_crater", "count": 1,
+				"radius": 16.0,
+				"label": "Check the Meteor Crater west of the gate road",
+				"pos": Vector3(4874, 0, -8)},
+			{"type": "kill", "target": "star_hound", "count": 2,
+				"label": "Thin star hounds around the crater rim",
+				"pos": Vector3(4864, 0, 2)}],
+		"rewards": {"gold": 1020, "xp": 1380, "items": {"hp_potion": 2,
+			"mp_potion": 1}, "reputation": {"aurelion": 20}},
+		"dialogue": {"offer": ["Welcome to the Starfall Observatory, climber. Mind the crystals — they sing before they fall. Crater west, hounds on the violet rim."],
+			"progress": ["If the ground glitters under your boots, you are close. If it hums, look up — then move."],
+			"complete": ["Crater checked, rim quiet. The stars approve. Provisionally. Next, the Crystal Orrery north-west — something polishes its lens there."]}},
+	{"id": "f8_lens_warden", "kind": "side", "village": "aurelion",
+		"category": "floor8", "floor": 8,
+		"title": "The Lens Warden", "giver": "Stargazer Iona",
+		"giver_pos": Vector3(4878, 0, 20), "prereq": "f8_first_starfall",
+		"story": "Cael, the Lens Warden, holds the Crystal Orrery in the north-west and drops starfall shards on anything that walks its ring. Iona wants the orrery surveyed and its warden retired.",
+		"objectives": [
+			{"type": "visit", "target": "crystal_orrery", "count": 1,
+				"radius": 16.0, "label": "Survey the Crystal Orrery in the north-west",
+				"pos": Vector3(4864, 0, -30)},
+			{"type": "kill", "target": "cael_lens_warden", "count": 1,
+				"label": "Defeat Cael, the Lens Warden, at the orrery ring",
+				"pos": Vector3(4866, 0, -24)}],
+		"rewards": {"gold": 1340, "xp": 1720, "items": {"rune_crystal": 1,
+			"mp_potion": 2}, "reputation": {"aurelion": 30}},
+		"dialogue": {"offer": ["Orrery, north-west. Cael paints a violet ring before the shards land — when you see it, move or jump."],
+			"progress": ["Watch the ground, not the warden. The ring is the honest part; the stars keep secrets."],
+			"complete": ["Warden retired, orrery surveyed. Only the sovereign at the gate is still collecting starlight."]}},
+	{"id": "f8_nyxara_preview", "kind": "side", "village": "aurelion",
+		"category": "floor8", "floor": 8,
+		"title": "Nyxara, the Starfall Sovereign (Preview)",
+		"giver": "Stargazer Iona",
+		"giver_pos": Vector3(4878, 0, 20), "prereq": "f8_lens_warden",
+		"story": "Nyxara holds the Floor 8 gate arena where the fallen stars are gathered. End the sovereign's watch and the gate onward opens.",
+		"objectives": [
+			{"type": "kill", "target": "nyxara_starfall_sovereign", "count": 1,
+				"label": "Defeat Nyxara, the Starfall Sovereign, at the gate arena",
+				"pos": Vector3(4900, 0, -42)},
+			{"type": "visit", "target": "floor8_gate", "count": 1,
+				"radius": 14.0, "label": "Stand at the open gate beyond the Starfall Observatory",
+				"pos": Vector3(4900, 0, -50)}],
+		"rewards": {"gold": 2250, "xp": 3050, "items": {"rune_crystal": 2,
+			"healing_crystal": 1}, "reputation": {"aurelion": 60}},
+		"dialogue": {"offer": ["North, at the gate. When the violet ring closes on the ground, jump the comet crown. Come back breathing — she collects the other kind."],
+			"progress": ["Her crown is telegraphed in violet. The observatory warns its own, in starlight."],
+			"complete": ["The last star falls quiet and the gate stands open. Whatever floor is next, it just saw the sky go dark."]}},
 ]
 
 
@@ -1069,16 +1194,17 @@ static func quest_ids_for_floor(floor_num: int) -> Array:
 
 ## Fauna spawn plan [{data, pos}] for a floor, resolved against centre.
 ## Floor 2 delegates to the content-pack plan (single source); floors
-## 3-7 use their FLOORn_FAUNA tables. Other floors: no authored fauna.
+## 3-8 use their FLOORn_FAUNA tables. Other floors: no authored fauna.
 static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 	if floor_num == 2:
 		return ContentPack.fauna_spawn_plan(centre)
-	if floor_num not in [3, 4, 5, 6, 7]:
+	if floor_num not in [3, 4, 5, 6, 7, 8]:
 		return []
 	var table: Array = FLOOR3_FAUNA if floor_num == 3 else \
 		(FLOOR4_FAUNA if floor_num == 4 else \
 		(FLOOR5_FAUNA if floor_num == 5 else \
-		(FLOOR6_FAUNA if floor_num == 6 else FLOOR7_FAUNA)))
+		(FLOOR6_FAUNA if floor_num == 6 else
+		(FLOOR7_FAUNA if floor_num == 7 else FLOOR8_FAUNA))))
 	var plan: Array = []
 	for fauna in table:
 		for offset in fauna.offsets:
@@ -1089,7 +1215,7 @@ static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
 
 
 ## Mini-boss spawn plan [{data, pos, floor}] for a floor (Floor 4:
-## Orun; Floor 5: Vorath; Floor 6: Vey; Floor 7: Thren).
+## Orun; Floor 5: Vorath; Floor 6: Vey; Floor 7: Thren; Floor 8: Cael).
 ## main re-crowns a fallen
 ## mini-boss on floor entry.
 static func mini_boss_plan(floor_num: int) -> Array:
@@ -1788,7 +1914,7 @@ static func _signpost(parent: Node3D, pos: Vector3, lines: Array) -> void:
 		Color(1.0, 0.93, 0.76), 0.0085)
 
 
-## Build the authored dressing for floors 2-7 under `parent` (main's
+## Build the authored dressing for floors 2-8 under `parent` (main's
 ## zone root, already at centre; all positions here are zone-local).
 ## Returns {root, colliders} with main-format circle colliders in world
 ## space. Other floors return an empty root (generic pad).
@@ -1810,6 +1936,8 @@ static func build_dressing(parent: Node3D, floor_num: int,
 		_build_skyreef_isles(root, centre, colliders)
 	elif floor_num == 7:
 		_build_sunken_choir(root, centre, colliders)
+	elif floor_num == 8:
+		_build_starfall_observatory(root, centre, colliders)
 	for def in NPCS:
 		if int(def.floor) == floor_num:
 			_npc_figure(root, def, centre)
@@ -3499,6 +3627,286 @@ static func _build_sunken_choir(root: Node3D, centre: Vector3,
 
 
 ## Self-check used by tests: quests/bosses/fauna/NPC anchors consistent.
+## Floor 8 dressing (PREVIEW): the Starfall Observatory — a
+## night/crystal dome. Lensfall Camp (W, sole settlement, Iona),
+## the Meteor Crater (W), Crystal Orrery (NW, Cael), Telescope
+## Terrace (NE), Crystal Garden (SE), crystal pines, satellite
+## crystal islets beyond the rail, boss arena at the gate.
+static func _build_starfall_observatory(root: Node3D,
+		centre: Vector3, colliders: Array) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 8107
+	var stone := Color(0.42, 0.40, 0.58)
+	var stone_dark := Color(0.26, 0.24, 0.42)
+	var violet := Color(0.45, 0.32, 0.85)
+	var cyan := Color(0.35, 0.85, 1.0)
+	var disc := _cyl(root, Vector3(0, 0.0, 0), ZONE_RADIUS + 3.0,
+		ZONE_RADIUS + 4.0, 0.10, Color(0.22, 0.20, 0.42), 48)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var under := _cyl(root, Vector3(0, -6.4, 0), ZONE_RADIUS + 2.0,
+		3.0, 12.6, Color(0.16, 0.14, 0.30), 36)
+	under.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Pale lavender gate-road slabs + camp path.
+	for i in 15:
+		var slab := _box(root, Vector3(rng.randf_range(-0.4, 0.4), 0.07,
+			34.0 - float(i) * 6.0), Vector3(5.2, 0.08, 5.4),
+			stone if i % 2 == 0 else stone_dark,
+			rng.randf_range(-0.04, 0.04))
+		slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(-12, 0.06, 20), Vector3(24, 0.05, 3.2),
+		Color(0.34, 0.32, 0.50), 0.05).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_label(root, "STARFALL OBSERVATORY (PREVIEW)",
+		Vector3(0, 14.5, -56), Color(0.80, 0.68, 1.0), 0.015)
+	# Satellite crystal islets beyond the rail.
+	for spec in [[-78.0, 6.0, -30.0, 9.0], [76.0, 9.0, -38.0, 11.0],
+			[-84.0, 11.0, 22.0, 8.0], [82.0, 5.0, 28.0, 9.5],
+			[-40.0, 14.0, -78.0, 10.0], [44.0, 12.0, -80.0, 8.5],
+			[0.0, 16.0, -92.0, 12.0]]:
+		var ip := Vector3(spec[0], spec[1], spec[2])
+		var ir: float = spec[3]
+		_cyl(root, ip, ir, ir * 0.92, 0.8, Color(0.15, 0.14, 0.30), 20)
+		var cone := _cyl(root, ip + Vector3(0, -ir * 0.62, 0),
+			ir * 0.92, 0.6, ir * 1.25, Color(0.20, 0.18, 0.36), 16)
+		cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var spire := _cyl(root, ip + Vector3(0, 3.4, 0), 0.08, 1.3,
+			6.4, violet if int(spec[0]) % 2 == 0 else cyan, 6)
+		spire.rotation.z = rng.randf_range(-0.16, 0.16)
+		var itip := _sphere(root, ip + Vector3(0, 6.9, 0), 0.42,
+			Color.WHITE)
+		itip.mesh.material = _emissive(Color(0.80, 0.68, 1.0), 2.2)
+		itip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Meteor Crater west: dark bowl, starlight pool, crystal shards.
+	_cyl(root, Vector3(-26, 0.06, -8), 11.2, 11.8, 0.12,
+		Color(0.20, 0.18, 0.36), 32).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var pool := _cyl(root, Vector3(-26, 0.14, -8), 8.2, 8.6, 0.14,
+		Color.WHITE, 32)
+	pool.mesh.material = _emissive(Color(0.38, 0.30, 0.95), 1.1)
+	pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 12:
+		var a := TAU * float(i) / 12.0
+		var cp := Vector3(-26, 0, -8) + Vector3(cos(a), 0, sin(a)) * 10.4
+		var h := rng.randf_range(1.6, 3.6)
+		var shard := _cyl(root, cp + Vector3(0, h * 0.5, 0), 0.06,
+			rng.randf_range(0.5, 0.9), h,
+			violet if i % 2 == 0 else cyan, 6)
+		shard.rotation.z = cos(a) * 0.35
+		shard.rotation.x = -sin(a) * 0.35
+		colliders.append({"pos": centre + cp, "radius": 0.9})
+	var heart := _cyl(root, Vector3(-26, 2.6, -8), 0.10, 1.5, 5.2,
+		violet, 6)
+	heart.rotation.z = 0.14
+	var htip := _sphere(root, Vector3(-26.7, 5.5, -8), 0.5, Color.WHITE)
+	htip.mesh.material = _emissive(Color(0.85, 0.72, 1.0), 2.6)
+	colliders.append({"pos": centre + Vector3(-26, 0, -8),
+		"radius": 1.6})
+	_label(root, "THE METEOR CRATER", Vector3(-26, 7.6, -8),
+		Color(0.82, 0.70, 1.0), 0.012)
+	# Crystal Orrery NW: pillar, hovering orb ring, tilted ring
+	# segments, crystal spires. Cael stands at (-34, -24).
+	var orr := Vector3(-38, 0, -32)
+	_cyl(root, orr + Vector3(0, 2.6, 0), 0.7, 1.2, 5.2, stone_dark, 10)
+	var sun := _sphere(root, orr + Vector3(0, 6.4, 0), 1.15, Color.WHITE)
+	sun.mesh.material = _emissive(Color(1.0, 0.85, 0.45), 2.4)
+	colliders.append({"pos": centre + orr, "radius": 1.4})
+	for i in 8:
+		var a2 := TAU * float(i) / 8.0
+		var op := orr + Vector3(cos(a2) * 6.5,
+			6.4 + sin(a2 * 2.0) * 1.1, sin(a2) * 6.5)
+		var orb := _sphere(root, op, rng.randf_range(0.4, 0.75),
+			Color.WHITE)
+		orb.mesh.material = _emissive(
+			violet if i % 2 == 0 else cyan, 2.0)
+		orb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var seg := _box(root, orr + Vector3(cos(a2 + 0.39) * 6.5,
+			6.4 + sin((a2 + 0.39) * 2.0) * 1.1,
+			sin(a2 + 0.39) * 6.5), Vector3(4.6, 0.14, 0.5),
+			stone, -a2)
+		seg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for sp in [Vector3(-48, 0, -38), Vector3(-29, 0, -39),
+			Vector3(-47, 0, -22), Vector3(-28, 0, -27)]:
+		var h2 := rng.randf_range(4.5, 8.0)
+		var spire2 := _cyl(root, sp + Vector3(0, h2 * 0.5, 0), 0.08,
+			rng.randf_range(0.9, 1.4), h2,
+			cyan if int(sp.x) % 2 == 0 else violet, 6)
+		spire2.rotation.z = rng.randf_range(-0.18, 0.18)
+		colliders.append({"pos": centre + sp, "radius": 1.3})
+	_label(root, "CRYSTAL ORRERY", orr + Vector3(0, 10.6, 0),
+		Color(0.82, 0.70, 1.0), 0.013)
+	# Telescope Terrace NE: deck, dome, great telescope to the sky.
+	var ter := Vector3(40, 0, -28)
+	for sx in [-3.2, 3.2]:
+		for sz in [-3.2, 3.2]:
+			_cyl(root, ter + Vector3(sx, 1.6, sz), 0.22, 0.30, 3.2,
+				stone_dark, 7)
+	_box(root, ter + Vector3(0, 3.35, 0), Vector3(8.4, 0.35, 8.4),
+		stone, 0.08)
+	_cyl(root, ter + Vector3(1.8, 4.4, 1.6), 1.7, 1.9, 1.8,
+		Color(0.55, 0.52, 0.68), 14)
+	var dome := _sphere(root, ter + Vector3(1.8, 5.3, 1.6), 1.9,
+		Color(0.38, 0.34, 0.58), Vector3(1, 0.72, 1))
+	dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var scope := _cyl(root, ter + Vector3(-1.6, 5.6, -1.8), 0.42, 0.62,
+		5.2, Color(0.72, 0.58, 0.30), 10)
+	scope.rotation = Vector3(0.85, 0, 0.30)
+	var lens := _sphere(root, ter + Vector3(-2.4, 7.9, -3.6), 0.5,
+		Color.WHITE)
+	lens.mesh.material = _emissive(cyan, 2.0)
+	colliders.append({"pos": centre + ter, "radius": 4.4})
+	_label(root, "TELESCOPE TERRACE", ter + Vector3(0, 9.4, 0),
+		Color(0.82, 0.70, 1.0), 0.012)
+	# Crystal Garden SE: glowing shard cluster.
+	var gar := Vector3(38, 0, 36)
+	for i in 14:
+		var gp := gar + Vector3(rng.randf_range(-6.0, 6.0), 0,
+			rng.randf_range(-6.0, 6.0))
+		var h3 := rng.randf_range(1.2, 4.2)
+		var gshard := _cyl(root, gp + Vector3(0, h3 * 0.5, 0), 0.05,
+			rng.randf_range(0.4, 0.8), h3,
+			violet if i % 3 != 0 else cyan, 6)
+		gshard.rotation.z = rng.randf_range(-0.3, 0.3)
+		if h3 > 3.0:
+			colliders.append({"pos": centre + gp, "radius": 0.8})
+	_label(root, "CRYSTAL GARDEN", gar + Vector3(0, 6.2, 0),
+		Color(0.82, 0.70, 1.0), 0.012)
+	# Crystal pines: dark trunks, stacked violet/teal cones.
+	var trees := [Vector2(-14, 38), Vector2(16, 36), Vector2(-52, -6),
+		Vector2(52, -16), Vector2(-10, -36), Vector2(12, -38),
+		Vector2(-8, 12), Vector2(10, -16), Vector2(34, 42),
+		Vector2(-36, 42), Vector2(48, 14), Vector2(-48, 28)]
+	for p in trees:
+		var sc := rng.randf_range(0.9, 1.35)
+		_cyl(root, Vector3(p.x, 1.6 * sc, p.y), 0.18 * sc, 0.36 * sc,
+			3.2 * sc, Color(0.16, 0.12, 0.24), 7)
+		var crown_col := violet if int(p.x) % 3 == 0 else \
+			Color(0.20, 0.45, 0.62)
+		_cyl(root, Vector3(p.x, 4.2 * sc, p.y), 0.10, 1.9 * sc,
+			3.4 * sc, crown_col, 8)
+		_cyl(root, Vector3(p.x, 6.0 * sc, p.y), 0.06, 1.25 * sc,
+			2.6 * sc, crown_col.lightened(0.18), 8)
+		var ttip := _sphere(root, Vector3(p.x, 7.5 * sc, p.y), 0.26,
+			Color.WHITE)
+		ttip.mesh.material = _emissive(Color(0.85, 0.72, 1.0), 1.9)
+		colliders.append({"pos": centre + Vector3(p.x, 0, p.y),
+			"radius": 0.6})
+	# Ground crystals + stargrass (multimesh) + drifting motes.
+	var cry_tf: Array[Transform3D] = []
+	for i in 260:
+		var a3 := rng.randf() * TAU
+		var r3 := sqrt(rng.randf()) * 58.0
+		var p3 := Vector3(cos(a3) * r3, 0, sin(a3) * r3)
+		if absf(p3.x) < 4.2 or p3.distance_to(Vector3(-26, 0, -8)) < 12.0:
+			continue
+		var sc3 := rng.randf_range(0.5, 1.5)
+		cry_tf.append(Transform3D(
+			Basis(Vector3.UP, rng.randf() * TAU)
+			.scaled(Vector3(sc3, sc3, sc3)),
+			p3 + Vector3(0, 0.45 * sc3, 0)))
+	var cry_mesh := CylinderMesh.new()
+	cry_mesh.top_radius = 0.03
+	cry_mesh.bottom_radius = 0.22
+	cry_mesh.height = 0.9
+	cry_mesh.radial_segments = 6
+	cry_mesh.material = _emissive(Color(0.55, 0.42, 1.0), 1.2)
+	_multimesh(root, cry_mesh, cry_tf)
+	var tuft_tf: Array[Transform3D] = []
+	for i in 380:
+		var a4 := rng.randf() * TAU
+		var r4 := sqrt(rng.randf()) * 58.0
+		var p4 := Vector3(cos(a4) * r4, 0, sin(a4) * r4)
+		if absf(p4.x) < 4.2 or p4.distance_to(Vector3(-26, 0, -8)) < 11.5:
+			continue
+		var sc4 := rng.randf_range(0.55, 1.05)
+		tuft_tf.append(Transform3D(
+			Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sc4, sc4, sc4)),
+			p4 + Vector3(0, 0.42 * sc4, 0)))
+	var tuft_mesh := CylinderMesh.new()
+	tuft_mesh.top_radius = 0.16
+	tuft_mesh.bottom_radius = 0.05
+	tuft_mesh.height = 0.62
+	tuft_mesh.radial_segments = 6
+	tuft_mesh.material = _mat(Color(0.28, 0.30, 0.58))
+	_multimesh(root, tuft_mesh, tuft_tf)
+	for i in 36:
+		var a5 := rng.randf() * TAU
+		var mote := _sphere(root, Vector3(cos(a5), 0, sin(a5))
+			* rng.randf_range(8.0, 52.0)
+			+ Vector3(0, rng.randf_range(1.6, 7.0), 0), 0.13, Color.WHITE)
+		mote.mesh.material = _emissive(Color(0.85, 0.78, 1.0), 2.2)
+		mote.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Shooting-star streaks frozen overhead.
+	for i in 7:
+		var streak := _box(root, Vector3(rng.randf_range(-55.0, 55.0),
+			rng.randf_range(16.0, 26.0), rng.randf_range(-60.0, 30.0)),
+			Vector3(9.0, 0.12, 0.35), Color.WHITE,
+			rng.randf_range(-0.5, 0.5))
+		streak.rotation.z = -0.42
+		streak.mesh.material = _alpha(Color(0.85, 0.80, 1.0, 0.55))
+		streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Lensfall Camp (W, sole settlement): observatory dome with
+	# telescope, tents, fire, crates, violet banners. Iona (-22, 20).
+	var obs := Vector3(-34, 0, 28)
+	_cyl(root, obs + Vector3(0, 2.4, 0), 3.1, 3.6, 4.8,
+		Color(0.48, 0.45, 0.60), 14)
+	var odome := _sphere(root, obs + Vector3(0, 4.8, 0), 3.3,
+		Color(0.30, 0.26, 0.52), Vector3(1, 0.78, 1))
+	odome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, obs + Vector3(0, 6.2, 2.2), Vector3(1.1, 2.6, 1.6),
+		Color(0.10, 0.09, 0.20))
+	var oscope := _cyl(root, obs + Vector3(0, 7.0, 3.4), 0.34, 0.5,
+		4.4, Color(0.72, 0.58, 0.30), 10)
+	oscope.rotation = Vector3(0.95, 0, 0)
+	_box(root, obs + Vector3(0, 1.5, 3.55), Vector3(1.3, 2.6, 0.25),
+		Color(0.24, 0.18, 0.36))
+	colliders.append({"pos": centre + obs, "radius": 3.9})
+	_tent(root, Vector3(-28, 0, 24), 0.8, Color(0.34, 0.28, 0.58))
+	_tent(root, Vector3(-17, 0, 25), -0.5, Color(0.42, 0.34, 0.62))
+	_tent(root, Vector3(-29, 0, 14), 1.9, Color(0.28, 0.36, 0.56))
+	_campfire(root, Vector3(-23, 0, 19))
+	_label(root, "LENSFALL CAMP", Vector3(-23, 6.4, 19),
+		Color(0.85, 0.74, 1.0), 0.015)
+	for i in 4:
+		var cp2 := Vector3(-23, 0.4, 19) + Vector3(
+			rng.randf_range(-4.5, 4.5), 0, rng.randf_range(-4.5, 4.5))
+		_box(root, cp2, Vector3(0.85, 0.8, 0.85),
+			Color(0.36, 0.30, 0.46), rng.randf() * TAU)
+		colliders.append({"pos": centre + cp2, "radius": 0.6})
+	for pole in [Vector3(-26.8, 0, 21.8), Vector3(-18.5, 0, 15.5)]:
+		_cyl(root, pole + Vector3(0, 2.6, 0), 0.07, 0.09, 5.2,
+			Color(0.24, 0.20, 0.36), 6)
+		var banner := _box(root, pole + Vector3(1.35, 4.5, 0),
+			Vector3(2.7, 0.85, 0.07), violet)
+		banner.rotation.z = 0.06
+		var star := _sphere(root, pole + Vector3(1.35, 4.5, 0.12),
+			0.30, Color.WHITE, Vector3(1, 1, 0.3))
+		star.mesh.material = _emissive(Color(1.0, 0.90, 0.55), 1.8)
+	# Boss arena at the gate: crystal post ring, violet braziers.
+	for i in 12:
+		var a6 := TAU * float(i) / 12.0
+		if absf(wrapf(a6 - PI * 0.5, -PI, PI)) < 0.30:
+			continue  # south entrance gap
+		var p6 := Vector3(0, 0, -42) + Vector3(cos(a6), 0, sin(a6)) * 10.5
+		var post := _cyl(root, p6 + Vector3(0, 1.7, 0), 0.10, 0.62,
+			3.4, violet if i % 2 == 0 else cyan, 6)
+		post.rotation.z = cos(a6) * 0.22
+		post.rotation.x = -sin(a6) * 0.22
+		var tip6 := _sphere(root, p6 + Vector3(0, 3.65, 0), 0.30,
+			Color.WHITE)
+		tip6.mesh.material = _emissive(Color(0.85, 0.72, 1.0), 2.2)
+		colliders.append({"pos": centre + p6, "radius": 0.85})
+	for sx in [-6.5, 6.5]:
+		_cyl(root, Vector3(sx, 0.7, -36), 0.55, 0.8, 1.4, stone_dark, 9)
+		var flame := _sphere(root, Vector3(sx, 1.9, -36), 0.5,
+			Color.WHITE, Vector3(0.85, 1.4, 0.85))
+		flame.mesh.material = _emissive(Color(0.65, 0.48, 1.0), 2.8)
+	_label(root, "NYXARA'S ARENA (PREVIEW)", Vector3(0, 7.8, -42),
+		Color(0.85, 0.74, 1.0), 0.014)
+	_signpost(root, Vector3(4.5, 0, 30),
+		["← Lensfall Camp", "Crystal Garden →",
+			"Gate · Nyxara (Preview) ↑"])
+
+
 static func validate(known_quest_ids: Array = []) -> Array[String]:
 	var errors: Array[String] = []
 	var ids: Dictionary = {}
@@ -3526,9 +3934,9 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			var local: Vector3 = obj.pos - centre_for_floor(int(def.floor))
 			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
 				errors.append("quest %s objective outside zone" % def.id)
-	# Live floors 2-7: full 6-quest chains.
-	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6, 6: 6, 7: 6}
-	for floor_num in [2, 3, 4, 5, 6, 7]:
+	# Live floors 2-7: full 6-quest chains; Floor 8 preview: 3.
+	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6, 6: 6, 7: 6, 8: 3}
+	for floor_num in [2, 3, 4, 5, 6, 7, 8]:
 		if quest_ids_for_floor(floor_num).size() < int(min_quests[floor_num]):
 			errors.append("floor %d quest chain too short (%d)"
 				% [floor_num, quest_ids_for_floor(floor_num).size()])
@@ -3561,7 +3969,7 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 		if not ids.has(boss.quest_id):
 			errors.append("mini-boss %s quest_id %s unknown"
 				% [boss.id, boss.quest_id])
-	for floor_num in [2, 3, 4, 5, 6, 7]:
+	for floor_num in [2, 3, 4, 5, 6, 7, 8]:
 		if not ContentPack.has_loot_table(str(boss_def(floor_num).id)):
 			errors.append("floor %d boss has no loot table" % floor_num)
 		killable[boss_def(floor_num).id] = true
@@ -3576,7 +3984,7 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 	# (fauna restocks only on entry) — summed kill counts per target may
 	# not exceed that target's per-entry spawn count. Bosses/mini-bosses
 	# spawn once; skeletons use main's per-entry budget.
-	for floor_num in [2, 3, 4, 5, 6, 7]:
+	for floor_num in [2, 3, 4, 5, 6, 7, 8]:
 		var budget: Dictionary = fauna_targets(floor_num)
 		budget["skeleton"] = SKELETON_SPAWNS_PER_ENTRY
 		budget[str(boss_def(floor_num).id)] = 1

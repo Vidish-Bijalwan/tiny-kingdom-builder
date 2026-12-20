@@ -35,7 +35,10 @@ extends RefCounted
 ## Choir is LIVE (promoted from the preview: full 6-quest chain,
 ## Cantor's Landing + Tidekeeper's Rest, Thren mini-boss, Vespera
 ## Floor Boss, telegraphed flood/tide hazard with safe pews and
-## causeway in floor_zones.gd, return portal to Floor 6).
+## causeway in floor_zones.gd, return portal to Floor 6). Floor 8
+## Starfall Observatory is a PREVIEW (sole settlement Lensfall Camp,
+## 3-quest preview chain, Cael mini-boss, Nyxara boss preview in
+## floor_zones.gd, return portal to Floor 7).
 ## All names are original to Bladebound.
 
 ## Top rail height. Player jump apex is 0.96 m (scale_config JUMP_VEL 6.5 at
@@ -325,10 +328,50 @@ const THEMES: Dictionary = {
 			"bell tolls (telegraphed)", "boss chime (telegraphed)"],
 		"ambience": "amb_river / distant drowned bells",
 	},
+	8: {
+		"floor": 8, "name": "Starfall Observatory", "status": "preview",
+		"epithet": "A night dome of crystal lenses under falling stars",
+		"biome": "crystal_night",
+		"palette": {
+			"ground": Color(0.13, 0.12, 0.26), "tree": Color(0.30, 0.22, 0.55),
+			"rock": Color(0.34, 0.32, 0.48), "water": Color(0.35, 0.30, 0.85),
+			"path": Color(0.42, 0.40, 0.58), "accent": Color(0.72, 0.55, 1.0),
+			"sky_horizon": Color(0.16, 0.14, 0.38),
+			"fog": Color(0.24, 0.20, 0.45)},
+		"flora": ["crystal pine", "starfern", "lens crystal",
+			"mooncap drift", "comet grass"],
+		"fauna": [
+			{"name": "Star Hound", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(22, 26),
+				"habitat": "meteor crater rim"},
+			{"name": "Crystalback Boar", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(21, 25),
+				"habitat": "crystal garden"},
+			{"name": "Moon Hare", "kind": "beast",
+				"temperament": "passive", "level_band": Vector2i(20, 21),
+				"habitat": "camp stargrass"},
+			{"name": "Obsidian Tortoise", "kind": "beast",
+				"temperament": "neutral", "level_band": Vector2i(22, 25),
+				"habitat": "orrery shade"},
+			{"name": "Comet Kite", "kind": "bird",
+				"temperament": "passive", "level_band": Vector2i(21, 21),
+				"habitat": "observatory updrafts"}],
+		"climate": {"temp_c": Vector2(2.0, 14.0), "humidity": 0.35,
+			"rainfall": "starfall showers, no rain",
+			"wind_ms": Vector2(1.0, 6.0),
+			"notes": "Perpetual twilight; crystals hum brighter before each starfall."},
+		"settlements": ["Lensfall Camp"],
+		"landmarks": ["Labyrinth Tower (observatory head)",
+			"The Meteor Crater", "The Crystal Orrery",
+			"Telescope Terrace", "Nyxara's Arena (Preview)"],
+		"hazards": ["world-edge fall", "star hounds",
+			"starfall shards (telegraphed)", "boss comet crown (telegraphed)"],
+		"ambience": "amb_crickets_night / distant crystal chimes",
+	},
 }
 
 
-## Theme dict for a floor. Floors above 7 reuse the Floor 3 shape with a
+## Theme dict for a floor. Floors above 8 reuse the Floor 3 shape with a
 ## shifted palette so the coordinator never gets an empty dict; their
 ## "status" stays "preview" until a real theme is authored.
 static func theme_for_floor(floor_num: int) -> Dictionary:

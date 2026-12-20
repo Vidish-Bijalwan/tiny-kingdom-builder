@@ -2344,9 +2344,9 @@ func _build_floor_zone(n: int) -> Dictionary:
 	add_child(root)
 	# Terrain pad at floor offset is flat y=0.
 	_box(root, Vector3(0, 0.03, -8), Vector3(5, 0.06, 92), Color(0.42, 0.34, 0.23))
-	# Lane W1: floors 2-7 get authored dressing (floor_zones.gd; Floor 7
-	# Sunken Choir is live) instead of the generic scatter below.
-	var authored := n in [2, 3, 4, 5, 6, 7]
+	# Lane W1: floors 2-8 get authored dressing (floor_zones.gd; Floor 8
+	# Starfall Observatory is a preview) instead of the generic scatter below.
+	var authored := n in [2, 3, 4, 5, 6, 7, 8]
 	# Trees / rocks / crystals dressing.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 9000 + n * 777
@@ -2391,7 +2391,8 @@ func _build_floor_zone(n: int) -> Dictionary:
 		4: ["Fernshade Lodge", "Vinebridge Rest House"],
 		5: ["Cinderwatch Lodge", "Caldera Rest House"],
 		6: ["Galehaven Lodge", "Skyreef Rest House"],
-		7: ["Cantor's Landing Lodge", "Tidekeeper's Rest House"]}
+		7: ["Cantor's Landing Lodge", "Tidekeeper's Rest House"],
+		8: ["Lensfall Lodge", "Observatory Rest House"]}
 	var hn: Array = house_names.get(n, ["House", "Rest House"])
 	_build_house(hn[0], centre + Vector3(-18, 0, 26), 0.6,
 		Color(0.78, 0.68, 0.54), palette.tree.darkened(0.25))
@@ -2414,7 +2415,7 @@ func _build_floor_zone(n: int) -> Dictionary:
 		BaseMaterial3D.SHADING_MODE_UNSHADED
 	var sign_node := Label3D.new()
 	sign_node.text = ("GATE TO FLOOR %d\nDefeat %s to open" % [n + 1,
-		FloorZonesRef.boss_def(n).name]) if n in [2, 3, 4, 5, 6, 7] else \
+		FloorZonesRef.boss_def(n).name]) if n in [2, 3, 4, 5, 6, 7, 8] else \
 		"GATE TO FLOOR %d\nDefeat the Floor Boss to open" % (n + 1)
 	sign_node.font_size = 64
 	sign_node.pixel_size = 0.01
@@ -2516,10 +2517,10 @@ func _enter_floor(n: int) -> void:
 	else:
 		portal_pos = zone.portal_pos
 		_set_portal_visual(zone.portal_node, portal_open)
-		# Lane W1 fauna restock per species (floors 2-7): animals despawn
+		# Lane W1 fauna restock per species (floors 2-8): animals despawn
 		# >150 m and quest kills thin the herds, so top each species back
 		# up to its plan count on entry — never duplicate a full herd.
-		if n in [2, 3, 4, 5, 6, 7]:
+		if n in [2, 3, 4, 5, 6, 7, 8]:
 			var live_counts := {}
 			for animal in animals:
 				var sid := str(animal.data.get("id", ""))
@@ -2553,7 +2554,7 @@ func _enter_floor(n: int) -> void:
 		if not live:
 			_spawn_villain(spec.data, spec.pos)
 	# Floor-zone mini-bosses (Floor 4: Orun; Floor 5: Vorath;
-	# Floor 6: Vey; Floor 7: Thren) — re-crown
+	# Floor 6: Vey; Floor 7: Thren; Floor 8: Cael) — re-crown
 	# rule as content-pack mini-bosses, no duplicates while live.
 	for spec in FloorZonesRef.mini_boss_plan(n):
 		var live2 := false
@@ -2565,7 +2566,7 @@ func _enter_floor(n: int) -> void:
 			_spawn_villain(spec.data, spec.pos)
 	if not portal_open:
 		var boss_pos: Vector3 = Vector3(0, 0, -60) if n == 1 else zone.center + Vector3(0, 0, -42)
-		if n in [2, 3, 4, 5, 6, 7]:
+		if n in [2, 3, 4, 5, 6, 7, 8]:
 			# Named Floor Boss (villain-shaped, tagged floor_boss so its
 			# death opens the portal — see _kill_enemy).
 			var fboss := _spawn_villain(FloorZonesRef.boss_def(n), boss_pos)
@@ -2825,9 +2826,9 @@ func _update_objective() -> void:
 		_objective_text = "Enter the gate to Floor %d [E]" % (floor_num + 1)
 		_objective_pos = portal_pos
 		return
-	# Lane W1: on floors 2-7 the floor quest chain is the objective —
+	# Lane W1: on floors 2-8 the floor quest chain is the objective —
 	# never point the tracker back at a Floor 1 quest 700 m away.
-	if floor_num in [2, 3, 4, 5, 6, 7] and quests:
+	if floor_num in [2, 3, 4, 5, 6, 7, 8] and quests:
 		for qid in FloorZonesRef.quest_ids_for_floor(floor_num):
 			var qstate: String = quests.state_of(qid)
 			if qstate in ["available", "active", "complete"]:
@@ -3641,7 +3642,7 @@ func _interact() -> void:
 				_enter_floor(floor_num + 1)
 			else:
 				_show_message("The gate is sealed. Defeat %s to open it." % (
-				FloorZonesRef.boss_def(floor_num).name if floor_num in [2, 3, 4, 5, 6, 7]
+				FloorZonesRef.boss_def(floor_num).name if floor_num in [2, 3, 4, 5, 6, 7, 8]
 				else "the Floor %d Boss" % floor_num))
 		"return":
 			_play_sfx("levelup", 0.65)
