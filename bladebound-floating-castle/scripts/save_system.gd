@@ -208,7 +208,12 @@ static func sanitize(state: Dictionary) -> Dictionary:
 	character.name = str(character.name)
 	character["class"] = str(character["class"])
 	if not (character.appearance is Dictionary):
-		character.appearance = default_character.appearance
+		character.appearance = {}
+	var appearance: Dictionary = character.appearance
+	for key in default_character.appearance:
+		appearance[key] = int(appearance.get(
+			key, default_character.appearance[key]))
+	character.appearance = appearance
 	out.character = character
 	out.level = maxi(1, int(out.level))
 	out.xp = maxi(0, int(out.xp))

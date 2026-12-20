@@ -48,6 +48,7 @@ var _focus_fn := Callable()
 var _timer := 0.0
 var _last_focus := Vector3(1e9, 0, 1e9)
 var _transitioning := false
+var density_scale := 1.0  # AutoQuality grass_density multiplier
 var _pending: Array = []  # deferred build args (singleton race)
 
 
@@ -174,6 +175,14 @@ func _process(delta: float) -> void:
 		refresh(false)
 
 
+## AutoQuality grass_density: uniform thinning multiplier on ring
+## targets (instances are shuffled per chunk, so a prefix thins evenly).
+func set_density_scale(v: float) -> void:
+	density_scale = clampf(v, 0.0, 1.5)
+	if not _chunks.is_empty():
+		refresh(true)
+
+
 ## Recompute ring targets; snap=true applies instantly (build,
 ## teleport/respawn), otherwise counts ease toward target so tufts
 ## sprinkle in/out over ~0.5 s instead of popping.
@@ -192,7 +201,7 @@ func refresh(snap: bool) -> void:
 		# little earlier than the raw edge distance suggests.
 		var d := sqrt(dx * dx + dz * dz) + CHUNK * 0.18
 		var target := int(round(float(c.total)
-			* density_for_distance(d)))
+			* density_for_distance(d) * density_scale))
 		c.target = target
 		if snap:
 			c.current = target

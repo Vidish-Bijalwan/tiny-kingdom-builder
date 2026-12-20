@@ -394,7 +394,8 @@ var _bounty_day := -1  # last day_of_year the bounty board was refreshed for
 var weather
 var achievements
 var combo_tracker = CombatFXRef.ComboTracker.new()
-var auto_quality = UiKitRef.AutoQuality.new(2, 60.0)
+var auto_quality = UiKitRef.AutoQuality.new(1, 60.0)  # start Balanced, step up only on headroom
+var _grass_density := 0.5
 # AutoQuality shadow gate: _update_day_night ANDs this with sun
 # elevation every frame, so Low (shadow_enabled=false) actually
 # disables the shadow pass in daytime instead of being overridden.
@@ -701,6 +702,7 @@ func _ready() -> void:
 	_init_villages()
 	_boot_mark("roster+villages")
 	_build_world()  # core only; dressing queued as deferred steps
+	_apply_quality_settings()  # boot at Balanced: render_scale/glow/grass from frame 1
 	_boot_mark("world core")
 	_build_player()
 	# HUD layer exists from boot (creator/clock/survival parent to it);
@@ -1336,6 +1338,7 @@ func _build_grass_chunks() -> void:
 	grass_chunks.build(Vector3.ZERO, WORLD_RADIUS, 3200, 3400, 7,
 		grass_avoid, Callable(self, "_grass_height"),
 		Callable(self, "_grass_focus"))
+	grass_chunks.set_density_scale(_grass_density)
 
 
 func _grass_height(x: float, z: float) -> float:
@@ -4068,6 +4071,7 @@ func _w2_refresh() -> void:
 			shell.scale = player_model.scale
 		player.add_child(shell)
 		_armour_shell = shell
+		shell.visible = fpp_blend < 0.05 and _player_fade < 0.5
 	_apply_character_stats()
 	_w2_refresh_hud()
 
@@ -6079,7 +6083,8 @@ func _die_player(cause: String) -> void:
 			{"floor": floor_num, "cause": cause,
 			"xp_penalty": 0, "gold_penalty": 0},
 			{"respawn": func() -> void: _respawn_player(),
-			"quit_menu": func() -> void: _respawn_player()})
+			"respawn_shrine": func() -> void: _respawn_player(),
+			"quit_menu": func() -> void: _quit_to_menu()})
 		ui_layer.add_child(death_screen)
 	death_screen.visible = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -6092,13 +6097,101 @@ func _die_player(cause: String) -> void:
 	# a 0-HP corpse state and destroy the player's manual save.
 
 
-## B1: respawn exactly once, however many buttons/keys ask.
+## In-place respawn (no scene reload back to the creator): restore
+## vitals, clear death/debuffs/aggro, teleport to spawn (nearest
+## unlocked shrine on Floor 1 when one is attuned), hide the death
+## screen and persist so the death count survives.
 var _respawning := false
 func _respawn_player() -> void:
-	if _respawning:
+	if _respawning or not dead:
 		return
 	_respawning = true
-	get_tree().reload_current_scene()
+	dead = false
+	_fall_death_done = false
+	player_hp = player_max_hp
+	mana = mana_max
+	stamina = stamina_max
+	exhausted = false
+	blocking = false
+	snare_timer = 0.0
+	knockback_vel = Vector3.ZERO
+	move_velocity = Vector3.ZERO
+	for key in cooldowns:
+		cooldowns[key] = 0.0
+	if survival:
+		survival.effects.clear()
+	# Reset aggro: damaged enemies near the corpse would re-aggro on
+	# sight (hp < max counts as hostile); send them home at full HP.
+	for enemy in enemies:
+		if enemy.has("node") and is_instance_valid(enemy.node):
+			enemy.attack_cd = 0.0
+			if float(enemy.get("hp", 0.0)) < float(enemy.get("max_hp", 0.0)):
+				enemy.hp = enemy.max_hp
+				if enemy.has("home"):
+					enemy.node.position = enemy.home
+		if party:
+			party.clear_enemy(_enemy_key(enemy))
+	if dungeon and dungeon.active:
+		dungeon.exit()
+	var spawn := Vector3(0, Terrain.ground_height(0, 27, 0.0), 27)
+	if floor_num > 1:
+		var zone := _build_floor_zone(floor_num)
+		spawn = zone.spawn_pos
+	elif traversal:
+		var best_d := 1e18
+		for shrine in traversal.unlocked_shrines():
+			var d: float = player.position.distance_squared_to(shrine.pos3)
+			if d < best_d:
+				best_d = d
+				spawn = shrine.pos3 + Vector3(0, 0.2, 2.0)
+	player.position = spawn
+	player.rotation.y = PI
+	cam_pos = Vector3.ZERO
+	if death_screen:
+		death_screen.visible = false
+	if respawn_button:
+		respawn_button.visible = false
+	game_state = "playing"
+	get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_play_anim(player_anim, "Idle")
+	_respawning = false
+	_show_message("You wake at the shrine. Deaths: %d" % int(stats.deaths))
+	_update_hud()
+	_save_game()  # persist deaths + respawn state (valid, full HP)
+
+
+## Quit to Menu (death + pause): back to the creator in-place, vitals
+## restored so re-diving never starts as a corpse. World/progress stay.
+func _quit_to_menu() -> void:
+	get_tree().paused = false
+	if death_screen:
+		death_screen.visible = false
+	if pause_screen:
+		pause_screen.visible = false
+	dead = false
+	_respawning = false
+	_fall_death_done = false
+	player_hp = player_max_hp
+	mana = mana_max
+	stamina = stamina_max
+	if survival:
+		survival.effects.clear()
+	game_state = "creator"
+	_ensure_deferred("creator")
+	creator_layer.visible = true
+	if creator_layer.has_meta("ui"):
+		(creator_layer.get_meta("ui").root as Control).visible = true
+	if dive_label:
+		dive_label.visible = false
+	if dive_overlay:
+		dive_overlay.color.a = 0.0
+	hud_layer.visible = false
+	_set_bars_visible(false)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_stage_creator_preview()
+	_refresh_creator_info()
+	_layout_creator()
 
 
 # ---- Animals (ANIMAL_DATA in scripts/systems/content_data.gd) --------------
@@ -8714,12 +8807,20 @@ func _build_creator() -> void:
 		stat_grid.add_child(chip)
 		stat_labels.append(sl)
 	ui["stat_labels"] = stat_labels
+	info_panel.clip_contents = true
+	var info_scroll := ScrollContainer.new()
+	info_scroll.horizontal_scroll_mode = \
+		ScrollContainer.SCROLL_MODE_DISABLED
+	info_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	info_scroll.custom_minimum_size = Vector2(0, 60)
+	info_v.add_child(info_scroll)
+	ui["info_scroll"] = info_scroll
 	creator_info = UiKitRef.label("", 13, Color(0.94, 0.89, 0.78),
 		{"wrap": true, "shadow": true})
-	creator_info.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	creator_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	creator_info.clip_text = true
 	creator_info.add_theme_font_size_override("font_size", 12)
-	info_v.add_child(creator_info)
+	info_scroll.add_child(creator_info)
 	# --- Centre-bottom: gear plaques (3x2) + CHOOSE banner ---
 	var gear_box := GridContainer.new()
 	gear_box.columns = 3
@@ -8732,9 +8833,12 @@ func _build_creator() -> void:
 		["Shield", "shield"], ["Helmet", "helmet"],
 		["Cape", "cape"], ["Pauldrons", "pauldrons"]]
 	for i in rows.size():
-		var button := UiKitRef.button(rows[i][0], Vector2(170, 42),
+		var button := UiKitRef.button(rows[i][0], Vector2(170, 52),
 			false, 13)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.clip_text = true
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		button.autowrap_mode = TextServer.AUTOWRAP_OFF
 		var key: String = rows[i][1]
 		button.pressed.connect(func() -> void: _cycle_appearance(key))
 		gear_box.add_child(button)
@@ -8838,7 +8942,7 @@ func _layout_creator() -> void:
 	var top := m + (72.0 if compact else 84.0)
 	var bottom := v.y - m
 	var choose_h := 46.0 if compact else 54.0
-	var gear_h := 76.0 if compact else 92.0
+	var gear_h := 112.0
 	var gear_y := bottom - choose_h - 10.0 - gear_h
 	var col_bottom := gear_y + gear_h
 	var left_w := clampf(v.x * 0.245, 272.0, 348.0)
@@ -8857,7 +8961,11 @@ func _layout_creator() -> void:
 	var host_y := join_y - 8.0 - row_h
 	var name_y := host_y - 8.0 - row_h
 	(ui.info_panel as Control).position = Vector2(right_x, top)
-	(ui.info_panel as Control).size = Vector2(right_w, name_y - 10.0 - top)
+	(ui.info_panel as Control).size = Vector2(right_w,
+		maxf(180.0, name_y - 10.0 - top))
+	if creator_info:
+		creator_info.custom_minimum_size.x = right_w - 58.0
+		_size_creator_info()
 	(ui.name_field as Control).position = Vector2(right_x, name_y)
 	(ui.name_field as Control).size = Vector2(right_w, row_h)
 	var half := (right_w - 8.0) * 0.5
@@ -8874,7 +8982,7 @@ func _layout_creator() -> void:
 	(ui.gear_box as Control).size = Vector2(center_w, gear_h)
 	var cell_w := (center_w - 16.0) / 3.0
 	for b in creator_buttons:
-		(b as Button).custom_minimum_size = Vector2(cell_w, 34.0 if compact else 42.0)
+		(b as Button).custom_minimum_size = Vector2(cell_w, 52.0)
 	var choose_w := clampf(center_w, 340.0, 460.0)
 	(ui.start as Control).position = Vector2(
 		center_x + (center_w - choose_w) * 0.5, bottom - choose_h)
@@ -8945,6 +9053,20 @@ func _refresh_creator_info() -> void:
 		BBWeaponsArmourRef.shield_line(_shield_key()),
 		"On" if appearance.cape == 1 else "Off",
 		"On" if appearance.pauldrons == 1 else "Off"]
+	_size_creator_info()
+
+
+## Wrapped label inside a ScrollContainer reports min height ~0, so
+## size it from the font's multiline measure at the panel width.
+func _size_creator_info() -> void:
+	if not creator_info or creator_info.text == "":
+		return
+	var w := maxf(creator_info.custom_minimum_size.x, 240.0)
+	var font := creator_info.get_theme_font("font")
+	var fs := creator_info.get_theme_font_size("font_size")
+	creator_info.custom_minimum_size = Vector2(w,
+		font.get_multiline_string_size(creator_info.text,
+			HORIZONTAL_ALIGNMENT_LEFT, w, fs).y + 8.0)
 
 
 ## Round 4 dive intro: shown once on first start, before the creator.
@@ -10035,6 +10157,11 @@ func _apply_quality_settings() -> void:
 		sun_light.directional_shadow_max_distance = minf(
 			float(q.get("view_distance", 140.0)), WV.SHADOW_MAX_DIST)
 	CombatFXRef.quality_scale = float(q.get("particle_scale", 1.0))
+	if environment_ref:
+		environment_ref.glow_enabled = bool(q.get("glow", true))
+	_grass_density = float(q.get("grass_density", 1.0))
+	if grass_chunks and grass_chunks.has_method("set_density_scale"):
+		grass_chunks.set_density_scale(_grass_density)
 	if not _perf_manual:
 		render_chunks = clampi(int(q.get("chunk_radius",
 			render_chunks)), 2, 5)
@@ -11673,9 +11800,13 @@ func _update_camera(delta: float = 0.016) -> void:
 		_player_fade = 1.0 if hide else 0.0
 		player_model.visible = not hide and fpp_blend < 0.05
 		if _armour_shell and is_instance_valid(_armour_shell):
-			_armour_shell.visible = player_model.visible
+			_armour_shell.visible = player_model.visible \
+				and fpp_blend < 0.05 and _player_fade < 0.5
 	if cape_node and is_instance_valid(cape_node):
-		cape_node.visible = fpp_blend < 0.55 and _player_fade < 0.5
+		# Appearance toggle AND camera state: the camera pass must not
+		# resurrect a cape the player turned off in the creator.
+		cape_node.visible = int(appearance.cape) == 1 \
+			and fpp_blend < 0.55 and _player_fade < 0.5
 	# FPP: blend orbit camera into the eye position (smooth in/out).
 	# Eye sits slightly forward of the head and above ground, so aiming
 	# up at the sky or down at loot never clips through floor/walls.
@@ -12002,6 +12133,7 @@ func _open_pause() -> void:
 			"settings": func() -> void: _open_settings(),
 			"help": func() -> void: _toggle_help(),
 			"save": func() -> void: _save_game(),
+			"quit_menu": func() -> void: _quit_to_menu(),
 			"quit_game": func() -> void: get_tree().quit(),
 		}, {"title": "Paused", "subtitle": "Floor %d · Level %d" % [floor_num, level]})
 		ui_layer.add_child(pause_screen)
@@ -12144,8 +12276,15 @@ func _toggle_help() -> void:
 func _save_game() -> void:
 	# State shape lives in scripts/systems/save_codec.gd (BBSaveCodec);
 	# subsystem dicts are resolved here, in the original order.
+	inventory["hp_potion"] = hp_potions
+	inventory["mp_potion"] = mp_potions
 	var state := BBSaveCodecRef.build_state({
-		"character": appearance.character, "level": level, "xp": xp,
+		"character": {"name": player_name,
+			"class": str(_current_character().get("class", "Knight")),
+			"appearance": appearance.duplicate()},
+		"level": level, "xp": xp, "xp_next": xp_next,
+		"time_of_day": time_of_day, "mp": mana,
+		"hp_potions": hp_potions, "mp_potions": mp_potions,
 		"gold": gold, "floor_num": floor_num, "hp": player_hp,
 		"position": player.position,
 		"inventory": inventory, "stats": stats,
@@ -12202,6 +12341,7 @@ func _restore_floor_state(n: int) -> void:
 
 
 func _load_game() -> void:
+	BBSaveSystemRef.drain_async()  # land any in-flight F5 before reading
 	var load_res: Dictionary = BBSaveSystemRef.load_game(1)
 	if not bool(load_res.get("ok", false)):
 		_show_message("No save found in slot 1.")
@@ -12227,6 +12367,47 @@ func _load_game() -> void:
 	player_hp = scalars.hp
 	dead = false
 	_respawning = false
+	_fall_death_done = false
+	if death_screen:
+		death_screen.visible = false
+	xp_next = scalars.xp_next
+	time_of_day = scalars.time_of_day
+	mana = clampf(scalars.mp, 0.0, mana_max)
+	if calendar:
+		calendar.set_time_of_day(time_of_day)
+	if quests:
+		quests.set_time_of_day(time_of_day)
+	# Character dict (legacy saves stored a bare int index).
+	if state.get("character") is Dictionary:
+		var ch: Dictionary = state.character
+		if str(ch.get("name", "")) != "":
+			player_name = str(ch.name)
+		if ch.get("appearance") is Dictionary:
+			for key in ch.appearance:
+				appearance[key] = int(ch.appearance[key])
+			_build_player()
+	elif state.get("character") != null:
+		appearance.character = int(state.character)
+	# Inventory + potions (counts coerced, empties dropped).
+	if state.get("inventory") is Dictionary:
+		inventory.clear()
+		for item_id in state.inventory:
+			var count := int(state.inventory[item_id])
+			if count > 0:
+				inventory[str(item_id)] = count
+	hp_potions = maxi(0, int(state.get("hp_potions",
+		inventory.get("hp_potion", hp_potions))))
+	mp_potions = maxi(0, int(state.get("mp_potions",
+		inventory.get("mp_potion", mp_potions))))
+	inventory["hp_potion"] = hp_potions
+	inventory["mp_potion"] = mp_potions
+	# Stats merge over live defaults (deaths/kills/etc. persist; new
+	# stat keys added since the save keep their defaults).
+	if state.get("stats") is Dictionary:
+		for key in state.stats:
+			stats[key] = state.stats[key]
+	if achievements and state.get("achievements") is Dictionary:
+		achievements.from_dict(state.achievements)
 	var saved_pos: Variant = BBSaveCodecRef.decode_position(state)
 	if saved_pos != null:
 		player.position = saved_pos

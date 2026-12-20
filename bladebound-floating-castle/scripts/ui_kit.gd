@@ -3937,7 +3937,7 @@ class AutoQuality:
 					"particle_scale": 0.4, "shadow_enabled": false,
 					"shadow_size": 1024, "view_distance": 220.0,
 					"chunk_radius": 3, "sim_distance": 50.0, "leaves_fast": true, "msaa": 0, "fxaa": true,
-					"render_scale": 0.85, "fsr_sharpness": 0.15,
+					"render_scale": 0.70, "fsr_sharpness": 0.15,
 					"mip_bias": 0.0, "aniso": 2, "glow": false}
 			1:
 				return {"level": 1, "name": "Balanced",
@@ -3945,9 +3945,9 @@ class AutoQuality:
 					"prop_density": 0.8, "particle_scale": 0.65,
 					"shadow_enabled": true, "shadow_size": 2048,
 					"view_distance": 300.0, "chunk_radius": 3, "sim_distance": 65.0, "leaves_fast": false,
-					"msaa": 0, "fxaa": true, "render_scale": 0.92,
+					"msaa": 0, "fxaa": true, "render_scale": 0.80,
 					"fsr_sharpness": 0.2, "mip_bias": -0.15,
-					"aniso": 4, "glow": true}
+					"aniso": 4, "glow": false}
 			3:
 				return {"level": 3, "name": "High", "grass_density": 1.25,
 					"tree_density": 1.0, "prop_density": 1.0,

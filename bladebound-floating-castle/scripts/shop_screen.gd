@@ -303,6 +303,8 @@ func confirm() -> Dictionary:
 			else EconomyRef.buy(vendor_id, row.item_id, _qty, _gold,
 				_inventory, _reputation)
 	else:
+		if int(row.unit_price) < 0:
+			return _fail("%s cannot be sold." % row.name)
 		result = _dynamic_trade(row, _qty) if _econ_state() != null \
 			else EconomyRef.sell(vendor_id, row.item_id, _qty, _gold,
 				_inventory)
@@ -347,6 +349,9 @@ func _dynamic_trade(row: Dictionary, qty: int) -> Dictionary:
 	var item_id := str(row.item_id)
 	var unit := int(row.unit_price)
 	var name := str(row.name)
+	if unit < 0:  # quest/unsellable: never mint or burn gold at -1/unit
+		return {"ok": false, "gold": _gold,
+			"msg": "%s cannot be traded." % name}
 	if tab == "buy":
 		var total := unit * qty
 		if _gold < total:

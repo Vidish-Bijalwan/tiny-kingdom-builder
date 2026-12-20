@@ -43,7 +43,12 @@ static func decode_bosses(saved_bosses: Dictionary) -> Dictionary:
 static func build_state(fields: Dictionary) -> Dictionary:
 	var pos: Vector3 = fields.position
 	return {"character": fields.character, "level": fields.level,
-		"xp": fields.xp, "gold": fields.gold,
+		"xp": fields.xp, "xp_next": int(fields.get("xp_next", 30)),
+		"time_of_day": float(fields.get("time_of_day", 0.35)),
+		"mp": float(fields.get("mp", 100.0)),
+		"hp_potions": int(fields.get("hp_potions", 0)),
+		"mp_potions": int(fields.get("mp_potions", 0)),
+		"gold": fields.gold,
 		"floor": fields.floor_num, "floor_num": fields.floor_num,
 		"hp": fields.hp,
 		"position": [pos.x, pos.y, pos.z],
@@ -81,6 +86,10 @@ static func decode_scalars(state: Dictionary,
 	return {
 		"level": int(state.get("level", current.level)),
 		"xp": int(state.get("xp", current.xp)),
+		"xp_next": maxi(1, int(state.get("xp_next", 30))),
+		"time_of_day": fmod(clampf(
+			float(state.get("time_of_day", 0.35)), 0.0, 1.0), 1.0),
+		"mp": maxf(0.0, float(state.get("mp", 100.0))),
 		"gold": int(state.get("gold", current.gold)),
 		"hp": maxf(1.0, float(state.get("hp", current.hp))),
 		"floor": int(state.get("floor_num", state.get("floor", 1))),
