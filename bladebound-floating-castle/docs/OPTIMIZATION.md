@@ -203,3 +203,80 @@ left: external Quaternius species trees are ~6k tris each
 (~600k prims + a second ~600k in the shadow pass at town);
 `scatter_nature(unique_mix=…)` exists but swapping species mix is
 a visual change, not done here.
+
+## Perf round 3 (2026-12-20): trees, shadow, merged-cell colour bake
+
+Same harness conditions (`--quick --frames=10 --warmup=4 --census
+--shadow-ab`, baked minimap, noon, shadows on, render_chunks=3).
+Town run-to-run variance is real (actors/particles): the final
+town spot sampled 780 draws, its shadow-A/B resample 799 — treat
+<800 at town as met-but-borderline, not comfortable.
+
+| Spot | Draws before → after | Primitives before → after |
+|---|---:|---:|
+| Town plaza | 1,098 → **780** | 1.456M → **809k** (−44%) |
+| Forest | 688 → **533** | 601k → **428k** (−29%) |
+
+Shadow pass at town (sun-hidden A/B): ~234 draws / ~107k prims
+mid-round → **77 draws / 65k prims** final. Dusk spot
+(`--tod=0.72`, 17:29) 790 draws, screenshot eyeballed: no white
+moire/acne stripes — the dusk fix (bias 0.08, normal_bias 1.2,
+elevation fade) is unchanged.
+
+What changed:
+
+- **Tree species mix** (`main.gd`): Quaternius species are
+  3.2–6.3k tris each and were ~600k prims main + ~600k shadow at
+  town. Quaternius density 0.38 → 0.16 (hero accents), kit/unique
+  layer density 0.45 → 0.60 at `unique_mix` 0.88 (~0.7k tris/tree,
+  every tree seeded unique). Tree count ~304 → ~282. Unique trees
+  now also get terrain height (were planted at y=0).
+- **Shadow proxies**: detailed trees never cast. Unique (≤6),
+  Quaternius (≤3 kinds, scaled from measured model AABBs) and kit
+  (≤3 kinds) layers each add a shadows-only LOD-proxy MultiMesh
+  (~52 tris/tree). Ground shadows keep their size; the shadow
+  pass no longer re-draws detailed canopies.
+- **Shadow config unified** (`WV.configure_sun_shadow`,
+  `SHADOW_MAX_DIST`): three places set 100 m / 52 m / min(view,64)
+  and quality presets silently re-stretched the map. Now one
+  config: **single orthogonal split, 40 m** (was PSSM 2 splits,
+  52 m). A/B at town: ortho −74 draws vs 2 splits, no visible
+  noon/dusk quality change at 40 m / 2048 atlas. `SHADOW_SPLIT_1`
+  kept set for a one-line PSSM revert.
+- **Merged-cell vertex-colour bake** (batcher): albedo tint is
+  baked per-vertex (multiplied into existing vertex colours when
+  the material already used them), so every tint of a surface type
+  shares one group per cell. Opaque + alpha-scissor + emissive
+  standard materials; alpha-blended/shader/UV2 excluded.
+  Groups 356 → **190** (189 baked, 2,502 items), town −192 draws
+  in that step alone. Per-item baked arrays are cached; rebuilds
+  concatenate + offset indices. Note `SurfaceTool.set_color` is
+  ignored by `append_from` (colourless sources commit black
+  vertex colours), hence the manual array merge.
+- **Range tightening**: env-site subtrees (`wv_no_batch`, 165
+  sites authored at 170 m) get a one-time range cap to 118 m +
+  small-caster trim (never merged — animated/ctx nodes stay safe);
+  merged cells 182 → 124 m, unmerged statics 132 → 96 m, actor
+  parts 112 → 88 m with part-LOD 20/45/28 → 15/34/24 m, signs
+  28 → 20 m, nameplates 24 → 16 m, ambient particles ~20% nearer,
+  chunk trunk/canopy 158/172 → 112/118 m. Stars hidden by day
+  (700 instances, 42k prims at alpha 0) and star mesh 6×4 → 4×2.
+- **Scatter sectoring evaluated, not done**: authored layers are
+  one MultiMesh per species/kind over the whole town disc.
+  Sectoring into quadrants multiplies draws (species × sectors)
+  for frustum-culled prims — net draw loss at town, which is the
+  binding budget. The prim win was taken via species mix +
+  shadow proxies instead. Revisit only if prims bind again.
+- Harness gained `--shadow-ab` (ortho/off A/B + ortho screenshot
+  in one boot), `--shadow`/`--shadow-dist`, `--tod`, and census
+  other-mesh parent/material breakdown.
+
+Tests: `draw_cut_test` 244 passes (shadow config, proxy kinds/
+tris, scatter_nature cast-off + proxy instances, colour-bake
+collapse + tint preservation), `unique_trees_test` updated for
+proxy nodes. Zero SCRIPT ERRORs in harness/test runs; exit 134
+abort on quit is pre-existing.
+
+Still open: town <800 has no margin against actor variance; HUD
+canvas (~177) and actor parts (~130 near meshes) are the next
+blocks. Forest is comfortably under.

@@ -21,23 +21,25 @@ const NATURE_DIR := "res://assets/external/quaternius-nature/"
 const MUSHROOM_DIR := "res://assets/external/kyle-mushrooms/"
 
 ## Quaternius Stylized Nature MegaKit (CC0). weight = relative frequency.
+## h/w = model AABB height/width at scale 1 (shadow-proxy sizing);
+## proxy = unique_trees LOD species used for the shadow-only proxy.
 const NATURE_SPECIES := [
 	{"path": NATURE_DIR + "CommonTree_1.gltf", "weight": 20.0,
-		"smin": 0.9, "smax": 1.35, "col": 0.85, "xz": 1.0},
+		"smin": 0.9, "smax": 1.35, "col": 0.85, "xz": 1.0, "h": 7.26, "w": 4.45, "proxy": "oak"},
 	{"path": NATURE_DIR + "CommonTree_2.gltf", "weight": 20.0,
-		"smin": 0.9, "smax": 1.35, "col": 0.85, "xz": 1.0},
+		"smin": 0.9, "smax": 1.35, "col": 0.85, "xz": 1.0, "h": 7.64, "w": 4.37, "proxy": "oak"},
 	{"path": NATURE_DIR + "CommonTree_3.gltf", "weight": 14.0,
-		"smin": 0.85, "smax": 1.25, "col": 0.85, "xz": 1.0},
+		"smin": 0.85, "smax": 1.25, "col": 0.85, "xz": 1.0, "h": 9.43, "w": 4.15, "proxy": "oak"},
 	{"path": NATURE_DIR + "CommonTree_5.gltf", "weight": 14.0,
-		"smin": 1.0, "smax": 1.5, "col": 0.85, "xz": 1.0},
+		"smin": 1.0, "smax": 1.5, "col": 0.85, "xz": 1.0, "h": 7.01, "w": 3.95, "proxy": "oak"},
 	{"path": NATURE_DIR + "Pine_1.gltf", "weight": 12.0,
-		"smin": 0.9, "smax": 1.4, "col": 0.8, "xz": 1.0},
+		"smin": 0.9, "smax": 1.4, "col": 0.8, "xz": 1.0, "h": 7.32, "w": 4.74, "proxy": "pine"},
 	{"path": NATURE_DIR + "Pine_3.gltf", "weight": 10.0,
-		"smin": 0.9, "smax": 1.4, "col": 0.8, "xz": 1.0},
+		"smin": 0.9, "smax": 1.4, "col": 0.8, "xz": 1.0, "h": 7.39, "w": 3.80, "proxy": "pine"},
 	{"path": NATURE_DIR + "Pine_5.gltf", "weight": 8.0,
-		"smin": 0.9, "smax": 1.35, "col": 0.8, "xz": 1.0},
+		"smin": 0.9, "smax": 1.35, "col": 0.8, "xz": 1.0, "h": 8.72, "w": 6.32, "proxy": "pine"},
 	{"path": NATURE_DIR + "DeadTree_1.gltf", "weight": 2.0,
-		"smin": 0.8, "smax": 1.1, "col": 0.7, "xz": 1.0},
+		"smin": 0.8, "smax": 1.1, "col": 0.7, "xz": 1.0, "h": 9.50, "w": 5.95, "proxy": "dead"},
 ]
 
 ## Hero tree (15.5 m at scale 1.0) — place singly, never in bulk scatter.
@@ -208,6 +210,7 @@ static func scatter_nature(parent: Node, centre: Vector3, radius: float,
 	var unique_count := int(round(float(count) * mix))
 	count -= unique_count
 	var per_species := {}
+	var proxy_xf := {}  # proxy kind -> shadow-only LOD transforms
 	var placed: Array = []
 	var colliders: Array = []
 	var attempts := 0
@@ -227,8 +230,20 @@ static func scatter_nature(parent: Node, centre: Vector3, radius: float,
 		placed.append(pos)
 		var sp := _pick(rng, NATURE_SPECIES)
 		var s := rng.randf_range(float(sp["smin"]), float(sp["smax"]))
+		var yaw := rng.randf() * TAU
 		var xf := Transform3D(
-			Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s, s)), pos)
+			Basis(Vector3.UP, yaw).scaled(Vector3(s, s, s)), pos)
+		# Shadow proxy transform: unique-tree LOD mesh is unit height
+		# with canopy radius CANOPY_R[kind]; scale it to this tree's
+		# real height/canopy so the ground shadow keeps its size.
+		var kind: String = sp.get("proxy", "oak")
+		var pxz := float(sp.get("w", 4.4)) * s \
+			/ (2.0 * float(UT.CANOPY_R[kind]))
+		if not proxy_xf.has(kind):
+			proxy_xf[kind] = []
+		proxy_xf[kind].append(Transform3D(
+			Basis(Vector3.UP, yaw).scaled(
+				Vector3(pxz, float(sp.get("h", 7.5)) * s, pxz)), pos))
 		var v := rng.randf_range(0.72, 1.0) * float(sp["col"]) / 0.85
 		var tint := Color(v, v * rng.randf_range(0.96, 1.04), v * rng.randf_range(0.9, 1.0))
 		if not per_species.has(sp["path"]):
@@ -237,8 +252,20 @@ static func scatter_nature(parent: Node, centre: Vector3, radius: float,
 		per_species[sp["path"]]["col"].append(tint)
 		colliders.append({"pos": pos, "radius": 0.45 * s})
 	for path in per_species:
+		# Perf round 3: detailed Quaternius trees (3.2-6.3k tris)
+		# never cast; the shadow-only LOD proxies below (~60 tris
+		# per tree, <=3 draws) carry the shadow. This was ~600k
+		# shadow prims at town for a ground blob.
 		_add_multimesh(parent, model_mesh(path), per_species[path]["xf"],
-			per_species[path]["col"], true, radius + 90.0)
+			per_species[path]["col"], false, radius + 90.0)
+	for kind in proxy_xf:
+		var proxy := _add_multimesh(parent, UT.lod_mesh(kind),
+			proxy_xf[kind], [], true, radius + 90.0)
+		if proxy:
+			proxy.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+			proxy.name = "QuaterniusShadowProxy_" + kind
+			proxy.set_meta("wv_tuned", true)
 	if unique_count > 0:
 		var avoid2: Array = avoid_rects.duplicate()
 		for q in placed:

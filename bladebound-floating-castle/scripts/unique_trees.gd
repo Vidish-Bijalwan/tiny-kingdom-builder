@@ -315,13 +315,18 @@ static func scatter_unique_forest(parent: Node, centre: Vector3,
 	# Detailed set (<=12 draws) + simplified LOD set (<=6), range-swapped.
 	var detailed_draws := 0
 	var lod_draws := 0
+	var proxy_draws := 0
 	var tris := 0
 	var lod_by_species: Dictionary = {}
 	for key in per_mesh:
 		var bucket: Dictionary = per_mesh[key]
 		var mesh := base_mesh(bucket["species"], int(bucket["variant"]))
 		tris += _mesh_tris(mesh) * bucket["xf"].size()
-		if _add_multimesh(parent, mesh, bucket, true, 0.0,
+		# Perf round 3: detailed trees never cast. The shadow pass was
+		# re-drawing every detailed tree in both splits; a shadow-only
+		# LOD-proxy MultiMesh per species (below, ~60 tris/tree vs
+		# ~700) carries the ground shadow instead.
+		if _add_multimesh(parent, mesh, bucket, false, 0.0,
 				LOD_SWAP_DIST + radius * 0.35):
 			detailed_draws += 1
 		var sp: String = bucket["species"]
@@ -334,9 +339,21 @@ static func scatter_unique_forest(parent: Node, centre: Vector3,
 		if _add_multimesh(parent, lod_mesh(sp), lod_by_species[sp], false,
 				LOD_SWAP_DIST + radius * 0.35 - 6.0, radius + 280.0):
 			lod_draws += 1
+		# Shadow proxy: same transforms as the detailed set, LOD mesh,
+		# shadows-only, same range as detailed (far LOD set cast off,
+		# so no double shadow when the LOD swap engages).
+		var proxy := _add_multimesh(parent, lod_mesh(sp),
+			lod_by_species[sp], true, 0.0,
+			LOD_SWAP_DIST + radius * 0.35)
+		if proxy:
+			proxy.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+			proxy.name = "UniqueTreeShadowProxy_" + sp
+			proxy.set_meta("wv_tuned", true)  # batcher: leave cast mode
+			proxy_draws += 1
 	last_stats = {
 		"trees": placed.size(), "detailed_draws": detailed_draws,
-		"lod_draws": lod_draws, "variants_used": variants_used.size(),
+		"lod_draws": lod_draws, "proxy_draws": proxy_draws, "variants_used": variants_used.size(),
 		"species_counts": species_counts, "age_counts": age_counts,
 		"tris_estimate": tris, "season": _season,
 	}

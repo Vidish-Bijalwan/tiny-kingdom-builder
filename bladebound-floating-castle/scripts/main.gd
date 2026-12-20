@@ -330,6 +330,7 @@ var moon_light: DirectionalLight3D
 var sky_material: ProceduralSkyMaterial
 var environment_ref: Environment
 var star_material: StandardMaterial3D
+var stars_node: MultiMeshInstance3D  # hidden by day (42k prims at alpha 0)
 var moon_node: Node3D
 var time_of_day := 0.35  # 0=midnight 0.25=sunrise 0.5=noon 0.75=sunset
 var colliders: Array = []  # {pos: Vector3, radius: float}
@@ -1035,14 +1036,21 @@ func _build_world() -> void:
 	var avoid: Array = [Rect2(-7, -80, 14, 130), {"pos": Vector3(0, 0, 16), "radius": 13.0}]
 	for entry in town:
 		avoid.append({"pos": entry[1], "radius": 9.0})
-	# Forest mix (round 4): old kit forest at reduced density + Quaternius
-	# nature/undergrowth/mushrooms, so prims stay sane (not both full).
-	colliders.append_array(WV.scatter_forest(self, Vector3.ZERO,
-		WORLD_RADIUS - 4.0, 42, 0.45, avoid))
+	# Forest mix (perf round 3): Quaternius species are 3.2-6.3k tris
+	# each and were ~600k prims main + ~600k shadow at town. Shift the
+	# mix to the procedural unique trees (~0.7k tris, every tree seeded
+	# unique): kit/unique layer density 0.45->0.60 at unique_mix 0.88,
+	# Quaternius density 0.38->0.16 as hero accents. Tree count stays
+	# ~280 (was ~304); detailed layers cast via low-tri shadow proxies
+	# (unique_trees / external_assets / scatter_forest), not full mesh.
 	var height_fn := func(x: float, z: float) -> float:
 		return Terrain.height(x, z)
+	# height_fn now passed: unique trees were planted at y=0 while
+	# Quaternius used terrain height, so edge trees could float/sink.
+	colliders.append_array(WV.scatter_forest(self, Vector3.ZERO,
+		WORLD_RADIUS - 4.0, 42, 0.60, avoid, 0.88, "", height_fn))
 	colliders.append_array(ExternalAssetsRef.scatter_nature(self,
-		Vector3.ZERO, WORLD_RADIUS - 6.0, 4242, 0.38, avoid, height_fn))
+		Vector3.ZERO, WORLD_RADIUS - 6.0, 4242, 0.16, avoid, height_fn))
 	ExternalAssetsRef.scatter_undergrowth(self, Vector3.ZERO,
 		WORLD_RADIUS - 6.0, 420, 5151, avoid, height_fn)
 	ExternalAssetsRef.scatter_mushrooms(self, Vector3(0, 0, -34), 46.0,
@@ -9549,9 +9557,12 @@ func _apply_quality_settings() -> void:
 	if sun_light:
 		sun_light.shadow_enabled = _quality_shadow_allowed \
 			and sin((time_of_day - 0.25) * TAU) > 0.09
-		# Cap at 64 m: stretching the 2-split map to 125 m doubles
-		# texel size and brings back the dusk moire striping.
-		sun_light.directional_shadow_max_distance = minf(float(q.get("view_distance", 140.0)), 64.0)
+		# Cap at the shared shadow budget: stretching the 2-split
+		# map past it doubles texel size and brings back the dusk
+		# moire striping (perf round 3; was min(view, 64) here while
+		# the batcher set 52, so presets silently re-stretched it).
+		sun_light.directional_shadow_max_distance = minf(
+			float(q.get("view_distance", 140.0)), WV.SHADOW_MAX_DIST)
 	CombatFXRef.quality_scale = float(q.get("particle_scale", 1.0))
 	if not _perf_manual:
 		render_chunks = clampi(int(q.get("chunk_radius",
@@ -11808,8 +11819,10 @@ func _build_stars() -> void:
 	var star_mesh := SphereMesh.new()
 	star_mesh.radius = 0.9
 	star_mesh.height = 1.8
-	star_mesh.radial_segments = 6
-	star_mesh.rings = 4
+	# Perf round 3: stars are points at 300 m; 6x4 sphere was
+	# 60 tris x 700 = 42k prims, drawn even at noon (alpha 0).
+	star_mesh.radial_segments = 4
+	star_mesh.rings = 2
 	star_material = StandardMaterial3D.new()
 	star_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	star_material.albedo_color = Color(1, 1, 1, 0)
@@ -11823,9 +11836,11 @@ func _build_stars() -> void:
 		var dir := Vector3(randf_range(-1, 1), randf_range(0.08, 1), randf_range(-1, 1)).normalized()
 		multimesh.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * randf_range(0.5, 1.6)), dir * 300.0))
 	var stars := MultiMeshInstance3D.new()
+	stars.name = "Stars"
 	stars.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	stars.multimesh = multimesh
 	add_child(stars)
+	stars_node = stars
 
 
 func _update_day_night(delta: float) -> void:
@@ -11874,6 +11889,10 @@ func _update_day_night(delta: float) -> void:
 		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
 	if star_material:
 		star_material.albedo_color.a = clampf(-elevation * 2.5, 0.0, 0.95)
+		if stars_node:
+			var stars_visible := star_material.albedo_color.a > 0.01
+			if stars_node.visible != stars_visible:
+				stars_node.visible = stars_visible
 	if moon_node:
 		# ElementsFx phase moon is the one moon now; main disc stays off.
 		moon_node.visible = false

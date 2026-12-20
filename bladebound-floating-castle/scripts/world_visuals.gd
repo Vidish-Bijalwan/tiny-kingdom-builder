@@ -29,6 +29,34 @@ extends RefCounted
 
 const UT = preload("res://scripts/unique_trees.gd")
 
+## Sun shadow budget (perf round 3): ONE place owns mode/distance/bias
+## so apply_environment, the batcher and main's quality path cannot
+## drift apart (they previously set 100 m / 52 m / min(view,64) in
+## three places, so a quality preset silently re-stretched the map).
+## 40 m max (was 52): casters past ~40 m are a few shadow texels and
+## fade_start already fades 37-40 m. Single orthogonal split (was
+## PSSM 2 splits): every caster was drawn into both splits, which
+## cost ~74 extra draws at town in the perf_harness --shadow-ab
+## A/B (920 -> 846 draws, prims 880k -> 842k) with no visible
+## noon/dusk quality change at 40 m / 2048 atlas (~2 cm texels).
+## The dusk acne fix is unchanged: bias 0.08 / normal_bias 1.2 /
+## elevation fade in main._update_day_night.
+const SHADOW_MAX_DIST := 40.0
+const SHADOW_SPLIT_1 := 0.32  # kept set for a one-line PSSM revert
+
+
+static func configure_sun_shadow(sun: DirectionalLight3D) -> void:
+	if sun == null:
+		return
+	sun.shadow_bias = 0.08
+	sun.shadow_normal_bias = 1.2
+	sun.shadow_blur = 1.5
+	sun.directional_shadow_mode = \
+		DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = SHADOW_MAX_DIST
+	sun.directional_shadow_split_1 = SHADOW_SPLIT_1
+	sun.directional_shadow_fade_start = 0.92
+
 # ---------------------------------------------------------------- caches ---
 static var _tex_cache: Dictionary = {}
 static var _mat_cache: Dictionary = {}
@@ -1014,14 +1042,8 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 		sun.light_energy = 1.08
 		sun.light_angular_distance = 0.85
 		sun.shadow_enabled = true
-		sun.shadow_bias = 0.08
-		sun.shadow_normal_bias = 1.2
-		sun.shadow_blur = 1.5
 		sun.shadow_opacity = 0.85
-		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-		sun.directional_shadow_max_distance = 100.0
-		sun.directional_shadow_split_1 = 0.25
-		sun.directional_shadow_fade_start = 0.92
+		configure_sun_shadow(sun)
 
 
 # ------------------------------------------------------------- mesh utils --
@@ -1216,6 +1238,7 @@ static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 		var r := sqrt(rng.randf()) * radius * 0.92
 		clusters.append(centre + Vector3(cos(a) * r, 0, sin(a) * r))
 	var per_species: Dictionary = {}
+	var proxy_xf := {}  # shadow-proxy kind -> transforms (perf round 3)
 	var attempts := 0
 	while placed.size() < target and attempts < target * 14:
 		attempts += 1
@@ -1242,7 +1265,8 @@ static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 		# Slight lean breaks the stamped-cone read (rotation variation).
 		var lean := Basis(Vector3.RIGHT, rng.randf_range(-0.035, 0.035)) \
 			* Basis(Vector3.BACK, rng.randf_range(-0.035, 0.035))
-		var xf := Transform3D(lean * Basis(Vector3.UP, rng.randf() * TAU)
+		var yaw := rng.randf() * TAU
+		var xf := Transform3D(lean * Basis(Vector3.UP, yaw)
 			.scaled(Vector3(s * xz, s * squash, s * xz)), pos)
 		var path: String = sp["path"]
 		if not per_species.has(path):
@@ -1250,10 +1274,32 @@ static func scatter_forest(parent: Node, centre: Vector3, radius: float,
 		per_species[path]["xf"].append(xf)
 		per_species[path]["col"].append(_tree_tint(rng))
 		colliders.append({"pos": pos, "radius": float(sp["col"])})
+		# Shadow proxy sizing: kit models are ~1.2 units tall (dead
+		# tree ~5.1) with s as height multiplier; LOD proxy mesh is
+		# unit height, canopy radius UT.CANOPY_R[kind].
+		var kind := "dead" if "dead" in path else \
+			("pine" if "pine" in path else "oak")
+		var ph := s * (5.0 if kind == "dead" else 1.2 * squash)
+		var pw := s * (2.0 if kind == "dead" else xz * 1.1)
+		var pxz := pw / (2.0 * float(UT.CANOPY_R[kind]))
+		if not proxy_xf.has(kind):
+			proxy_xf[kind] = []
+		proxy_xf[kind].append(Transform3D(
+			Basis(Vector3.UP, yaw).scaled(Vector3(pxz, ph, pxz)), pos))
 	for path in per_species:
+		# Perf round 3: kit trees never cast detailed; <=3 shadow-only
+		# LOD proxies replace ~11 species MultiMeshes x 2 shadow splits.
 		_add_multimesh(parent, _tinted_mesh(path),
-			per_species[path]["xf"], per_species[path]["col"], true,
+			per_species[path]["xf"], per_species[path]["col"], false,
 			radius + 240.0)
+	for kind in proxy_xf:
+		var proxy := _add_multimesh(parent, UT.lod_mesh(kind),
+			proxy_xf[kind], [], true, radius + 240.0)
+		if proxy:
+			proxy.cast_shadow = \
+				GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+			proxy.name = "KitTreeShadowProxy_" + kind
+			proxy.set_meta("wv_tuned", true)
 	_scatter_undergrowth(parent, centre, radius, rng, density, avoid_rects, placed, colliders)
 	return colliders
 
@@ -3468,6 +3514,9 @@ static func _ensure_batcher(parent: Node) -> void:
 class Batcher:
 	extends Node
 
+	# Inner classes cannot see outer statics unqualified (parse error in
+	# 4.3); alias the outer script to reach configure_sun_shadow().
+	const _WV = preload("res://scripts/world_visuals.gd")
 	const CELL := 96.0  # B3: was 320 (frustum culling useless); 96 culls prims
 	const SCAN_INTERVAL := 0.6
 
@@ -3513,14 +3562,10 @@ class Batcher:
 			return  # host not built yet; retry next scan
 		_configured = true
 		if sun:
-			sun.directional_shadow_mode = \
-				DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-			sun.directional_shadow_max_distance = 52.0  # was 58: shadow casters past 52 m culled
-			sun.directional_shadow_split_1 = 0.25
-			sun.directional_shadow_fade_start = 0.92
-			sun.shadow_bias = 0.08
-			sun.shadow_normal_bias = 1.2
-			sun.shadow_blur = 1.5
+			# Perf round 3: shared shadow budget (40 m, 1 ortho split);
+			# see configure_sun_shadow. main's quality path caps at
+			# the same SHADOW_MAX_DIST instead of re-stretching to 64.
+			_WV.configure_sun_shadow(sun)
 			sun.shadow_opacity = 0.85
 		if cam:
 			cam.near = 0.15
@@ -3823,6 +3868,12 @@ class Batcher:
 			# E4: living/animated subtrees (ecosystem critters — frogs sit
 			# still, so the stability check alone would merge + free them).
 			if node.has_meta("wv_no_batch"):
+				# Perf round 3: never merge these, but still cap their
+				# authored visibility ranges once (env sites default
+				# 170 m; 165 sites drawing individually at town).
+				if not node.has_meta("wv_range_capped"):
+					node.set_meta("wv_range_capped", true)
+					_cap_subtree_ranges(node)
 				continue
 			if node is CanvasLayer or node is Control:
 				continue
@@ -3833,7 +3884,7 @@ class Batcher:
 			elif node is MultiMeshInstance3D:
 				_tune_multimesh(node as MultiMeshInstance3D)
 			elif node is Label3D:
-				_tune_label(node as Label3D, 28.0)
+				_tune_label(node as Label3D, 20.0)  # signs (perf round 3)
 		var merged_before := _merged_total
 		_flush_groups()
 		if _merged_total == merged_before:
@@ -3843,8 +3894,39 @@ class Batcher:
 		_tune_actors()
 		if not _reported and _merged_total > 0:
 			_reported = true
+			var bake_groups := 0
+			var bake_items := 0
+			for key in _groups:
+				if bool(_groups[key].get("bake", false)):
+					bake_groups += 1
+					bake_items += _groups[key].items.size()
 			print("[WVBatcher] merged ", _merged_total,
-				" static instances into ", _groups.size(), " cell groups")
+				" static instances into ", _groups.size(),
+				" cell groups (", bake_groups, " vertex-colour-baked, ",
+				bake_items, " baked items)")
+
+	# Cap geometry visibility ranges inside a no-batch subtree at
+	# 118 m and trim small shadow casters, same rules as merged
+	# statics. One walk per subtree root (meta-marked by caller).
+	func _cap_subtree_ranges(root: Node) -> void:
+		var stack: Array = [root]
+		while not stack.is_empty():
+			var n: Node = stack.pop_back()
+			for child in n.get_children():
+				stack.append(child)
+			if n is GeometryInstance3D:
+				var gi := n as GeometryInstance3D
+				if gi.visibility_range_end > 118.0:
+					gi.visibility_range_end = 118.0
+					gi.visibility_range_end_margin = 14.0
+				if n is MeshInstance3D and (n as MeshInstance3D).mesh:
+					var aabb := (n as MeshInstance3D).global_transform \
+						* (n as MeshInstance3D).mesh.get_aabb()
+					if maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z)) < 3.5:
+						gi.cast_shadow = \
+							GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			elif n is Label3D:
+				_tune_label(n as Label3D, 20.0)
 
 	func _tune_label(label: Label3D, vis_end: float) -> void:
 		if label.has_meta("wv_tuned"):
@@ -3944,9 +4026,9 @@ class Batcher:
 						var mi := n as MeshInstance3D
 						parts.append(mi)
 						if mi.visibility_range_end <= 0.0:
-							mi.visibility_range_end = 112.0
+							mi.visibility_range_end = 88.0  # actor parts (perf round 3)
 					elif n is Label3D:
-						_tune_label(n as Label3D, 24.0)
+						_tune_label(n as Label3D, 16.0)  # nameplates (perf round 3)
 				# Shadow-pass trim: a KayKit actor is 10-20 meshes, each
 				# drawn again in both shadow splits. Keep casting on the
 				# single largest part (body) only; the silhouette shadow
@@ -3973,8 +4055,10 @@ class Batcher:
 							maxf(sz2.y, sz2.z)), mi == biggest])
 				root.set_meta("wv_lod_parts", lod_parts)
 			# Part LOD: small accessories/face bits are subpixel past
-			# 20 m; hide them (restore when near). Body cast shadow
-			# only inside 28 m (blob shadow carries beyond that).
+			# 15 m; hide them (restore when near). Body cast shadow
+			# only inside 24 m (blob shadow carries beyond that).
+			# Perf round 3 tightened 20/45/28 -> 15/34/24: town
+			# actor parts were ~130 near meshes, most at 15-45 m.
 			if player and root.has_meta("wv_lod_parts"):
 				var adist := root.global_position.distance_to(
 					player.global_position)
@@ -3983,15 +4067,15 @@ class Batcher:
 					if not is_instance_valid(pmi):
 						continue
 					var pdim := float(part[1])
-					var show := adist < 20.0 or pdim >= 0.45
-					if adist >= 45.0 and pdim < 0.8:
+					var show := adist < 15.0 or pdim >= 0.45
+					if adist >= 34.0 and pdim < 0.8:
 						show = false
 					if pmi.visible != show:
 						pmi.visible = show
 					if bool(part[2]):
 						var want_cast := \
 							GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
-							if adist < 28.0 else \
+							if adist < 24.0 else \
 							GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 						if pmi.cast_shadow != want_cast:
 							pmi.cast_shadow = want_cast
@@ -4050,9 +4134,9 @@ class Batcher:
 				gp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				if not gp.one_shot and gp.amount <= 256 \
 						and gp.name != "WeatherRain":
-					_tune_particle(gp, 64.0)
+					_tune_particle(gp, 48.0)
 					var near_g := gp.global_position.distance_squared_to(ppos) \
-						< 56.0 * 56.0
+						< 42.0 * 42.0
 					if gp.visible != near_g:
 						gp.visible = near_g
 						gp.emitting = near_g
@@ -4060,9 +4144,9 @@ class Batcher:
 				var p := node as CPUParticles3D
 				p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				if not p.one_shot and p.amount <= 96:
-					_tune_particle(p, 54.0)
+					_tune_particle(p, 40.0)
 					var near := p.global_position.distance_squared_to(ppos) \
-						< 46.0 * 46.0
+						< 34.0 * 34.0
 					if p.visible != near:
 						p.visible = near
 						p.emitting = near
@@ -4080,11 +4164,14 @@ class Batcher:
 		return Color(snappedf(c.r, 0.1), snappedf(c.g, 0.1),
 			snappedf(c.b, 0.1), snappedf(c.a, 0.1)).to_html()
 
-	func _mat_key(mat: Material) -> String:
+	func _mat_key(mat: Material, bake: bool = false) -> String:
 		if mat is StandardMaterial3D:
 			var m := mat as StandardMaterial3D
-			return "std|%s|%d|%.3f|%.3f|%d|%s|%.2f|%d|%d|%.2f|%d|%d|%s|%d|%d|%.2f|%d|%d|%d|%d" % [
-				_qcol(m.albedo_color),
+			# bake: albedo colour moves into vertex colours, so it
+			# leaves the key and every tint of the same surface type
+			# shares one merged group per cell (perf round 3).
+			return "std|%s|%d|%.3f|%.3f|%d|%s|%.2f|%d|%d|%.2f|%d|%d|%s|%s|%d|%d|%.2f|%d|%d|%d|%d" % [
+				"vcbake" if bake else _qcol(m.albedo_color),
 				m.albedo_texture.get_instance_id() if m.albedo_texture else 0,
 				# Roughness/specular MUST split groups: first material
 				# wins, so a glossy disc merged into a matte group (or
@@ -4094,12 +4181,47 @@ class Batcher:
 				1 if m.emission_enabled else 0,
 				_qcol(m.emission), snappedf(m.emission_energy_multiplier, 0.5),
 				m.shading_mode, m.transparency, m.alpha_scissor_threshold,
-				m.cull_mode, 1 if m.vertex_color_use_as_albedo else 0,
-				m.uv1_scale, m.texture_filter,
+				m.cull_mode, 1 if (bake or m.vertex_color_use_as_albedo) else 0,
+				m.uv1_scale, m.uv1_offset, m.texture_filter,
 				m.normal_texture.get_instance_id() if m.normal_texture else 0,
 				m.normal_scale, 1 if m.normal_enabled else 0,
 				m.blend_mode, m.depth_draw_mode, m.render_priority]
 		return "mat%d" % mat.get_instance_id()
+
+	# Vertex-colour bake eligibility (perf round 3): opaque or
+	# alpha-scissor standard material (never alpha-blended: sorting),
+	# no UV2. The item's albedo tint is baked per-vertex (multiplied
+	# into existing vertex colours when present); the group material
+	# is a white vertex-colour duplicate, so texture x tint is kept.
+	# Emission is allowed: emission colour/energy stay in the group
+	# key, only albedo moves to vertex colours. Scissor bake needs
+	# tint alpha ~1 or the baked alpha would scissor extra texels.
+	func _bake_eligible(mat: Material, mesh: Mesh, surf: int) -> bool:
+		if not (mat is StandardMaterial3D):
+			return false
+		var m := mat as StandardMaterial3D
+		if m.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR:
+			if m.albedo_color.a < 0.99:
+				return false
+		elif m.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			return false
+		var arrays := mesh.surface_get_arrays(surf)
+		if arrays.size() <= Mesh.ARRAY_INDEX:
+			return false
+		if arrays[Mesh.ARRAY_TEX_UV2] != null:
+			return false
+		# Existing vertex colours only bake when the material already
+		# used them as albedo; otherwise they were ignored before and
+		# baking would suddenly apply them (colour shift).
+		if arrays[Mesh.ARRAY_COLOR] != null \
+				and not m.vertex_color_use_as_albedo:
+			return false
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		if verts.is_empty() or verts.size() > 6000:
+			return false
+		if m.albedo_texture and arrays[Mesh.ARRAY_TEX_UV] == null:
+			return false
+		return true
 
 	func _inside_house(pos: Vector3) -> bool:
 		var houses: Variant = host.get("houses")
@@ -4124,8 +4246,8 @@ class Batcher:
 			return
 		if max_dim < 3.5:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var want := 42.0 if max_dim < 1.0 else (64.0 if max_dim < 3.0 \
-			else 132.0)
+		var want := 38.0 if max_dim < 1.0 else (56.0 if max_dim < 3.0 \
+			else 96.0)  # perf round 3 (was 42/64/132)
 		if mi.visibility_range_end <= 0.0 \
 				or mi.visibility_range_end > want:
 			mi.visibility_range_end = want
@@ -4162,6 +4284,7 @@ class Batcher:
 		# Effective material per surface; bail on anything dynamic,
 		# transparent-sorted, billboarded or shader-driven.
 		var surf_mats: Array = []
+		var surf_bake: Array = []
 		for s in mesh.get_surface_count():
 			var mat: Material = mi.material_override
 			if mat == null:
@@ -4191,6 +4314,7 @@ class Batcher:
 						_tune_unmerged(mi, aabb)
 						return
 			surf_mats.append(mat)
+			surf_bake.append(_bake_eligible(mat, mesh, s))
 		var interior := _inside_house(aabb.get_center())
 		var cast := mi.cast_shadow != \
 			GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -4207,16 +4331,25 @@ class Batcher:
 		var cell := Vector2i(floori(centre.x / CELL), floori(centre.z / CELL))
 		for s in mesh.get_surface_count():
 			var mat: Material = surf_mats[s]
+			var bake: bool = surf_bake[s]
 			# Cast/interior are group aggregates, not key splits:
 			# splitting doubled groups for the same material+cell.
 			var key := "%s|%s|%s" % [
-				"big" if big else str(cell), _mat_key(mat),
+				"big" if big else str(cell), _mat_key(mat, bake),
 				"vc" if (mat is StandardMaterial3D and
 					(mat as StandardMaterial3D).vertex_color_use_as_albedo)
 					else ""]
 			if not _groups.has(key):
+				var group_mat: Material = mat
+				if bake:
+					var dup := (mat as StandardMaterial3D).duplicate() \
+						as StandardMaterial3D
+					dup.albedo_color = Color.WHITE
+					dup.vertex_color_use_as_albedo = true
+					group_mat = dup
 				_groups[key] = {
-					"mat": mat, "cast": cast, "interior": interior,
+					"mat": group_mat, "bake": bake,
+					"cast": cast, "interior": interior,
 					"big": big,
 					"centre": Vector3(centre.x, 0, centre.z) if big else
 						Vector3((cell.x + 0.5) * CELL, 0,
@@ -4230,7 +4363,10 @@ class Batcher:
 			group.interior = bool(group.interior) and interior
 			group.pending.append({
 				"node": mi, "mesh": mesh, "surf": s, "xf": xf,
-				"aabb": aabb, "chunk": chunk_coord,
+				"aabb": aabb, "chunk": chunk_coord, "bake": bake,
+				"tint": (mat as StandardMaterial3D).albedo_color
+					if mat is StandardMaterial3D else Color.WHITE,
+				"baked": {},
 			})
 
 	func _prune_unloaded_chunks(chunks: Dictionary) -> void:
@@ -4277,22 +4413,122 @@ class Batcher:
 			group.pending.clear()
 			_rebuild(group)
 
+	# Bake one item's surface into cell-relative arrays with the
+	# material tint as vertex colour. Cached on the item: rebuilds
+	# (chunk stream-in) then only concatenate + offset indices.
+	# SurfaceTool.append_from cannot do this (set_color is ignored
+	# and colourless sources commit black vertex colours).
+	func _bake_item(item: Dictionary, centre: Vector3) -> Dictionary:
+		if not (item.baked as Dictionary).is_empty():
+			return item.baked
+		var arrays: Array = (item.mesh as Mesh).surface_get_arrays(item.surf)
+		var rel := Transform3D(Basis.IDENTITY, -centre) \
+			* (item.xf as Transform3D)
+		var nmat := rel.basis.inverse().transposed()
+		var src_v: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var src_n: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+		var n := src_v.size()
+		var verts := PackedVector3Array()
+		verts.resize(n)
+		var normals := PackedVector3Array()
+		normals.resize(n)
+		var tangents := PackedFloat32Array()
+		tangents.resize(n * 4)
+		var src_t: PackedFloat32Array = arrays[Mesh.ARRAY_TANGENT] \
+			if arrays[Mesh.ARRAY_TANGENT] != null else PackedFloat32Array()
+		for i in n:
+			verts[i] = rel * src_v[i]
+			normals[i] = (nmat * src_n[i]).normalized() \
+				if src_n.size() == n else Vector3.UP
+			if src_t.size() == n * 4:
+				var tv := (rel.basis * Vector3(
+					src_t[i * 4], src_t[i * 4 + 1], src_t[i * 4 + 2])).normalized()
+				tangents[i * 4] = tv.x
+				tangents[i * 4 + 1] = tv.y
+				tangents[i * 4 + 2] = tv.z
+				tangents[i * 4 + 3] = src_t[i * 4 + 3]
+			else:
+				tangents[i * 4] = 1.0
+				tangents[i * 4 + 3] = 1.0
+		var cols := PackedColorArray()
+		cols.resize(n)
+		var src_c: PackedColorArray = arrays[Mesh.ARRAY_COLOR] \
+			if arrays[Mesh.ARRAY_COLOR] != null else PackedColorArray()
+		if src_c.size() == n:
+			for i in n:
+				cols[i] = src_c[i] * (item.tint as Color)
+		else:
+			cols.fill(item.tint)
+		var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV] \
+			if arrays[Mesh.ARRAY_TEX_UV] != null else PackedVector2Array()
+		if uvs.size() != n:
+			uvs = PackedVector2Array()
+			uvs.resize(n)
+		var idx: PackedInt32Array = arrays[Mesh.ARRAY_INDEX] \
+			if arrays[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+		if idx.is_empty():
+			idx.resize(n)
+			for i in n:
+				idx[i] = i
+		item.baked = {"verts": verts, "normals": normals,
+			"tangents": tangents, "cols": cols, "uvs": uvs, "idx": idx}
+		return item.baked
+
+	func _rebuild_baked(group: Dictionary, centre: Vector3) -> Mesh:
+		var verts := PackedVector3Array()
+		var normals := PackedVector3Array()
+		var tangents := PackedFloat32Array()
+		var cols := PackedColorArray()
+		var uvs := PackedVector2Array()
+		var idx := PackedInt32Array()
+		for item in group.items:
+			var b := _bake_item(item, centre)
+			var base := verts.size()
+			verts.append_array(b.verts)
+			normals.append_array(b.normals)
+			tangents.append_array(b.tangents)
+			cols.append_array(b.cols)
+			uvs.append_array(b.uvs)
+			var src_idx: PackedInt32Array = b.idx
+			var off := idx.size()
+			idx.resize(off + src_idx.size())
+			for i in src_idx.size():
+				idx[off + i] = src_idx[i] + base
+		if verts.is_empty():
+			return null
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = verts
+		arrays[Mesh.ARRAY_NORMAL] = normals
+		arrays[Mesh.ARRAY_TANGENT] = tangents
+		arrays[Mesh.ARRAY_COLOR] = cols
+		arrays[Mesh.ARRAY_TEX_UV] = uvs
+		arrays[Mesh.ARRAY_INDEX] = idx
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		return mesh
+
 	func _rebuild(group: Dictionary) -> void:
 		var centre: Vector3 = group.centre
-		var st := SurfaceTool.new()
-		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		var merged_aabb := AABB()
 		var first := true
 		for item in group.items:
-			var rel := Transform3D(Basis.IDENTITY, -centre) \
-				* (item.xf as Transform3D)
-			st.append_from(item.mesh, item.surf, rel)
 			var local_aabb: AABB = Transform3D(Basis.IDENTITY, -centre) \
 				* (item.aabb as AABB)
 			merged_aabb = local_aabb if first \
 				else merged_aabb.merge(local_aabb)
 			first = false
-		var mesh := st.commit()
+		var mesh: Mesh = null
+		if bool(group.get("bake", false)):
+			mesh = _rebuild_baked(group, centre)
+		else:
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			for item in group.items:
+				var rel := Transform3D(Basis.IDENTITY, -centre) \
+					* (item.xf as Transform3D)
+				st.append_from(item.mesh, item.surf, rel)
+			mesh = st.commit()
 		if mesh == null:
 			return
 		mesh.surface_set_material(0, group.mat)
@@ -4315,7 +4551,7 @@ class Batcher:
 		elif group.interior:
 			mi.visibility_range_end = 72.0
 		elif not group.cast and float(group.max_dim) < 2.0:
-			mi.visibility_range_end = 88.0
+			mi.visibility_range_end = 76.0  # perf round 3
 		else:
-			mi.visibility_range_end = 182.0
+			mi.visibility_range_end = 124.0  # perf round 3 (was 182)
 		mi.visibility_range_end_margin = 12.0

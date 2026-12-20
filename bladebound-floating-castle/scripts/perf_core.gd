@@ -102,9 +102,12 @@ static func scatter_vis_range(layer: String) -> float:
 		"rock":
 			return 82.0
 		"trunk":
-			return 158.0
+			# Perf round 3: render_chunks=3 loads chunk centres to
+			# ~140 m; 158/172 kept far-ring trunk/canopy MultiMeshes
+			# drawing from town for silhouette past the chunk edge.
+			return 112.0
 		"canopy":
-			return 172.0
+			return 118.0
 		_:
 			return 0.0
 
