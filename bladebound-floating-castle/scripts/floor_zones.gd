@@ -22,13 +22,18 @@ extends RefCounted
 ## Vesskar, the Rootbound King, as Floor Boss at the gate arena —
 ## his death opens the gate onward, return portal steps to Floor 3.
 ##
-## Floor 5 "Emberfall Caldera" is a preview zone: Cinderwatch Camp
-## with Ashwarden Kaia, a 3-quest preview chain (ids kept for save
-## compat when the floor is promoted, like f3/f4 before it),
-## restockable caldera fauna, Vorath the Cinder Herald (mini-boss,
-## authored telegraph profile below) and Pyrax, the Caldera Tyrant,
-## as boss preview at the gate arena — his death opens the gate
-## onward, return portal steps to Floor 4.
+## Floor 5 "Emberfall Caldera" is a full live zone (promoted from
+## the preview): Cinderwatch Camp + Ventkeeper's Rest settlements,
+## Ashwarden Kaia + Ventkeeper Sef, a 6-quest chain (the three
+## preview quest ids are kept for save compat; three quests are
+## inserted before the boss), restockable caldera fauna, Vorath the
+## Cinder Herald (mini-boss, authored telegraph profile below),
+## Pyrax, the Caldera Tyrant, as Floor Boss at the gate arena — his
+## death opens the gate onward, return portal steps to Floor 4.
+## Lava is a real hazard here: the Magma Mirror and both lava
+## channels burn (telegraphed warning, then escalating ticks; see
+## LAVA_HAZARDS / lava_step below), with authored basalt
+## stepping-stone safe paths across the lake and both channels.
 ##
 ## Data-first like content_pack.gd: quests merge into BBQuests via
 ## quests.gd; main.gd owns spawning/colliders/portal state and calls
@@ -81,6 +86,10 @@ const NPCS: Array = [
 		"floor": 5, "model": "Knight", "tint": Color(0.30, 0.20, 0.18),
 		"accent": Color(1.0, 0.45, 0.15), "pos": Vector3(2778, 0, 20),
 		"yaw": 0.8},
+	{"id": "sef", "name": "Ventkeeper Sef", "title": "Ventkeeper's Rest",
+		"floor": 5, "model": "Rogue_Hooded", "tint": Color(0.42, 0.34, 0.18),
+		"accent": Color(0.98, 0.82, 0.30), "pos": Vector3(2832, 0, 26),
+		"yaw": -0.9},
 ]
 
 ## Named floor bosses (villain-shaped for main._spawn_villain; main tags
@@ -108,7 +117,7 @@ const BOSSES := {
 			"radius_m": 9.0, "damage_mult": 1.0, "adds": 0},
 		"lore": "Vesskar ruled the Verdant Ruins before the jungle did. The roots grew through his throne, his armour and eventually his patience."},
 	5: {"id": "pyrax_caldera_tyrant", "name": "Pyrax",
-		"title": "the Caldera Tyrant, Floor 5 Boss (Preview)",
+		"title": "the Caldera Tyrant, Floor 5 Boss",
 		"model": "Barbarian", "scale": 1.75, "hp": 2300.0,
 		"damage": 44.0, "xp": 1150, "tint": Color(0.34, 0.16, 0.12),
 		"accent": Color(1.0, 0.42, 0.12),
@@ -249,7 +258,7 @@ const FLOOR5_FAUNA: Array = [
 ]
 
 ## Floor 2 chain (6) + Floor 3 chain (6) + Floor 4 chain (6)
-## + Floor 5 preview chain (3).
+## + Floor 5 chain (6).
 ## Kill/visit only — every
 ## objective is fed by systems main already runs (animal/villain/boss
 ## kills, check_visit). First quest has no prereq: a climber who rushed
@@ -568,15 +577,15 @@ const QUESTS: Array = [
 		"story": "Emberfall Caldera does not greet climbers; it smoulders at them. Ashwarden Kaia of Cinderwatch Camp wants the Magma Mirror checked and the cinder hounds on its shore thinned before the gate road is trusted.",
 		"objectives": [
 			{"type": "visit", "target": "magma_mirror", "count": 1,
-				"radius": 16.0, "label": "Check the Magma Mirror west of the gate road",
-				"pos": Vector3(2770, 0, -8)},
+				"radius": 14.0, "label": "Check the Magma Mirror from its basalt stepping-stones (the bright ground burns)",
+				"pos": Vector3(2779, 0, -8)},
 			{"type": "kill", "target": "cinder_hound", "count": 2,
 				"label": "Thin cinder hounds around the Magma Mirror",
 				"pos": Vector3(2764, 0, 2)}],
 		"rewards": {"gold": 640, "xp": 880, "items": {"hp_potion": 2,
 				"elixir_stone": 1}, "reputation": {"aurelion": 20}},
 		"dialogue": {"offer": ["Welcome to Emberfall Caldera, climber. Mind the bright ground — it minds you back."],
-			"progress": ["Mirror west, hounds on the black shore. If the ash smells of iron, you are close."],
+			"progress": ["Mirror west, hounds on the black shore. Cross on the pale basalt stones only — the bright ground warns, then it burns."],
 			"complete": ["Mirror checked, shore quiet. The caldera approves of you. Provisionally. Next, the spires north-west — something announces itself there."]}},
 	{"id": "f5_cinder_herald", "kind": "side", "village": "aurelion",
 		"category": "floor5", "floor": 5,
@@ -594,13 +603,64 @@ const QUESTS: Array = [
 				"elixir_might": 1}, "reputation": {"aurelion": 30}},
 		"dialogue": {"offer": ["Spires, north-west. Vorath paints an orange ring before he erupts — when you see it, move."],
 			"progress": ["Watch the ground, not the herald. The ring is the honest part."],
-			"complete": ["Herald silenced, spires surveyed. One name left on this floor, and he wears the mountain."]}},
+			"complete": ["Herald silenced, spires surveyed. Sef at Ventkeeper's Rest, east, keeps the sulfur side of this floor — hear him before the mountain hears you."]}},
+	{"id": "f5_sulfur_vents", "kind": "side", "village": "aurelion",
+		"category": "floor5", "floor": 5,
+		"title": "The Sulfur Vents", "giver": "Ventkeeper Sef",
+		"giver_pos": Vector3(2832, 0, 26), "prereq": "f5_cinder_herald",
+		"story": "East of the gate road the sulfur vents breathe yellow steam, and emberback boars root in the warm ash around them. Ventkeeper Sef reads the vents like weather and wants them checked and the boars thinned before an eruption does the thinning.",
+		"objectives": [
+			{"type": "visit", "target": "sulfur_vents", "count": 1,
+				"radius": 16.0, "label": "Check the Sulfur Vents east of the gate road (cross the lava channel on its basalt slab)",
+				"pos": Vector3(2834, 0, 8)},
+			{"type": "kill", "target": "emberback_boar", "count": 2,
+				"label": "Thin emberback boars in the warm ash by the vents",
+				"pos": Vector3(2824, 0, -8)}],
+		"rewards": {"gold": 940, "xp": 1220, "items": {"antidote": 2,
+				"elixir_stone": 1}, "reputation": {"aurelion": 30}},
+		"dialogue": {"offer": ["Kaia sends me climbers who still have eyebrows. Good. Vents east — mind the channel, cross on the pale slab, and do not breathe the yellow steam deep."],
+			"progress": ["Boars love the warm ash. The vents love nobody. Keep both at arm's length."],
+			"complete": ["Vents breathing steady, boars thinned. North-east next: the basalt columns. Something there drills in the ash."]}},
+	{"id": "f5_basalt_columns", "kind": "side", "village": "aurelion",
+		"category": "floor5", "floor": 5,
+		"title": "The Basalt Columns", "giver": "Ventkeeper Sef",
+		"giver_pos": Vector3(2832, 0, 26), "prereq": "f5_sulfur_vents",
+		"story": "The basalt columns in the north-east are the caldera's organ pipes, and caldera skeletons have started standing between them in ranks, facing the gate. Sef wants the columns surveyed and the ranks broken.",
+		"objectives": [
+			{"type": "visit", "target": "basalt_columns", "count": 1,
+				"radius": 16.0, "label": "Survey the Basalt Columns in the north-east",
+				"pos": Vector3(2840, 0, -30)},
+			{"type": "kill", "target": "skeleton", "count": 3,
+				"label": "Break the skeleton ranks between the columns",
+				"pos": Vector3(2834, 0, -24)}],
+		"rewards": {"gold": 1020, "xp": 1340, "items": {"aether_shard": 1,
+				"mp_potion": 2}, "reputation": {"aurelion": 35}},
+		"dialogue": {"offer": ["Columns, north-east. If the bones are standing in ranks, they are waiting for orders. Make sure the orders never arrive."],
+			"progress": ["Count the columns if you like. I count the gaps between them — that is where they stand."],
+			"complete": ["Ranks broken, columns quiet. Kaia wants one patrol of the gate road before anyone knocks on the crown."]}},
+	{"id": "f5_caldera_patrol", "kind": "side", "village": "aurelion",
+		"category": "floor5", "floor": 5,
+		"title": "Caldera Patrol", "giver": "Ashwarden Kaia",
+		"giver_pos": Vector3(2778, 0, 20), "prereq": "f5_basalt_columns",
+		"story": "Before anyone faces Pyrax, the gate road itself must hold. Kaia orders one full patrol: cinder hounds on the black shore and an emberback boar on the road's east flank.",
+		"objectives": [
+			{"type": "kill", "target": "cinder_hound", "count": 2,
+				"label": "Patrol: thin cinder hounds west of the gate road",
+				"pos": Vector3(2770, 0, -21)},
+			{"type": "kill", "target": "emberback_boar", "count": 1,
+				"label": "Patrol: clear the emberback boar from the road's east flank",
+				"pos": Vector3(2824, 0, -8)}],
+		"rewards": {"gold": 1120, "xp": 1480, "items": {"hp_potion": 2,
+				"elixir_might": 1}, "reputation": {"aurelion": 40}},
+		"dialogue": {"offer": ["Pyrax can wait one patrol. Roads first — roads are how climbers come home, even over lava."],
+			"progress": ["Both sides of the road, all the way north. Count your potions before he counts them for you."],
+			"complete": ["Road held. Now the Caldera Tyrant has nowhere to hide behind."]}},
 	{"id": "f5_pyrax_preview", "kind": "side", "village": "aurelion",
 		"category": "floor5", "floor": 5,
-		"title": "Pyrax, the Caldera Tyrant (Preview)",
+		"title": "Pyrax, the Caldera Tyrant",
 		"giver": "Ashwarden Kaia",
-		"giver_pos": Vector3(2778, 0, 20), "prereq": "f5_cinder_herald",
-		"story": "Pyrax holds the Floor 5 gate arena, crowned in the caldera's throat. This is a preview of the tyrant, not the whole mountain — end his watch and the gate onward opens.",
+		"giver_pos": Vector3(2778, 0, 20), "prereq": "f5_caldera_patrol",
+		"story": "Pyrax holds the Floor 5 gate arena, crowned in the caldera's throat. End the tyrant's watch and the gate onward opens.",
 		"objectives": [
 			{"type": "kill", "target": "pyrax_caldera_tyrant", "count": 1,
 				"label": "Defeat Pyrax, the Caldera Tyrant, at the gate arena",
@@ -669,6 +729,147 @@ static func fauna_targets(floor_num: int) -> Dictionary:
 		var sid := str(spec.data.id)
 		out[sid] = int(out.get(sid, 0)) + 1
 	return out
+
+# ------------------------------------------------------------- lava hazard
+## Floor 5 lava hazard (live): the Magma Mirror lake and both lava
+## channels burn. Shapes are zone-local and match the dressing in
+## _build_emberfall_caldera exactly (lake disc r=9.8 at (-30,-8);
+## channel strips ~1.7 m wide along x=-13 z=-37..-15 and x=15
+## z=-9..13, wiggle included in the capsule radius).
+## Fairness contract: damage is TELEGRAPHED — stepping in starts a
+## LAVA_WARN_SEC warning (ring + message, no damage) so a misstep is
+## escapable; only staying in burns, in escalating ticks. Authored
+## basalt stepping-stones / crossing slabs (LAVA_SAFE_PATHS) are
+## always safe, and the gate road, camps, spawn, return portal and
+## boss arena never overlap a hazard (validate() proves it).
+const LAVA_WARN_SEC := 0.7       # telegraph grace before first burn
+const LAVA_TICK_SEC := 0.6       # seconds between burn ticks
+const LAVA_TICK_DAMAGE := 12.0   # first tick; +6 per stack, capped
+const LAVA_TICK_STEP := 6.0
+const LAVA_TICK_CAP := 36.0
+const LAVA_NEAR_M := 2.5         # "near lava" warning band outside edge
+
+const LAVA_HAZARDS: Array = [
+	{"id": "magma_mirror", "kind": "circle",
+		"centre": Vector3(-30, 0, -8), "radius": 9.8},
+	{"id": "west_channel", "kind": "capsule",
+		"a": Vector3(-13, 0, -36), "b": Vector3(-13, 0, -16),
+		"radius": 1.9},
+	{"id": "east_channel", "kind": "capsule",
+		"a": Vector3(15, 0, -8), "b": Vector3(15, 0, 12),
+		"radius": 1.9},
+]
+
+## Safe discs (zone-local) laid over the hazards: a stepping-stone
+## causeway across the Magma Mirror (east shore -> west shore) and
+## one crossing slab per channel. Dressing builds a pale basalt
+## stone at each disc so the safe path reads at a glance.
+const LAVA_SAFE_PATHS: Array = [
+	{"id": "mirror_stone_1", "pos": Vector3(-20.5, 0, -8), "radius": 1.7},
+	{"id": "mirror_stone_2", "pos": Vector3(-23.5, 0, -8), "radius": 1.6},
+	{"id": "mirror_stone_3", "pos": Vector3(-26.5, 0, -8), "radius": 1.6},
+	{"id": "mirror_stone_4", "pos": Vector3(-29.5, 0, -8), "radius": 1.8},
+	{"id": "mirror_stone_5", "pos": Vector3(-32.5, 0, -8), "radius": 1.6},
+	{"id": "mirror_stone_6", "pos": Vector3(-35.5, 0, -8), "radius": 1.6},
+	{"id": "mirror_stone_7", "pos": Vector3(-38.5, 0, -8), "radius": 1.7},
+	{"id": "west_channel_slab", "pos": Vector3(-13, 0, -26),
+		"radius": 2.3},
+	{"id": "east_channel_slab", "pos": Vector3(15, 0, 2),
+		"radius": 2.3},
+]
+
+
+static func _seg_dist_2d(p: Vector2, a: Vector2, b: Vector2) -> Dictionary:
+	var ab := b - a
+	var t := 0.0
+	if ab.length_squared() > 0.0001:
+		t = clampf((p - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
+	var closest := a + ab * t
+	return {"dist": p.distance_to(closest), "closest": closest}
+
+
+## Lava state at a world position on Floor 5. Returns {in_lava,
+## on_safe_path, near_lava, hazard_id, edge_dist (signed: negative
+## inside), push_dir (world XZ unit vector toward the nearest
+## shore, for knockback out of the burn)}. Safe discs win over
+## hazards; Y is the caller's business (jumping clears the burn).
+static func lava_state_at(pos: Vector3,
+		centre: Vector3 = FLOOR5_CENTRE) -> Dictionary:
+	var local := Vector2(pos.x - centre.x, pos.z - centre.z)
+	for safe in LAVA_SAFE_PATHS:
+		var sp: Vector3 = safe.pos
+		if local.distance_to(Vector2(sp.x, sp.z)) <= float(safe.radius):
+			return {"in_lava": false, "on_safe_path": true,
+				"near_lava": false, "hazard_id": "",
+				"safe_id": str(safe.id), "edge_dist": 0.0,
+				"push_dir": Vector3.ZERO}
+	var best_edge := 1e9
+	var best_id := ""
+	var push := Vector2.ZERO
+	for hazard in LAVA_HAZARDS:
+		var edge := 0.0
+		var away := Vector2.ZERO
+		if str(hazard.kind) == "circle":
+			var c: Vector3 = hazard.centre
+			var d := local.distance_to(Vector2(c.x, c.z))
+			edge = d - float(hazard.radius)
+			away = (local - Vector2(c.x, c.z)).normalized() \
+				if d > 0.001 else Vector2.RIGHT
+		else:
+			var a3: Vector3 = hazard.a
+			var b3: Vector3 = hazard.b
+			var seg := _seg_dist_2d(local, Vector2(a3.x, a3.z),
+				Vector2(b3.x, b3.z))
+			edge = float(seg.dist) - float(hazard.radius)
+			away = (local - (seg.closest as Vector2)).normalized() \
+				if float(seg.dist) > 0.001 else Vector2.RIGHT
+		if edge < best_edge:
+			best_edge = edge
+			best_id = str(hazard.id)
+			push = away
+	return {"in_lava": best_edge < 0.0, "on_safe_path": false,
+		"near_lava": best_edge >= 0.0 and best_edge <= LAVA_NEAR_M,
+		"hazard_id": best_id if best_edge <= LAVA_NEAR_M else "",
+		"safe_id": "", "edge_dist": best_edge,
+		"push_dir": Vector3(push.x, 0, push.y)}
+
+
+## Pure lava damage state machine. Feed the previous state ({} at
+## first), whether the player is in lava this frame, and delta.
+## Returns the new state plus {damage} for this frame (0 unless a
+## burn tick lands) and {phase}: "safe" | "warning" (telegraph
+## grace, no damage) | "burning" (escalating ticks). Leaving the
+## lava resets stacks, so dipping a toe is free and standing in it
+## is not. main.gd owns presentation (ring/message/hurt).
+static func lava_step(state: Dictionary, in_lava: bool,
+		delta: float) -> Dictionary:
+	if not in_lava:
+		return {"phase": "safe", "timer": 0.0, "tick_timer": 0.0,
+			"stacks": 0, "damage": 0.0, "entered": false}
+	var phase := str(state.get("phase", "safe"))
+	var timer := float(state.get("timer", 0.0))
+	var tick_timer := float(state.get("tick_timer", 0.0))
+	var stacks := int(state.get("stacks", 0))
+	var entered := phase == "safe"
+	if entered:
+		phase = "warning"
+		timer = 0.0
+		tick_timer = 0.0
+		stacks = 0
+	timer += delta
+	var damage := 0.0
+	if phase == "warning" and timer >= LAVA_WARN_SEC:
+		phase = "burning"
+		tick_timer = LAVA_TICK_SEC  # first tick lands at once
+	if phase == "burning":
+		tick_timer += delta
+		while tick_timer >= LAVA_TICK_SEC:
+			tick_timer -= LAVA_TICK_SEC
+			damage += minf(LAVA_TICK_CAP,
+				LAVA_TICK_DAMAGE + LAVA_TICK_STEP * float(stacks))
+			stacks += 1
+	return {"phase": phase, "timer": timer, "tick_timer": tick_timer,
+		"stacks": stacks, "damage": damage, "entered": entered}
 
 
 # ---------------------------------------------------------------- builders
@@ -1464,11 +1665,13 @@ static func _build_verdant_ruins(root: Node3D, centre: Vector3,
 		["← Fernshade Camp", "Vinebridge Post →",
 			"Gate · Vesskar ↑"])
 
-## Floor 5 preview dressing: volcanic caldera. Cinderwatch Camp (W,
-## sole settlement), Magma Mirror lava lake (W), Obsidian Spires
-## (NW, Vorath), basalt columns (NE), sulfur vents (E), caldera rim
-## strata ring, charred trees, boss arena at the gate. Lava is
-## emissive dressing in the preview (no damage system yet).
+## Floor 5 live dressing: volcanic caldera. Cinderwatch Camp (W) +
+## Ventkeeper's Rest (SE), Magma Mirror lava lake (W), Obsidian
+## Spires (NW, Vorath), basalt columns (NE), sulfur vents (E),
+## caldera rim strata ring, charred trees, boss arena at the gate.
+## Lava burns (LAVA_HAZARDS above): pale basalt stepping-stones /
+## crossing slabs mark the safe paths, an emissive warning ring
+## rims the lake, and a warning sign stands on its east shore.
 static func _build_emberfall_caldera(root: Node3D, centre: Vector3,
 		colliders: Array) -> void:
 	var rng := RandomNumberGenerator.new()
@@ -1533,6 +1736,21 @@ static func _build_emberfall_caldera(root: Node3D, centre: Vector3,
 	lava_light.light_energy = 1.6
 	lava_light.omni_range = 24.0
 	root.add_child(lava_light)
+	# Telegraph rim: emissive warning ring just outside the burn
+	# edge, so the hazard boundary reads before it is crossed.
+	var warn_ring := MeshInstance3D.new()
+	var warn_mesh := TorusMesh.new()
+	warn_mesh.inner_radius = 10.35
+	warn_mesh.outer_radius = 10.75
+	warn_mesh.rings = 48
+	warn_mesh.ring_segments = 6
+	warn_mesh.material = _emissive(Color(1.0, 0.55, 0.14), 1.6)
+	warn_ring.mesh = warn_mesh
+	warn_ring.position = Vector3(-30, 0.16, -8)
+	warn_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(warn_ring)
+	_signpost(root, Vector3(-17.5, 0, -3.5),
+		["! MOLTEN GROUND !", "Cross on the pale stones"])
 	_label(root, "MAGMA MIRROR", Vector3(-30, 6.2, -8),
 		Color(1.0, 0.66, 0.38), 0.013)
 	# Lava channels flanking the road (emissive strips, dark banks).
@@ -1548,6 +1766,18 @@ static func _build_emberfall_caldera(root: Node3D, centre: Vector3,
 				_box(root, sp + Vector3(side, 0.22, 0),
 					Vector3(0.8, 0.45, 4.6), basalt_dark,
 					sin(float(seg) * 1.7) * 0.35)
+	# Safe paths: pale basalt stepping-stones across the Magma
+	# Mirror + a crossing slab over each channel (LAVA_SAFE_PATHS
+	# discs; the pale tops read against the bright lava).
+	for safe in LAVA_SAFE_PATHS:
+		var sp: Vector3 = safe.pos
+		var sr := float(safe.radius)
+		var stone := _cyl(root, sp + Vector3(0, 0.20, 0), sr * 0.92,
+			sr, 0.40, Color(0.52, 0.48, 0.44), 9)
+		stone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var cap := _cyl(root, sp + Vector3(0, 0.42, 0), sr * 0.78,
+			sr * 0.86, 0.08, Color(0.66, 0.61, 0.55), 9)
+		cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# Obsidian Spires NW: tilted black-glass cones around Vorath.
 	for spire in [Vector3(-44, 0, -36), Vector3(-38, 0, -38),
 			Vector3(-46, 0, -26), Vector3(-30, 0, -36),
@@ -1671,6 +1901,27 @@ static func _build_emberfall_caldera(root: Node3D, centre: Vector3,
 		Color(0.26, 0.20, 0.16), 6)
 	_box(root, pole + Vector3(0.75, 3.9, 0), Vector3(1.5, 1.9, 0.07),
 		Color(0.85, 0.38, 0.14))
+	# Ventkeeper's Rest (SE, second settlement): sulfur-yellow
+	# tents, campfire, vent-reading totem. Sef stands at (32, 26).
+	_tent(root, Vector3(37, 0, 30), -0.7, Color(0.52, 0.44, 0.24))
+	_tent(root, Vector3(27, 0, 31), 0.6, Color(0.46, 0.38, 0.22))
+	_tent(root, Vector3(38, 0, 21), 2.4, Color(0.40, 0.34, 0.20))
+	_campfire(root, Vector3(33, 0, 25))
+	_label(root, "VENTKEEPER'S REST", Vector3(33, 5.8, 25),
+		Color(0.98, 0.86, 0.48), 0.015)
+	for i in 3:
+		var cp2 := Vector3(33, 0.4, 25) + Vector3(
+			rng.randf_range(-4.5, 4.5), 0, rng.randf_range(-4.5, 4.5))
+		_box(root, cp2, Vector3(0.85, 0.8, 0.85),
+			Color(0.48, 0.38, 0.26), rng.randf() * TAU)
+		colliders.append({"pos": centre + cp2, "radius": 0.6})
+	_cyl(root, Vector3(29.5, 1.6, 22.5), 0.14, 0.20, 3.2,
+		Color(0.34, 0.27, 0.18), 7)  # vent-reading totem pole
+	var totem_eye := _sphere(root, Vector3(29.5, 3.45, 22.5), 0.30,
+		Color.WHITE)
+	totem_eye.mesh.material = _emissive(Color(0.95, 0.80, 0.25), 1.8)
+	colliders.append({"pos": centre + Vector3(29.5, 0, 22.5),
+		"radius": 0.5})
 	# Boss arena at the gate: basalt ring, lava braziers.
 	for i in 12:
 		var a := TAU * float(i) / 12.0
@@ -1692,7 +1943,8 @@ static func _build_emberfall_caldera(root: Node3D, centre: Vector3,
 	_label(root, "PYRAX'S ARENA", Vector3(0, 7.8, -42),
 		Color(1.0, 0.64, 0.38), 0.014)
 	_signpost(root, Vector3(4.5, 0, 30),
-		["← Cinderwatch Camp", "Sulfur Vents →", "Gate · Pyrax ↑"])
+		["← Cinderwatch Camp", "Ventkeeper's Rest →",
+			"Gate · Pyrax ↑"])
 
 ## Self-check used by tests: quests/bosses/fauna/NPC anchors consistent.
 static func validate(known_quest_ids: Array = []) -> Array[String]:
@@ -1722,7 +1974,7 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			var local: Vector3 = obj.pos - centre_for_floor(int(def.floor))
 			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
 				errors.append("quest %s objective outside zone" % def.id)
-	var min_quests := {2: 6, 3: 6, 4: 6, 5: 3}  # f5 = preview chain
+	var min_quests := {2: 6, 3: 6, 4: 6, 5: 6}  # all live floors: 6
 	for floor_num in [2, 3, 4, 5]:
 		if quest_ids_for_floor(floor_num).size() < int(min_quests[floor_num]):
 			errors.append("floor %d quest chain too short (%d)"
@@ -1793,4 +2045,65 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 				errors.append("floor %d chain kills %d x %s, only %d spawn"
 					% [floor_num, int(totals[target]), target,
 						int(budget.get(target, 0))])
+	# Lava hazard fairness: telegraph constants sane, safe discs
+	# really sit on lava (a path to nowhere helps nobody) and chain
+	# into a walkable causeway, and no spawn/camp/NPC/objective/
+	# fauna/gate-road/arena position starts inside the burn.
+	if LAVA_WARN_SEC < 0.5 or LAVA_TICK_DAMAGE <= 0.0 \
+			or LAVA_TICK_CAP < LAVA_TICK_DAMAGE:
+		errors.append("lava telegraph/damage constants unfair")
+	for safe in LAVA_SAFE_PATHS:
+		var sp: Vector3 = safe.pos
+		var on_lava := false
+		for hazard in LAVA_HAZARDS:
+			if str(hazard.kind) == "circle":
+				var c: Vector3 = hazard.centre
+				if Vector2(sp.x, sp.z).distance_to(Vector2(c.x, c.z)) \
+						< float(hazard.radius) + float(safe.radius):
+					on_lava = true
+			else:
+				var a3: Vector3 = hazard.a
+				var b3: Vector3 = hazard.b
+				if float(_seg_dist_2d(Vector2(sp.x, sp.z),
+						Vector2(a3.x, a3.z),
+						Vector2(b3.x, b3.z)).dist) \
+						< float(hazard.radius) + float(safe.radius):
+					on_lava = true
+		if not on_lava:
+			errors.append("lava safe path %s not on any hazard" % safe.id)
+		if bool(lava_state_at(FLOOR5_CENTRE + sp).in_lava):
+			errors.append("lava safe path %s still burns" % safe.id)
+	# Mirror causeway: consecutive stones overlap/touch (gap <= sum
+	# of radii + a 0.6 m hop), east shore to west shore.
+	var stones: Array = []
+	for safe in LAVA_SAFE_PATHS:
+		if str(safe.id).begins_with("mirror_stone"):
+			stones.append(safe)
+	for i in stones.size() - 1:
+		var pa: Vector3 = stones[i].pos
+		var pb: Vector3 = stones[i + 1].pos
+		if pa.distance_to(pb) > float(stones[i].radius) \
+				+ float(stones[i + 1].radius) + 0.6:
+			errors.append("mirror causeway gap between stones %d/%d"
+				% [i, i + 1])
+	var must_be_safe: Array = [Vector3(0, 0, 34), Vector3(10, 0, 38),
+		Vector3(0, 0, -42), Vector3(0, 0, -50), Vector3(-22, 0, 20),
+		Vector3(32, 0, 26)]
+	for z in range(-50, 36, 5):  # the whole gate road
+		must_be_safe.append(Vector3(0, 0, float(z)))
+	for local in must_be_safe:
+		if bool(lava_state_at(FLOOR5_CENTRE + local).in_lava):
+			errors.append("floor5 safe spot %s inside lava" % str(local))
+	for npc in NPCS:
+		if int(npc.floor) == 5 and bool(lava_state_at(npc.pos).in_lava):
+			errors.append("floor5 npc %s stands in lava" % npc.id)
+	for def in QUESTS:
+		if int(def.floor) != 5:
+			continue
+		for obj in def.objectives:
+			if bool(lava_state_at(obj.pos).in_lava):
+				errors.append("quest %s objective inside lava" % def.id)
+	for spec in fauna_plan(5, FLOOR5_CENTRE):
+		if bool(lava_state_at(spec.pos).in_lava):
+			errors.append("floor5 fauna %s spawns in lava" % spec.data.id)
 	return errors

@@ -24,9 +24,10 @@ extends RefCounted
 ## Floor 4 Verdant Ruins is LIVE (promoted from the content-round-2
 ## preview: full 6-quest chain + mini-boss + named Floor Boss in
 ## floor_zones.gd, return portal to Floor 3). Floor 5 Emberfall
-## Caldera is a PREVIEW zone (3-quest chain, Cinderwatch Camp,
-## Vorath mini-boss, Pyrax boss preview in floor_zones.gd, return
-## portal to Floor 4).
+## Caldera is LIVE (promoted from the preview: full 6-quest chain,
+## Cinderwatch Camp + Ventkeeper's Rest, Vorath mini-boss, Pyrax
+## Floor Boss, telegraphed lava hazard with basalt safe paths in
+## floor_zones.gd, return portal to Floor 4).
 ## All names are original to Bladebound.
 
 ## Top rail height. Player jump apex is 0.96 m (scale_config JUMP_VEL 6.5 at
@@ -192,7 +193,7 @@ const THEMES: Dictionary = {
 		"ambience": "amb_birds_day / amb_rain (warm)",
 	},
 	5: {
-		"floor": 5, "name": "Emberfall Caldera", "status": "preview",
+		"floor": 5, "name": "Emberfall Caldera", "status": "live",
 		"epithet": "Basalt, ash and a lake that burns",
 		"biome": "volcanic_caldera",
 		"palette": {
@@ -222,11 +223,13 @@ const THEMES: Dictionary = {
 		"climate": {"temp_c": Vector2(28.0, 46.0), "humidity": 0.18,
 			"rainfall": "ashfall, no rain", "wind_ms": Vector2(2.0, 8.0),
 			"notes": "Dry heat off the Magma Mirror; sulfur vents steam after eruptions."},
-		"settlements": ["Cinderwatch Camp"],
+		"settlements": ["Cinderwatch Camp", "Ventkeeper's Rest"],
 		"landmarks": ["Labyrinth Tower (caldera head)", "Magma Mirror",
 			"Obsidian Spires", "Basalt Columns", "Sulfur Vents",
 			"Pyrax's Arena"],
 		"hazards": ["world-edge fall", "cinder hounds",
+			"lava: Magma Mirror + channels (telegraphed, basalt "
+			+ "stepping-stone safe paths)", "sulfur vents",
 			"caldera arena quakes"],
 		"ambience": "amb_wind (hot) / distant eruption rumble",
 	},

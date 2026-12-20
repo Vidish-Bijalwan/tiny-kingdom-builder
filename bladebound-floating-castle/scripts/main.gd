@@ -74,6 +74,10 @@ const BBSaveCodecRef = preload("res://scripts/systems/save_codec.gd")  # structu
 const BBAudioRef = preload("res://scripts/systems/audio_helpers.gd")  # structure round 2
 const BBEconHelpRef = preload("res://scripts/systems/economy_helpers.gd")  # structure round 2
 const BBNodeFactoryRef = preload("res://scripts/systems/node_factory.gd")  # structure round 2
+const BBGearRef = preload("res://scripts/systems/gear_factory.gd")  # structure round 3
+const BBWorldRef = preload("res://scripts/systems/world_queries.gd")  # structure round 3
+const BBActorRef = preload("res://scripts/systems/actor_helpers.gd")  # structure round 3
+const BBHudRef = preload("res://scripts/systems/hud_helpers.gd")  # structure round 3
 const ARC_GRAVITY := BBArcRef.GRAVITY
 const CHARACTER_REGISTRY := BBContentRef.CHARACTER_REGISTRY
 const WEAPON_REGISTRY := BBContentRef.WEAPON_REGISTRY
@@ -231,6 +235,9 @@ var _interact_timer := 0.0
 var _interact_prompt := ""
 var wild_enemy_cap := 10
 var floor_zones := {}  # floor_num -> {center, portal_pos, return_pos}
+var _lava_state := {}  # Floor 5 lava hazard state machine (floor_zones)
+var _lava_telegraph: Node3D = null  # warning ring while in lava
+var _lava_near_msg_cd := 0.0
 var loot: Array = []  # {node, kind, amount, vel, state, base_y}
 var xp_orbs: Array = []  # {node, amount, vel, delay}
 var xp_display := 0.0  # animated XP bar value (lags real xp, then catches up)
@@ -1060,20 +1067,7 @@ func _build_world() -> void:
 ## geometry child (origins are world sites, so ranges are honest). The
 ## WV batcher still merges opaque statics into culled cells on top.
 func _env_cull(root: Node, range_m: float) -> int:
-	if root == null:
-		return 0
-	var n := 0
-	var stack: Array = [root]
-	while not stack.is_empty():
-		var node: Node = stack.pop_back()
-		for child in node.get_children():
-			stack.append(child)
-		if node is GeometryInstance3D:
-			var gi := node as GeometryInstance3D
-			gi.visibility_range_end = range_m
-			gi.visibility_range_end_margin = 14.0
-			n += 1
-	return n
+	return BBActorRef.env_cull(root, range_m)
 
 
 func _build_env_terrain() -> void:
@@ -1501,7 +1495,7 @@ func _build_textured_grass() -> void:
 
 
 func _house_world(house: Dictionary, local: Vector3) -> Vector3:
-	return house.pos + Basis(Vector3.UP, house.rot_y) * local
+	return BBWorldRef.house_world(house, local)
 
 
 func _build_house(house_name: String, pos: Vector3, rot_y: float,
@@ -1701,25 +1695,11 @@ func _update_houses(delta: float) -> void:
 # world is effectively infinite and consistent when revisited.
 
 func _chunk_of(pos: Vector3) -> Vector2i:
-	return Vector2i(floori(pos.x / CHUNK_SIZE), floori(pos.z / CHUNK_SIZE))
+	return BBWorldRef.chunk_of(pos)
 
 
 func _biome_at(world_pos: Vector3) -> Dictionary:
-	var n := FastNoiseLite.new()
-	n.seed = 1337
-	n.frequency = 0.0016
-	var v := n.get_noise_2d(world_pos.x, world_pos.z)
-	if v > 0.42:
-		return {"ground": Color(0.62, 0.58, 0.52), "tree": Color(0.75, 0.8, 0.85),
-			"name": "snow"}
-	if v > 0.14:
-		return {"ground": Color(0.4, 0.3, 0.16), "tree": Color(0.72, 0.36, 0.14),
-			"name": "autumn"}
-	if v < -0.45:
-		return {"ground": Color(0.3, 0.26, 0.38), "tree": Color(0.4, 0.3, 0.62),
-			"name": "arcane"}
-	return {"ground": Color(0.13, 0.32, 0.13), "tree": Color(0.16, 0.42, 0.2),
-		"name": "grass"}
+	return BBWorldRef.biome_at(world_pos)
 
 
 func _update_chunks(delta: float) -> void:
@@ -1861,35 +1841,14 @@ func _set_chunk_sleeping(coord: Vector2i, sleeping: bool) -> void:
 func _multimesh(parent: Node, mesh: Mesh, transforms: Array,
 		vis_range: float = 0.0, cast_shadow: bool = true,
 		chunk_aabb: bool = false) -> void:
-	if transforms.is_empty():
-		return
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = mesh
-	mm.instance_count = transforms.size()
-	for i in transforms.size():
-		mm.set_instance_transform(i, transforms[i])
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	# B3 culling: explicit chunk AABB (frustum), visibility range
-	# (distance), shadow opt-out for small/far scatter.
-	if chunk_aabb:
-		mmi.custom_aabb = AABB(Vector3(-22, -12, -22), Vector3(44, 34, 44))
-	if vis_range > 0.0:
-		mmi.visibility_range_end = vis_range
-		mmi.visibility_range_end_margin = 10.0
-	if not cast_shadow:
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	parent.add_child(mmi)
+	BBActorRef.multimesh(parent, mesh, transforms, vis_range,
+			cast_shadow, chunk_aabb)
 
 
 ## True inside an authored floor zone (floors 2/3 pads at 700/1400 on +X):
 ## chunk scatter/spawns stay out so the zone theme owns the ground.
 func _in_floor_zone(pos: Vector3, radius := 74.0) -> bool:
-	var fx := roundf(pos.x / FLOOR_OFFSET)
-	if fx < 1.0 or fx > 2.0:
-		return false
-	return Vector2(pos.x - fx * FLOOR_OFFSET, pos.z).length() < radius
+	return BBWorldRef.in_floor_zone(pos, radius)
 
 
 func _generate_chunk(coord: Vector2i) -> void:
@@ -2041,14 +2000,7 @@ func _generate_chunk(coord: Vector2i) -> void:
 var bosses_defeated := {}
 
 func _floor_palette(n: int) -> Dictionary:
-	var palettes := [
-		{"ground": Color(0.13, 0.32, 0.13), "tree": Color(0.16, 0.42, 0.2), "name": "Verdant Town"},
-		{"ground": Color(0.38, 0.27, 0.14), "tree": Color(0.72, 0.36, 0.14), "name": "Amber Wilds"},
-		{"ground": Color(0.88, 0.91, 0.96), "tree": Color(0.16, 0.34, 0.30), "name": "Frostreach"},
-		{"ground": Color(0.16, 0.34, 0.18), "tree": Color(0.12, 0.42, 0.22), "name": "Verdant Ruins"},
-		{"ground": Color(0.24, 0.20, 0.19), "tree": Color(0.10, 0.09, 0.09), "name": "Emberfall Caldera"},
-	]
-	return palettes[(n - 1) % palettes.size()]
+	return BBWorldRef.floor_palette(n)
 
 
 func _build_floor_zone(n: int) -> Dictionary:
@@ -2187,6 +2139,10 @@ func _clear_enemies() -> void:
 
 
 func _enter_floor(n: int) -> void:
+	_lava_state = {}
+	if _lava_telegraph and is_instance_valid(_lava_telegraph):
+		_lava_telegraph.queue_free()
+	_lava_telegraph = null
 	# Portal transit auto-dismisses the VICTORY battle-results panel
 	# (and any menu page): it pauses the tree and covered the new
 	# floor's vista after transit (QA Floor 2/3 shots).
@@ -2279,10 +2235,63 @@ func _enter_floor(n: int) -> void:
 	_burst(player.position + Vector3(0, 1.6, 0), Color(0.5, 0.85, 1.0))
 
 
+## Floor 5 lava hazard: telegraphed burn. Stepping into the Magma
+## Mirror / a lava channel starts the warning phase (orange ring
+## shrinking onto the player + message, NO damage for
+## LAVA_WARN_SEC); staying in burns in escalating ticks via
+## _hurt_player (armour/survival/death flow all apply, knockback
+## pushes toward the nearest shore). Basalt stepping-stones and
+## channel slabs are safe (floor_zones.LAVA_SAFE_PATHS), and a jump
+## (airborne above the surface) clears the burn — hop the stones.
+func _update_lava_hazard(delta: float) -> void:
+	_lava_near_msg_cd = maxf(0.0, _lava_near_msg_cd - delta)
+	if floor_num != 5 or dead or not player:
+		return
+	var centre: Vector3 = floor_zones.get(5, {}).get("center",
+		FloorZonesRef.FLOOR5_CENTRE)
+	var at: Dictionary = FloorZonesRef.lava_state_at(player.position,
+		centre)
+	var airborne := not grounded and player.position.y > 0.55
+	var in_lava := bool(at.in_lava) and not airborne
+	var prev_phase := str(_lava_state.get("phase", "safe"))
+	_lava_state = FloorZonesRef.lava_step(_lava_state, in_lava, delta)
+	var phase := str(_lava_state.phase)
+	if phase == "safe":
+		if _lava_telegraph and is_instance_valid(_lava_telegraph):
+			_lava_telegraph.finish()
+			_lava_telegraph = null
+		if bool(at.near_lava) and _lava_near_msg_cd <= 0.0 \
+				and prev_phase == "safe":
+			_lava_near_msg_cd = 6.0
+			_show_message("Molten ground ahead — cross on the pale basalt stones.")
+		return
+	# Warning / burning: telegraph ring rides the player, shrinking
+	# through the grace period, then held red while burning.
+	if not (_lava_telegraph and is_instance_valid(_lava_telegraph)):
+		_lava_telegraph = EnemyAIRef.telegraph(self,
+			player.position + Vector3(0, 0.05, 0), 1.7,
+			Color(1.0, 0.45, 0.10))
+	_lava_telegraph.position = player.position + Vector3(0, 0.05, 0)
+	if phase == "warning":
+		_lava_telegraph.set_progress(clampf(
+			float(_lava_state.timer) / FloorZonesRef.LAVA_WARN_SEC,
+			0.0, 1.0))
+		if bool(_lava_state.get("entered", false)):
+			_show_message("The ground is molten — move to basalt!")
+			_play_sfx("hurt", 0.7)
+	else:
+		_lava_telegraph.set_progress(1.0)
+		hurt_flash_alpha = maxf(hurt_flash_alpha, 0.30)
+	var damage := float(_lava_state.get("damage", 0.0))
+	if damage > 0.0:
+		var push: Vector3 = at.get("push_dir", Vector3.ZERO)
+		if push.length() < 0.1:
+			push = Vector3(1, 0, 0)
+		_hurt_player(damage, push, "lava")
+
+
 func _set_portal_visual(node: MeshInstance3D, open: bool) -> void:
-	if node and node.mesh and node.material_override:
-		(node.material_override as StandardMaterial3D).albedo_color = \
-			Color(0.35, 0.85, 1.0, 0.55) if open else Color(0.5, 0.18, 0.16, 0.4)
+	BBActorRef.set_portal_visual(node, open)
 
 
 func _update_objective() -> void:
@@ -2695,11 +2704,8 @@ func _face_aim() -> void:
 
 
 func _aim_direction() -> Vector3:
-	var dir := aim_point - player.position
-	dir.y = 0
-	if dir.length() < 0.1:
-		return Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
-	return dir.normalized()
+	return BBWorldRef.aim_direction(aim_point, player.position,
+			player.rotation.y)
 
 
 # ---- Interaction ---------------------------------------------------------------
@@ -3428,315 +3434,15 @@ func _w2_refresh_hud() -> void:
 
 
 func _code_weapon(code: String) -> Node3D:
-	var w2_weapon := BBWeaponsArmourRef.build_weapon(code)  # Lane W2
-	if w2_weapon:
-		return w2_weapon
-	var root := Node3D.new()
-	root.rotation.y = PI  # match KayKit sword orientation in handslot.r
-	var steel := Color(0.78, 0.82, 0.88)
-	var gold_col := Color(0.85, 0.62, 0.22)
-	var dark := Color(0.14, 0.12, 0.14)
-	match code:
-		"ember_katana":
-			# Glowing red-orange blade, black/red handle, gold_col fittings.
-			var blade := _box(root, Vector3(0, 0.92, 0), Vector3(0.055, 1.18, 0.13), Color.WHITE)
-			var bm := _emissive(Color(1.0, 0.32, 0.1), 2.4)
-			blade.material_override = bm
-			glow_mats.append(bm)
-			var tip := _box(root, Vector3(0, 1.56, 0.02), Vector3(0.05, 0.16, 0.11), Color.WHITE)
-			tip.material_override = bm
-			tip.rotation.x = 0.35
-			_box(root, Vector3(0, 0.3, 0), Vector3(0.2, 0.06, 0.2), gold_col)
-			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.3, 0.09), dark)
-			for i in 3:
-				_box(root, Vector3(0, 0.05 + i * 0.1, 0.05), Vector3(0.1, 0.05, 0.02),
-					Color(0.8, 0.16, 0.18))
-		"ornate_greatsword":
-			var blade := _box(root, Vector3(0, 1.05, 0), Vector3(0.07, 1.45, 0.2), Color.WHITE)
-			var bm := _emissive(Color(0.9, 0.95, 1.0), 1.7)
-			blade.material_override = bm
-			glow_mats.append(bm)
-			for side in [-1.0, 1.0]:
-				var wing := _box(root, Vector3(side * 0.24, 0.36, 0),
-					Vector3(0.42, 0.09, 0.12), gold_col)
-				wing.rotation.z = side * 0.45
-			var gem := _sphere(root, Vector3(0, 0.34, 0.1), 0.09, Color.WHITE)
-			gem.material_override = _emissive(Color(0.25, 0.55, 1.0), 2.2)
-			_box(root, Vector3(0, 0.14, 0), Vector3(0.1, 0.34, 0.1), Color(0.3, 0.2, 0.12))
-			_sphere(root, Vector3(0, -0.06, 0), 0.09, gold_col)
-		"rune_shortsword":
-			var blade := _box(root, Vector3(0, 0.78, 0), Vector3(0.06, 0.92, 0.17), Color.WHITE)
-			var bm := _emissive(Color(0.2, 0.85, 0.8), 1.5)
-			blade.material_override = bm
-			glow_mats.append(bm)
-			for i in 3:
-				var rune := _box(root, Vector3(0, 0.55 + i * 0.26, 0.09),
-					Vector3(0.05, 0.12, 0.02), Color.WHITE)
-				rune.material_override = _emissive(Color(0.7, 1.0, 0.95), 2.6)
-				rune.rotation.z = 0.5 if i % 2 == 0 else -0.5
-			_box(root, Vector3(0, 0.3, 0), Vector3(0.34, 0.07, 0.12), gold_col)
-			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.28, 0.09), Color(0.35, 0.22, 0.12))
-			var pommel := _sphere(root, Vector3(0, -0.05, 0), 0.08, Color.WHITE)
-			pommel.material_override = _emissive(Color(0.2, 0.9, 0.85), 2.0)
-		"battle_axe":
-			_box(root, Vector3(0, 0.55, 0), Vector3(0.09, 1.25, 0.09), Color(0.4, 0.27, 0.15))
-			for i in 3:
-				_box(root, Vector3(0, 0.08 + i * 0.13, 0), Vector3(0.12, 0.07, 0.12),
-					Color(0.25, 0.16, 0.1))
-			var head := _box(root, Vector3(0, 1.08, 0.18), Vector3(0.07, 0.48, 0.36), steel)
-			head.rotation.x = 0.18
-			var edge := _box(root, Vector3(0, 1.08, 0.38), Vector3(0.05, 0.54, 0.08),
-				Color(0.9, 0.93, 0.97))
-			edge.rotation.x = 0.18
-			_box(root, Vector3(0, 1.08, -0.2), Vector3(0.07, 0.34, 0.22), steel)
-			var rune := _box(root, Vector3(0.05, 1.08, 0.26), Vector3(0.02, 0.3, 0.08),
-				Color.WHITE)
-			rune.material_override = _emissive(Color(0.55, 0.85, 1.0), 1.8)
-		"rune_dagger":
-			var blade := _box(root, Vector3(0, 0.62, 0), Vector3(0.05, 0.62, 0.13), Color(0.16, 0.15, 0.2))
-			blade.rotation.x = 0.16
-			var rune := _box(root, Vector3(0, 0.62, 0.075), Vector3(0.03, 0.42, 0.02), Color.WHITE)
-			rune.material_override = _emissive(Color(1.0, 0.25, 0.2), 2.4)
-			glow_mats.append(rune.material_override)
-			_box(root, Vector3(0, 0.28, 0), Vector3(0.3, 0.06, 0.1), gold_col)
-			_box(root, Vector3(0, 0.13, 0), Vector3(0.08, 0.26, 0.08), dark)
-		"amethyst_axe":
-			_box(root, Vector3(0, 0.6, 0), Vector3(0.09, 1.4, 0.09), Color(0.3, 0.2, 0.14))
-			var head := _box(root, Vector3(0, 1.18, 0.22), Vector3(0.09, 0.56, 0.44), Color.WHITE)
-			var hm := _emissive(Color(0.62, 0.35, 0.95), 1.5)
-			head.material_override = hm
-			glow_mats.append(hm)
-			_box(root, Vector3(0, 1.18, -0.22), Vector3(0.09, 0.46, 0.34), Color.WHITE).material_override = hm
-			_sphere(root, Vector3(0, 1.18, 0), 0.13, gold_col)
-		"dark_rune_sword":
-			_box(root, Vector3(0, 0.95, 0), Vector3(0.06, 1.3, 0.17), Color(0.13, 0.13, 0.18))
-			for i in 4:
-				var rune := _box(root, Vector3(0, 0.55 + i * 0.3, 0.095),
-					Vector3(0.045, 0.15, 0.02), Color.WHITE)
-				rune.material_override = _emissive(Color(0.35, 0.7, 1.0), 2.6)
-				rune.rotation.z = 0.45 if i % 2 == 0 else -0.45
-				if i == 0:
-					glow_mats.append(rune.material_override)
-			_box(root, Vector3(0, 0.28, 0), Vector3(0.4, 0.07, 0.12), Color(0.25, 0.25, 0.32))
-			_box(root, Vector3(0, 0.12, 0), Vector3(0.09, 0.3, 0.09), dark)
-		"ember_lance":
-			_box(root, Vector3(0, 0.85, 0), Vector3(0.08, 2.1, 0.08), Color(0.16, 0.12, 0.14))
-			var _blade := _box(root, Vector3(0, 2.05, 0), Vector3(0.06, 0.75, 0.22), Color(0.2, 0.16, 0.2))
-			var core := _sphere(root, Vector3(0, 1.72, 0), 0.14, Color.WHITE)
-			core.material_override = _emissive(Color(1.0, 0.35, 0.12), 2.8)
-			glow_mats.append(core.material_override)
-			for side in [-1.0, 1.0]:
-				var fin := _box(root, Vector3(0, 1.8, side * 0.2), Vector3(0.05, 0.5, 0.2),
-					Color(0.7, 0.18, 0.16))
-				fin.rotation.x = side * 0.5
-		"leaf_spear":
-			_box(root, Vector3(0, 0.85, 0), Vector3(0.07, 2.0, 0.07), Color(0.42, 0.3, 0.17))
-			var blade := _box(root, Vector3(0, 2.1, 0), Vector3(0.05, 0.7, 0.2), steel)
-			blade.rotation.x = 0.1
-			var gem := _sphere(root, Vector3(0, 1.78, 0), 0.1, Color.WHITE)
-			gem.material_override = _emissive(Color(0.45, 0.95, 0.5), 2.0)
-			glow_mats.append(gem.material_override)
-		"tide_repulsor", "umbral_sword", "night_sky", "crystal_sword":
-			var blade_color: Color = {"tide_repulsor": Color(0.35, 0.9, 0.88),
-				"umbral_sword": Color(0.1, 0.1, 0.14),
-				"night_sky": Color(0.45, 0.3, 0.85),
-				"crystal_sword": Color(0.75, 0.95, 1.0)}[code]
-			var blade := _box(root, Vector3(0, 0.98, 0), Vector3(0.06, 1.35, 0.19), Color.WHITE)
-			var bm := _emissive(blade_color, 1.15 if code == "umbral_sword" else 1.9)
-			blade.material_override = bm
-			glow_mats.append(bm)
-			var tip := _box(root, Vector3(0, 1.72, 0), Vector3(0.05, 0.18, 0.15), Color.WHITE)
-			tip.material_override = bm
-			tip.rotation.x = 0.3
-			_box(root, Vector3(0, 0.3, 0), Vector3(0.42, 0.08, 0.13), gold_col)
-			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.3, 0.09), dark)
-			var gem := _sphere(root, Vector3(0, 0.3, 0.09), 0.07, Color.WHITE)
-			gem.material_override = _emissive(blade_color.lightened(0.3), 2.4)
-		"war_hammer":
-			_box(root, Vector3(0, 0.62, 0), Vector3(0.09, 1.45, 0.09), Color(0.4, 0.27, 0.15))
-			_box(root, Vector3(0, 1.32, 0), Vector3(0.3, 0.38, 0.56), steel)
-			for side in [-1.0, 1.0]:
-				_box(root, Vector3(0, 1.32, side * 0.4), Vector3(0.38, 0.46, 0.1), gold_col)
-			var rune := _sphere(root, Vector3(0.19, 1.32, 0), 0.09, Color.WHITE)
-			rune.material_override = _emissive(Color(1.0, 0.6, 0.25), 2.0)
-			glow_mats.append(rune.material_override)
-		"ornate_bow":
-			for i in 7:
-				var t := (float(i) / 6.0 - 0.5) * 2.0
-				var seg := _box(root, Vector3(0, 0.75 + t * 0.78, -absf(t) * 0.34 + 0.1),
-					Vector3(0.06, 0.3, 0.09), Color(0.85, 0.78, 0.62))
-				seg.rotation.x = t * 0.55
-			_box(root, Vector3(0, 0.75, -0.22), Vector3(0.025, 1.62, 0.025),
-				Color(0.92, 0.9, 0.85))
-			var gem := _sphere(root, Vector3(0, 0.75, 0.14), 0.09, Color.WHITE)
-			gem.material_override = _emissive(Color(0.4, 0.9, 0.95), 2.2)
-			glow_mats.append(gem.material_override)
-	PerfRef.merge_static_children(root)  # perf: static parts -> 1-3 draws
-	return root
+	return BBGearRef.code_weapon(code, _mat_cache, glow_mats)
 
 
 func _code_shield(code: String) -> Node3D:
-	var w2_shield := BBWeaponsArmourRef.build_shield(code)  # Lane W2
-	if w2_shield:
-		return w2_shield
-	var root := Node3D.new()
-	match code:
-		"heater_shield":
-			# Warm wood centre, teal riveted border (tapered heater shape).
-			_box(root, Vector3(0, 0.08, 0), Vector3(0.78, 0.72, 0.09), Color(0.55, 0.38, 0.22))
-			var taper := _box(root, Vector3(0, -0.42, 0), Vector3(0.52, 0.42, 0.09),
-				Color(0.55, 0.38, 0.22))
-			taper.rotation.z = 0.0
-			var tip := _box(root, Vector3(0, -0.68, 0), Vector3(0.3, 0.3, 0.09),
-				Color(0.55, 0.38, 0.22))
-			tip.rotation.z = PI / 4.0
-			var teal := Color(0.12, 0.55, 0.58)
-			_box(root, Vector3(0, 0.46, 0.03), Vector3(0.86, 0.13, 0.1), teal)
-			_box(root, Vector3(-0.4, 0.05, 0.03), Vector3(0.13, 0.85, 0.1), teal)
-			_box(root, Vector3(0.4, 0.05, 0.03), Vector3(0.13, 0.85, 0.1), teal)
-			for rx in [-0.4, -0.2, 0.0, 0.2, 0.4]:
-				_sphere(root, Vector3(rx, 0.46, 0.1), 0.035, Color(0.85, 0.8, 0.6))
-			for ry in [-0.25, 0.05, 0.35]:
-				_sphere(root, Vector3(-0.4, ry, 0.1), 0.035, Color(0.85, 0.8, 0.6))
-				_sphere(root, Vector3(0.4, ry, 0.1), 0.035, Color(0.85, 0.8, 0.6))
-			_box(root, Vector3(0, 0.05, 0.07), Vector3(0.16, 0.6, 0.05), teal)
-		"viking_shield":
-			var disc := MeshInstance3D.new()
-			var dm := CylinderMesh.new()
-			dm.top_radius = 0.52
-			dm.bottom_radius = 0.52
-			dm.height = 0.09
-			dm.radial_segments = 24
-			dm.material = _mat(Color(0.52, 0.36, 0.2))
-			disc.mesh = dm
-			disc.rotation.x = PI / 2.0
-			root.add_child(disc)
-			for i in 4:
-				_box(root, Vector3(-0.36 + i * 0.24, 0, 0.055), Vector3(0.03, 0.95, 0.02),
-					Color(0.38, 0.25, 0.14))
-			var rim := MeshInstance3D.new()
-			var rm := TorusMesh.new()
-			rm.inner_radius = 0.47
-			rm.outer_radius = 0.56
-			rm.rings = 28
-			rm.ring_segments = 8
-			rm.material = _mat(Color(0.62, 0.66, 0.72))
-			rim.mesh = rm
-			rim.rotation.x = PI / 2.0  # B1: rim faces +Z like the disc
-			root.add_child(rim)
-			var boss := _sphere(root, Vector3(0, 0, 0.1), 0.17, Color(0.7, 0.74, 0.8))
-			boss.scale = Vector3(1, 1, 0.65)
-	PerfRef.merge_static_children(root)  # perf: static parts -> 1-2 draws
-	return root
+	return BBGearRef.code_shield(code, _mat_cache)
 
 
 func _code_helmet(code: String) -> Node3D:
-	var root := Node3D.new()
-	var steel := Color(0.72, 0.76, 0.82)
-	var gold_col := Color(0.85, 0.62, 0.22)
-	match code:
-		"great_helm":
-			var helm := MeshInstance3D.new()
-			var hm := CylinderMesh.new()
-			hm.top_radius = 0.55
-			hm.bottom_radius = 0.6
-			hm.height = 0.95
-			hm.radial_segments = 14
-			hm.material = _mat(steel)
-			helm.mesh = hm
-			helm.position.y = 0.42
-			root.add_child(helm)
-			_box(root, Vector3(0, 0.52, 0.58), Vector3(0.7, 0.09, 0.05), Color(0.05, 0.05, 0.07))
-			_box(root, Vector3(0, 0.28, 0.6), Vector3(0.09, 0.5, 0.05), Color(0.05, 0.05, 0.07))
-			var band := MeshInstance3D.new()
-			var bm2 := TorusMesh.new()
-			bm2.inner_radius = 0.54
-			bm2.outer_radius = 0.63
-			bm2.rings = 18
-			bm2.ring_segments = 6
-			bm2.material = _mat(gold_col)
-			band.mesh = bm2
-			band.position.y = 0.82  # B1: torus ring is XZ; PI/2 stood it vertical
-			root.add_child(band)
-			_box(root, Vector3(0, 0.95, 0), Vector3(0.12, 0.16, 0.9), gold_col)
-		"hood":
-			var hood := _sphere(root, Vector3(0, 0.5, -0.28), 0.62, Color(0.24, 0.32, 0.28))
-			hood.scale = Vector3(1.0, 1.12, 1.05)
-			var peak := MeshInstance3D.new()
-			var pm := CylinderMesh.new()
-			pm.top_radius = 0.02
-			pm.bottom_radius = 0.42
-			pm.height = 0.8
-			pm.radial_segments = 10
-			pm.material = _mat(Color(0.24, 0.32, 0.28))
-			peak.mesh = pm
-			peak.position = Vector3(0, 0.85, -0.35)
-			peak.rotation.x = 0.65
-			root.add_child(peak)
-		"circlet":
-			var band := MeshInstance3D.new()
-			var bm2 := TorusMesh.new()
-			bm2.inner_radius = 0.5
-			bm2.outer_radius = 0.58
-			bm2.rings = 20
-			bm2.ring_segments = 6
-			bm2.material = _mat(gold_col)
-			band.mesh = bm2
-			band.rotation.x = -0.18  # B1: slight tilt only, ring stays horizontal
-			band.position.y = 0.68
-			root.add_child(band)
-			var gem := _sphere(root, Vector3(0, 0.6, 0.56), 0.11, Color.WHITE)
-			gem.material_override = _emissive(Color(0.9, 0.25, 0.35), 2.0)
-		"horned_helm":
-			var helm := _sphere(root, Vector3(0, 0.58, -0.05), 0.6, steel)
-			helm.scale = Vector3(1, 0.82, 1)
-			for side in [-1.0, 1.0]:
-				var horn := MeshInstance3D.new()
-				var hm := CylinderMesh.new()
-				hm.top_radius = 0.015
-				hm.bottom_radius = 0.09
-				hm.height = 0.85
-				hm.radial_segments = 8
-				hm.material = _mat(Color(0.88, 0.82, 0.7))
-				horn.mesh = hm
-				horn.position = Vector3(side * 0.68, 0.72, 0)
-				horn.rotation.z = side * -1.15
-				root.add_child(horn)
-			_box(root, Vector3(0, 0.4, 0.58), Vector3(0.12, 0.5, 0.05), steel)
-		"wizard_hat":
-			var brim := MeshInstance3D.new()
-			var bm3 := CylinderMesh.new()
-			bm3.top_radius = 0.78
-			bm3.bottom_radius = 0.84
-			bm3.height = 0.07
-			bm3.radial_segments = 18
-			bm3.material = _mat(Color(0.42, 0.3, 0.18))
-			brim.mesh = bm3
-			brim.position.y = 0.72
-			root.add_child(brim)
-			var cone := MeshInstance3D.new()
-			var cm2 := CylinderMesh.new()
-			cm2.top_radius = 0.03
-			cm2.bottom_radius = 0.52
-			cm2.height = 1.25
-			cm2.radial_segments = 14
-			cm2.material = _mat(Color(0.47, 0.34, 0.2))
-			cone.mesh = cm2
-			cone.position = Vector3(0.05, 1.3, -0.05)
-			cone.rotation.z = -0.16
-			root.add_child(cone)
-			var band2 := MeshInstance3D.new()
-			var tm2 := TorusMesh.new()
-			tm2.inner_radius = 0.48
-			tm2.outer_radius = 0.57
-			tm2.rings = 18
-			tm2.ring_segments = 6
-			tm2.material = _mat(Color(0.25, 0.16, 0.1))
-			band2.mesh = tm2  # B1: horizontal hat band, no PI/2
-			band2.position.y = 0.82
-			root.add_child(band2)
-	PerfRef.merge_static_children(root)  # perf: static parts -> 1-2 draws
-	return root
+	return BBGearRef.code_helmet(code, _mat_cache)
 
 
 ## Gear attachment slot by bone name. KayKit handslot.r/l, head and
@@ -3745,25 +3451,7 @@ func _code_helmet(code: String) -> Node3D:
 ## failed to attach (found by Lane W2 test). Create/reuse a
 ## BoneAttachment3D on the model's Skeleton3D instead.
 func _gear_slot(bone_name: String) -> Node3D:
-	if not player_model:
-		return null
-	var attach_name := "GearSlot_" + bone_name.replace(".", "_")
-	var existing := player_model.find_child(attach_name, true, false)
-	if existing:
-		return existing
-	var direct := player_model.find_child(bone_name, true, false)
-	if direct and direct is Node3D and not (direct is MeshInstance3D):
-		return direct
-	var skeletons := player_model.find_children("*", "Skeleton3D", true, false)
-	for sk in skeletons:
-		var skeleton := sk as Skeleton3D
-		if skeleton.find_bone(bone_name) >= 0:
-			var attach := BoneAttachment3D.new()
-			attach.name = attach_name
-			attach.bone_name = bone_name
-			skeleton.add_child(attach)
-			return attach
-	return null
+	return BBActorRef.gear_slot(player_model, bone_name)
 
 
 func _apply_gear() -> void:
@@ -3960,13 +3648,7 @@ func _apply_gear() -> void:
 ## B1: true when a mesh belongs to code-attached gear (weapon/shield/
 ## helmet/pauldrons/hair), so body recolours never paint over it.
 func _is_code_gear(node: Node) -> bool:
-	var cur: Node = node
-	while cur and cur != player_model:
-		if String(cur.name) in ["CodeWeapon", "CodeOffhand", "CodeShield",
-				"CodeHelmet", "PauldronL", "PauldronR", "RoninHair"]:
-			return true
-		cur = cur.get_parent()
-	return false
+	return BBActorRef.is_code_gear(node, player_model)
 
 
 ## B1 AABB culling: skinned GLB meshes keep their bind-pose AABB, so
@@ -3974,14 +3656,7 @@ func _is_code_gear(node: Node) -> bool:
 ## (animated vertices leave the box). Give skinned meshes a generous
 ## custom_aabb and every model mesh a cull margin.
 func _fix_gear_culling(model: Node) -> void:
-	if not model:
-		return
-	for child in model.find_children("*", "MeshInstance3D", true, false):
-		var mi := child as MeshInstance3D
-		mi.extra_cull_margin = 2.5
-		if mi.skin:
-			mi.custom_aabb = AABB(Vector3(-2.5, -1.0, -2.5),
-				Vector3(5.0, 5.5, 5.0))
+	BBActorRef.fix_gear_culling(model)
 
 
 # ---- Villages, kingdom, lore -------------------------------------------------
@@ -3991,10 +3666,7 @@ func _fix_gear_culling(model: Node) -> void:
 
 
 func _village_anchor_near(pos: Vector3, extra: float) -> bool:
-	for v in VILLAGE_DATA:
-		if pos.distance_to(v.pos) < v.radius + extra:
-			return true
-	return false
+	return BBWorldRef.village_anchor_near(pos, extra)
 
 
 func _init_villages() -> void:
@@ -4608,17 +4280,7 @@ func _build_alchemy(pos: Vector3) -> void:
 # ---- Minimap + full map + waypoint ------------------------------------------
 
 func _make_safe_ring(parent: Node) -> Panel:
-	var ring := Panel.new()
-	var st := StyleBoxFlat.new()
-	st.bg_color = Color(0.35, 0.85, 0.45, 0.10)
-	st.border_color = Color(0.45, 0.95, 0.55, 0.85)
-	st.set_border_width_all(2)
-	st.set_corner_radius_all(999)
-	st.anti_aliasing = true
-	ring.add_theme_stylebox_override("panel", st)
-	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(ring)
-	return ring
+	return BBHudRef.make_safe_ring(parent)
 
 
 func _update_safe_rings() -> void:
@@ -4737,64 +4399,9 @@ func _build_minimap(layer: CanvasLayer) -> void:
 
 
 func _map_points(for_minimap := false) -> Array:
-	# {pos, w, color, label, kind, big}
-	var points: Array = []
-	for v in villages:
-		points.append({"pos": v.pos, "w": Vector2(v.pos.x, v.pos.z),
-			"color": Color(1.0, 0.85, 0.4), "kind": v.kind,
-			"label": v.name if v.discovered else "???", "big": true})
-	points.append({"pos": portal_pos, "w": Vector2(portal_pos.x, portal_pos.z),
-		"color": Color(0.5, 0.85, 1.0), "kind": "gate",
-		"label": "Boss Gate", "big": true})
-	for spec in [[Vector3(120, 0, -420), "tree", "Golden World-Tree"],
-			[Vector3(-150, 0, -360), "temple", "Verdant Temple"],
-			[Vector3(520, 0, 120), "tower", "Ruined Tower"],
-			[Vector3(620, 0, -300), "ruin", "Ruined City"]]:
-		points.append({"pos": spec[0], "w": Vector2(spec[0].x, spec[0].z),
-			"color": Color(0.9, 0.8, 0.5), "kind": spec[1],
-			"label": spec[2], "big": true})
-	if waypoint_pos != Vector3.INF:
-		points.append({"pos": waypoint_pos,
-			"w": Vector2(waypoint_pos.x, waypoint_pos.z),
-			"color": Color(0.4, 1.0, 0.95), "kind": "waypoint",
-			"label": "Waypoint", "big": true})
-	for cave in Terrain.cave_markers():
-		points.append({"pos": cave.pos, "w": Vector2(cave.pos.x, cave.pos.z),
-			"color": Color(0.75, 0.6, 0.45), "kind": "cave",
-			"label": cave.name, "big": true})
-	for pass_def in env_terrain_snapshot.get("passes", []):
-		points.append({"pos": pass_def.pos,
-			"w": Vector2(pass_def.pos.x, pass_def.pos.z),
-			"color": Color(0.85, 0.8, 0.95), "kind": "pass",
-			"label": pass_def.name, "big": true})
-	for feat in env_terrain_snapshot.get("feature_points", []):
-		if str(feat.get("kind", "")) in ["spring", "arch_site", "hoodoo"]:
-			points.append({"pos": feat.pos,
-				"w": Vector2(feat.pos.x, feat.pos.z),
-				"color": Color(0.6, 0.9, 0.85), "kind": feat.kind,
-				"label": str(feat.kind).replace("_site", "").capitalize(),
-				"big": false})
-	points.append({"pos": Vector3(120, 0, 345), "w": Vector2(120, 345),
-		"color": Color(0.35, 0.65, 0.95), "kind": "lake",
-		"label": "Mirror Lake", "big": true})
-	for enemy in enemies:
-		var ep: Vector3 = enemy.node.position
-		# Safe town: no enemy skulls inside the safe ring (lane K).
-		if Vector2(ep.x - SAFE_CENTER.x, ep.z - SAFE_CENTER.z).length() \
-				< SAFE_RADIUS:
-			continue
-		if for_minimap and player \
-				and ep.distance_to(player.position) > 95.0:
-			continue  # no rim-clamped skull ring from far danger
-		points.append({"pos": ep, "w": Vector2(ep.x, ep.z),
-			"color": Color(1.0, 0.25, 0.2), "kind": "enemy",
-			"label": "", "big": enemy.boss})
-	for item in loot:
-		var lp: Vector3 = item.node.position
-		points.append({"pos": lp, "w": Vector2(lp.x, lp.z),
-			"color": Color(1.0, 0.85, 0.3), "kind": "loot",
-			"label": "", "big": false})
-	return points
+	return BBWorldRef.map_points(for_minimap, villages, portal_pos,
+			waypoint_pos, env_terrain_snapshot, enemies, loot,
+			player.position if player else Vector3.ZERO, player != null)
 
 
 func _update_minimap() -> void:
@@ -5694,7 +5301,8 @@ func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
 	_damage_number(player.position + Vector3(0, 2.7, 0), dealt, Color(1.0, 0.35, 0.3))
 	_burst(player.position + Vector3(0, 1.3, 0), Color(0.95, 0.3, 0.25))
 	if player_hp <= 0.0:
-		_die_player("the fall" if source == "fall" else "battle")
+		_die_player("the fall" if source == "fall" else \
+			("the caldera's lava" if source == "lava" else "battle"))
 	_update_hud()
 
 
@@ -5753,11 +5361,7 @@ func _respawn_player() -> void:
 ## terrain rises above it (forest flock centre terrain is ~19 m).
 func _bird_flight_y(x: float, z: float, offset: float,
 		ahead: Vector2 = Vector2.ZERO) -> float:
-	var ground := Terrain.height_cached(x, z)
-	if ahead != Vector2.ZERO:
-		ground = maxf(ground,
-			Terrain.height_cached(x + ahead.x, z + ahead.y))
-	return ground + offset
+	return BBWorldRef.bird_flight_y(x, z, offset, ahead)
 
 
 func _spawn_animal(data: Dictionary, pos: Vector3) -> Dictionary:
@@ -7884,20 +7488,7 @@ func _spawn_goblin(pos: Vector3) -> Dictionary:
 
 
 func _tint_model(node: Node, tint: Color) -> void:
-	for child in node.find_children("*", "MeshInstance3D", true, false):
-		var mi := child as MeshInstance3D
-		if mi.mesh == null:
-			continue
-		for surf in mi.mesh.get_surface_count():
-			var mat: Material = mi.get_surface_override_material(surf)
-			if mat == null:
-				mat = mi.mesh.surface_get_material(surf)
-			if mat is StandardMaterial3D:
-				var dup := (mat as StandardMaterial3D).duplicate() \
-					as StandardMaterial3D
-				dup.albedo_color = tint
-				dup.roughness = 0.92
-				mi.set_surface_override_material(surf, dup)
+	BBActorRef.tint_model(node, tint)
 
 
 func _build_props() -> void:
@@ -7959,21 +7550,11 @@ func _build_props() -> void:
 
 
 func _find_anim(node: Node) -> AnimationPlayer:
-	if node is AnimationPlayer:
-		return node
-	for child in node.get_children():
-		var found := _find_anim(child)
-		if found:
-			return found
-	return null
+	return BBActorRef.find_anim(node)
 
 
 func _play_anim(anim: AnimationPlayer, anim_name: String, speed := 1.0) -> void:
-	if anim and anim.has_animation(anim_name) and anim.current_animation != anim_name:
-		anim.speed_scale = speed
-		anim.play(anim_name, 0.15)
-	elif anim:
-		anim.speed_scale = speed
+	BBActorRef.play_anim(anim, anim_name, speed)
 
 
 func _build_player() -> void:
@@ -8168,22 +7749,7 @@ func _update_enemy_bar(enemy: Dictionary, delta: float, dist: float) -> void:
 
 
 func _creator_glyph(char_name: String) -> String:
-	var n := char_name.to_lower()
-	if "mage" in n or "sorceress" in n or "gunner" in n:
-		return "✹"
-	if "rogue" in n or "rapier" in n:
-		return "➤"
-	if "barbarian" in n or "dwarf" in n:
-		return "▲"
-	if "ranger" in n or "elf" in n:
-		return "❄"
-	if "catfolk" in n:
-		return "✚"
-	if "raven" in n:
-		return "☾"
-	if "mercenary" in n:
-		return "◈"
-	return "⚔"
+	return BBHudRef.creator_glyph(char_name)
 
 
 ## Creator preview staging: model front (+Z) on the north gate path
@@ -8911,15 +8477,7 @@ func _build_hud() -> void:
 ## Floor/level + arrival banners: Cinzel serif, gold, hard shadow and
 ## dark outline so they read over bright terrain.
 func _style_banner(banner: Label) -> void:
-	banner.add_theme_font_override("font", UiKitRef.title_font(800, 2.0))
-	banner.add_theme_color_override("font_color", UiKitRef.GOLD_BRIGHT)
-	banner.add_theme_color_override("font_shadow_color",
-		Color(0, 0, 0, 0.8))
-	banner.add_theme_constant_override("shadow_offset_x", 2)
-	banner.add_theme_constant_override("shadow_offset_y", 3)
-	banner.add_theme_constant_override("outline_size", 6)
-	banner.add_theme_color_override("font_outline_color",
-		Color(0.05, 0.03, 0.01, 0.9))
+	BBHudRef.style_banner(banner)
 
 
 ## Pin every HUD zone to the live viewport edges (16px margins) at the
@@ -9340,26 +8898,13 @@ func _update_bars(delta := 0.016) -> void:
 func _update_compass() -> void:
 	if not compass_label or not player:
 		return
-	var forward := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
-	var heading := rad_to_deg(atan2(forward.x, -forward.z))
-	if heading < 0.0:
-		heading += 360.0
-	var strip := ""
-	for offset in BBConfigRef.COMPASS_OFFSETS:
-		var bearing := fmod(heading + offset + 360.0, 360.0)
-		var nearest := int(round(bearing / 45.0)) % 8
-		var diff := absf(fmod(bearing - nearest * 45.0 + 540.0, 360.0) - 180.0)
-		if diff < 8.0:
-			strip += " [%s] " % BBConfigRef.COMPASS_DIRS[nearest]
-		else:
-			strip += " · "
+	var heading := BBHudRef.compass_heading(cam_yaw)
+	var strip := BBHudRef.compass_strip(heading)
 	if compass_label.text != strip:
 		compass_label.text = strip
 	var to_obj := _objective_pos - player.position
 	to_obj.y = 0
-	var obj_bearing := rad_to_deg(atan2(to_obj.x, -to_obj.z))
-	var rel := fmod(obj_bearing - heading + 540.0, 360.0) - 180.0
-	var arrow: String = BBConfigRef.COMPASS_ARROWS[wrapi(int(round(rel / 45.0)), 0, 8)]
+	var arrow: String = BBHudRef.compass_arrow(heading, to_obj)
 	var objective_text := "Floor %d · %s  %s %dm" % [floor_num, _objective_text,
 		arrow, int(to_obj.length())]
 	if objective_label.text != objective_text:
@@ -9374,7 +8919,7 @@ func _update_compass() -> void:
 
 
 func _cd_text(key: String) -> String:
-	return "READY" if cooldowns[key] <= 0.0 else "%.1fs" % cooldowns[key]
+	return BBHudRef.cd_text(cooldowns, key)
 
 
 func _label(parent: Node, pos: Vector2, size: int) -> Label:
@@ -9430,11 +8975,7 @@ func _update_npc_nameplates(npcs: Array, show_flag: bool) -> void:
 
 
 func _power_display_name() -> String:
-	match selected_power:
-		"frost": return "❄ GLACIAL ARC"
-		"lightning": return "⚡ STORM EDGE"
-		"dash": return "➤ DASH SLASH"
-		_: return "⚔ EMBER BLADE"
+	return BBHudRef.power_display_name(selected_power)
 
 
 func _update_crosshair() -> void:
@@ -9556,6 +9097,7 @@ func _process(delta: float) -> void:
 			and not (_party_panel and _party_panel.visible) \
 			and not _chat_active:
 		_update_player(delta)
+		_update_lava_hazard(delta)
 		_update_enemies(delta)
 		_update_villages(delta)
 		_update_animals(delta)
@@ -11125,8 +10667,7 @@ func _update_enemies(delta: float) -> void:
 
 
 func _view_forward() -> Vector3:
-	return Vector3(-sin(cam_yaw) * cos(cam_pitch), -sin(cam_pitch),
-		-cos(cam_yaw) * cos(cam_pitch)).normalized()
+	return BBWorldRef.view_forward(cam_yaw, cam_pitch)
 
 
 func _update_camera(delta: float = 0.016) -> void:
@@ -12464,32 +12005,11 @@ func _update_effects(delta: float) -> void:
 # (haven, warden, lockup — no borrowed setting terms).
 
 func _make_cursor_diamond(parent: Node, y: float) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var mesh := SphereMesh.new()
-	mesh.radius = 0.10
-	mesh.height = 0.20
-	mesh.radial_segments = 8
-	mesh.rings = 4
-	mi.mesh = mesh
-	mi.scale = Vector3(0.75, 1.40, 0.75)  # floating ◆ over the head (0.28 m tall; was 0.55 m green blob)
-	mi.position = Vector3(0, y, 0)
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.visibility_range_end = 70.0
-	mi.material_override = _emissive(BBPvpRef.cursor_color("green"), 1.15)
-	mi.set_meta("cursor", "green")
-	mi.set_meta("wv_no_batch", true)  # dynamic colour; never merge/free
-	parent.add_child(mi)
-	return mi
+	return BBActorRef.make_cursor_diamond(parent, y)
 
 
 func _set_diamond(diamond, cursor_name: String) -> void:
-	if not diamond or not is_instance_valid(diamond):
-		return
-	if str(diamond.get_meta("cursor", "")) == cursor_name:
-		return
-	diamond.set_meta("cursor", cursor_name)
-	diamond.material_override = _emissive(
-		BBPvpRef.cursor_color(cursor_name), 1.15)
+	BBActorRef.set_diamond(diamond, cursor_name)
 
 
 func _set_npc_cursor(npc: Dictionary, cursor_name: String) -> void:
@@ -12538,17 +12058,7 @@ func _nearest_adventurer(max_dist: float,
 ## Safe haven containing `pos`, or {}. Emberfall uses the existing safe
 ## ring; every other village/palace gets its own haven ward.
 func _safe_zone_at(pos: Vector3) -> Dictionary:
-	if Vector2(pos.x - SAFE_CENTER.x, pos.z - SAFE_CENTER.z).length() \
-			< SAFE_RADIUS:
-		return {"name": "Emberfall Town", "center": SAFE_CENTER,
-			"radius": SAFE_RADIUS}
-	for v in villages:
-		if v.kind == "town":
-			continue
-		var centre: Vector3 = v.pos
-		if Vector2(pos.x - centre.x, pos.z - centre.z).length() < 30.0:
-			return {"name": str(v.name), "center": centre, "radius": 30.0}
-	return {}
+	return BBWorldRef.safe_zone_at(pos, villages)
 
 
 func _init_pvp() -> void:
@@ -13501,13 +13011,7 @@ func _cycle_party_order() -> void:
 
 
 func _raid_column_text(frame: Dictionary) -> String:
-	var lines := ["%s · %s" % [frame.letter,
-		str(frame.name).split(" ")[0]]]
-	for m in frame.members:
-		lines.append("%s %s %d%%" % [BBPartyRef.role_glyph(str(m.role)),
-			str(m.name).substr(0, 9),
-			int(float(m.hp_frac) * 100.0)])
-	return "\n".join(lines)
+	return BBHudRef.raid_column_text(frame)
 
 
 func _refresh_raid_columns() -> void:
@@ -13708,10 +13212,7 @@ func _heal_party_member(member_id: String, amount: float) -> float:
 
 
 func _formation_slot_pos(slot: int) -> Vector3:
-	var off := BBPartyRef.formation_offset(slot)
-	var forward := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
-	var right := forward.cross(Vector3.UP)
-	return player.position + right * off.x - forward * off.z
+	return BBWorldRef.formation_slot_pos(slot, cam_yaw, player.position)
 
 
 func _companion_move(adv: Dictionary, dest: Vector3, speed: float,

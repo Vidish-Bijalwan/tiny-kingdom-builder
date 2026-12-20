@@ -152,8 +152,17 @@ static func throttle_delta(entity: Dictionary, delta: float,
 	if acc < interval:
 		entity["_tick_acc"] = acc
 		return 0.0
-	entity["_tick_acc"] = 0.0
-	return acc  # scaled: movement/timers advance by the full gap
+	# Preserve the overshoot past the interval instead of discarding
+	# it: resetting to 0 made every tick late by up to a frame (4 Hz
+	# throttling actually ticked at ~3.75 Hz at 60 fps) while the
+	# returned delta still included the stagger phase + overshoot, so
+	# scaled deltas summed to MORE than the real elapsed time
+	# (chunk_stream_test: 1.06 s returned over a 1.0 s window).
+	# Returning whole intervals with the remainder carried over keeps
+	# both the tick rate and the summed delta honest.
+	var remainder := fmod(acc, interval)
+	entity["_tick_acc"] = remainder
+	return acc - remainder  # scaled: movement/timers advance by the gap
 
 # --------------------------------------------------------------- spatial hash --
 ## Uniform grid hash for static colliders / entity neighbour queries.
@@ -405,6 +414,7 @@ class PacketBatcher:
 	var interval := 0.1
 	var idle_interval := 1.0
 	var _timer := 0.0
+	var _since_send := 0.0  # seconds since last packet actually sent
 	var _last_pos := Vector3.INF
 	var _last_anim := ""
 	var sent := 0
@@ -414,6 +424,7 @@ class PacketBatcher:
 	func offer(delta: float, pos: Vector3, rot_y: float,
 			anim: String) -> PackedByteArray:
 		_timer -= delta
+		_since_send += delta
 		var moved := _last_pos == Vector3.INF \
 			or pos.distance_squared_to(_last_pos) > 0.0025  # 5 cm
 		var anim_changed := anim != _last_anim
@@ -421,12 +432,20 @@ class PacketBatcher:
 		if not due:
 			suppressed += 1
 			return PackedByteArray()
-		if not moved and not anim_changed:
-			# Idle heartbeat only.
-			_timer = idle_interval
+		if not moved and not anim_changed \
+				and _since_send < idle_interval:
+			# Idle: suppress until the heartbeat is due. Recheck at
+			# the normal interval, NOT idle_interval -- parking the
+			# timer for a full idle_interval here also held back a
+			# move/anim change starting right after this check for
+			# up to ~1 s (chunk_stream_test "moved packet sent").
+			# Once idle_interval has elapsed since the last send,
+			# fall through and send one heartbeat packet.
+			_timer = interval
 			suppressed += 1
 			return PackedByteArray()
 		_timer = interval
+		_since_send = 0.0
 		_last_pos = pos
 		var anim_to_send := anim if anim_changed else ""
 		_last_anim = anim

@@ -1,4 +1,4 @@
-# Floors 2–4 (Round 7 Lane W1 + Floor 4 promotion)
+# Floors 2–5 (Round 7 Lane W1 + Floor 4/5 promotions)
 
 ## Floor 2 — Amber Wilds (full zone, live)
 Savanna + red canyon at centre (700, 0, 0), radius 62 (guard-rail ring).
@@ -62,6 +62,38 @@ content-round-2 preview (theme status `preview` → `live`).
   9 m telegraph). Death opens the gate onward; return portal steps
   down to Floor 3. Orun the Vine Sentinel re-crowns on re-entry.
 
+## Floor 5 — Emberfall Caldera (full zone, live)
+Volcanic caldera at centre (2800, 0, 0), promoted from the preview
+(theme status `preview` → `live`).
+- **Settlements**: Cinderwatch Camp (west, Ashwarden Kaia) and
+  Ventkeeper's Rest (south-east, Ventkeeper Sef) — tents, campfires,
+  forge anvil / vent-reading totem, named NPC bodies at their quest
+  `giver_pos`, enterable lodges.
+- **Landmarks**: Magma Mirror lava lake, Obsidian Spires, Basalt
+  Columns, Sulfur Vents, caldera-rim strata ring, charred trees,
+  ember crystals, boss arena at the gate, Labyrinth Tower (NE).
+- **Lava hazard**: the Magma Mirror and both lava channels burn.
+  Stepping in is telegraphed — a 0.7 s warning ring + message with
+  no damage — then escalating ticks (12, +6/stack, cap 36, every
+  0.6 s) via `_hurt_player` (armour/survival/death flow apply,
+  knockback pushes to the nearest shore). Pale basalt
+  stepping-stones cross the lake and a slab crosses each channel
+  (`floor_zones.LAVA_SAFE_PATHS`); jumping clears the burn. Gate
+  road, camps, spawn, arena and every quest objective are proven
+  lava-free by `floor_zones.validate()`.
+- **Fauna** (restocked per species on entry): cinder hound ×6,
+  emberback boar ×4, ash hare ×4, basalt tortoise ×2, cinder
+  kite ×3. Passive/neutral species are never quest targets, and no
+  fauna spawns in lava.
+- **Quests** (6, chain): First Ash → The Cinder Herald (Vorath) →
+  The Sulfur Vents → The Basalt Columns → Caldera Patrol → Pyrax,
+  the Caldera Tyrant. The three preview quest ids keep their slots
+  for save compat. Kill totals fit one visit's spawns with slack
+  (hounds 4/6, boars 3/4, skeletons 3/12).
+- **Boss**: Pyrax, the Caldera Tyrant (2300 HP, magma quake, 9.5 m
+  telegraph). Death opens the gate onward; return portal steps down
+  to Floor 4. Vorath the Cinder Herald re-crowns on re-entry.
+
 ## Content round additions (Floor 1 + loot)
 - 3 side quests: The Reedwater Poacher (Maren), The Scarecrow King
   (Odda), Lanterns for the Pine Road (Sella) — 72 quests then, 78 with
@@ -100,6 +132,10 @@ transit to Floor 5, return portal 4→3, quantized JPGs incl.
 `tests/content_round_test.tscn` — Frostreach chain/givers/kill-fit,
 Floor 1 side quests, mini-boss telegraph radius in-game, loot rolls +
 in-game granting, respawn-on-re-entry, Pell accept→turn-in flow.
+`tests/floor5_live_test.tscn` — Emberfall Caldera live chain (all 6
+quests in-game), lava telegraph/burn/safe-stone flow, fauna fit,
+Vorath telegraph radius, Pyrax gate, return portal 5→4, save/load,
+quantized JPGs incl. `bladebound-floor5-lava-telegraph.jpg`.
 Screenshots (display run, quantized JPG 960×540):
 `bladebound-floor3-frostreach.jpg`, `-floor3-frozen-lake.jpg`,
 `-floor3-cairnkeeper-camp.jpg`, `-floor3-sleetmother-arena.jpg`,
