@@ -154,12 +154,15 @@ static func set_portal_visual(node: MeshInstance3D, open: bool) -> void:
 static func make_cursor_diamond(parent: Node, y: float) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var mesh := SphereMesh.new()
-	mesh.radius = 0.10
-	mesh.height = 0.20
-	mesh.radial_segments = 8
-	mesh.rings = 4
+	mesh.radius = 0.11
+	mesh.height = 0.36
+	# 4 radial segments + 2 rings = octahedron: pointed top/bottom,
+	# straight edges — a real ◆ silhouette. (8 seg/4 rings scaled was
+	# a smooth oval "green blob" over the head, dusk shot 20 Dec.)
+	mesh.radial_segments = 4
+	mesh.rings = 2
 	mi.mesh = mesh
-	mi.scale = Vector3(0.75, 1.40, 0.75)  # floating ◆ over the head (0.28 m tall; was 0.55 m green blob)
+	mi.rotation.y = PI / 4.0  # flat face toward camera at spawn yaw
 	mi.position = Vector3(0, y, 0)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.visibility_range_end = 70.0

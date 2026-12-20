@@ -384,6 +384,7 @@ var cam_pos := Vector3.ZERO
 var _player_fade := -1.0  # priority fix: close-camera character hide state
 var _armour_shell: Node3D  # sibling of player_model: must hide with it
 var elapsed := 0.0
+var _playtime_base := 0.0  # saved playtime at load (elapsed is session-only)
 
 var game_state := "creator"  # creator -> dive -> playing
 var appearance := {"character": 0, "weapon": 0, "shield": 1, "helmet": 0, "cape": 1, "pauldrons": 0}
@@ -518,8 +519,14 @@ var stats := {"kills": 0, "villain_kills": 0, "boss_kills": 0, "gold_earned": 0,
 	"bounties_done": 0, "main_quests_done": 0, "villages_visited": 0,
 	"gathers": 0, "meals_cooked": 0, "potions_brewed": 0,
 	"upgrades_bought": 0, "inn_nights": 0, "horse_rides": 0,
-	"lore_stones": 0, "vistas": 0}
+	"lore_stones": 0, "vistas": 0, "goblin_kills": 0,
+	"potions_drunk": 0, "items_bought": 0, "items_sold": 0}
 var inventory := {"hp_potion": 2, "mp_potion": 2}
+
+
+## Achievement stat bump (initialises missing keys from old saves).
+func _bump_stat(key: String, amount: int = 1) -> void:
+	stats[key] = int(stats.get(key, 0)) + amount
 # Lane U3: gesture main menu / equipment / battle results state.
 var menu_screen: Control
 var menu_appraised: Dictionary = {}  # slot_id -> bool (saved)
@@ -939,10 +946,16 @@ func _build_shop_screen() -> void:
 	shop_screen = BBShopScreenRef.new()
 	ui_layer.add_child(shop_screen)
 	shop_screen.transaction.connect(func(r):
-		if quests and bool(r.get("ok", false)) \
-				and str(r.get("action", "")) == "buy":
-			_quest_events(quests.on_collect(str(r.get("item_id", "")),
-				int(r.get("qty", 1))))
+		if bool(r.get("ok", false)):
+			if str(r.get("action", "")) == "buy":
+				_bump_stat("items_bought", int(r.get("qty", 1)))
+				_bump_stat("gold_spent", int(r.get("total", 0)))
+				if quests:
+					_quest_events(quests.on_collect(
+						str(r.get("item_id", "")), int(r.get("qty", 1))))
+			elif str(r.get("action", "")) == "sell":
+				_bump_stat("items_sold", int(r.get("qty", 1)))
+				_bump_stat("gold_earned", int(r.get("total", 0)))
 		_update_hud())
 	shop_screen.closed.connect(func(_v): _refresh_panel_hud())
 
@@ -953,8 +966,16 @@ func _build_crafting_screen() -> void:
 	crafting_screen.free_brew_requested.connect(_on_free_brew)
 	crafting_screen.closed.connect(func(): _refresh_panel_hud(); _update_hud())
 	crafting_screen.upgraded.connect(func(_t, _n):
+		_bump_stat("upgrades_bought")
 		_train_skill("craft")
 		_update_hud())
+	crafting_screen.crafted.connect(func(recipe_id, result_item_id, _xp):
+		if str(result_item_id) in ["hp_potion", "mp_potion"]:
+			_bump_stat("potions_brewed")
+		elif str(recipe_id) in ["stew_hearty", "pie_wheat",
+				"soup_sunpetal", "skewer_riverfish", "cooked_meat",
+				"bread_baked"]:
+			_bump_stat("meals_cooked"))
 
 
 func _build_skill_tree_screen() -> void:
@@ -1123,6 +1144,7 @@ func _on_free_brew() -> void:
 		crafting_screen.show_feedback("The brew needs time to bubble again...", false)
 		return
 	spot.cooldown = elapsed + BBEconHelpRef.BREW_COOLDOWN_SEC
+	_bump_stat("potions_brewed")
 	if randf() < 0.5:
 		hp_potions += 1
 		crafting_screen.show_feedback("Cauldron gift: HP potion! (%d carried)" % hp_potions, true)
@@ -1879,6 +1901,7 @@ func _harvest_env() -> void:
 		return
 	var result: Dictionary = ecosystem.harvest_near(player.position, 2.8)
 	if bool(result.get("ok", false)):
+		_bump_stat("gathers")
 		var amount := int(result.get("yield", 1))
 		var item_id := str(result.get("item", ""))
 		if item_id != "":
@@ -3670,6 +3693,10 @@ func _story_action(action: String, payload: Dictionary) -> void:
 			var res2: Dictionary = quests.turn_in(def.id, inventory)
 			_show_message(str(res2.get("msg", "")))
 			if bool(res2.get("ok", false)):
+				if str(def.get("kind", "")) == "bounty":
+					_bump_stat("bounties_done")
+				elif str(def.get("kind", "")) == "main":
+					_bump_stat("main_quests_done")
 				gold += int(res2.get("gold", 0))
 				stats.gold_earned = int(stats.gold_earned) \
 					+ int(res2.get("gold", 0))
@@ -3825,6 +3852,7 @@ func _interact() -> void:
 			var cooked: Dictionary = survival.cook_best(inventory)
 			_show_message(str(cooked.get("msg", "")))
 			if bool(cooked.get("ok", false)):
+				_bump_stat("meals_cooked")
 				_train_skill("cook")  # V1: cooking trains by use
 				_add_xp(int(cooked.get("xp", 0)))
 				_play_sfx("loot_potion", 0.8)
@@ -3837,6 +3865,8 @@ func _interact() -> void:
 				else ("inn_bed" if gold >= 25 else "inn_floor")
 			var slept: Dictionary = survival.sleep(tier, gold, inventory)
 			if bool(slept.get("ok", false)):
+				_bump_stat("inn_nights")
+				_bump_stat("gold_spent", int(slept.get("cost", 0)))
 				_begin_sleep(slept)
 			else:
 				_show_message(str(slept.get("msg", "Cannot sleep.")))
@@ -5276,6 +5306,7 @@ func _update_enemy_projectiles(delta: float) -> void:
 func _drink_potion(kind: String) -> void:
 	if kind == "hp" and hp_potions > 0 and player_hp < player_max_hp:
 		hp_potions -= 1
+		_bump_stat("potions_drunk")
 		player_hp = minf(player_max_hp, player_hp + 45.0)
 		_play_anim(player_anim, "Spellcast_Raise", 1.2)
 		_play_sfx("loot_potion")
@@ -5283,6 +5314,7 @@ func _drink_potion(kind: String) -> void:
 		_show_message("Drank HP potion (+45). %d left." % hp_potions)
 	elif kind == "mp" and mp_potions > 0 and mana < mana_max:
 		mp_potions -= 1
+		_bump_stat("potions_drunk")
 		mana = minf(mana_max, mana + 55.0)
 		_play_anim(player_anim, "Spellcast_Raise", 1.2)
 		_play_sfx("loot_potion", 1.15)
@@ -5995,6 +6027,7 @@ func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
 	hurt_cooldown = 0.5
 	var dealt := amount
 	if blocking:
+		_bump_stat("blocks")
 		# Lane W2: per-shield block/parry stats + armour block bonus.
 		var shield_stats: Dictionary = BBWeaponsArmourRef.shield_stats(_shield_key())
 		var resolved: Dictionary = BBWeaponsArmourRef.shield_block_result(
@@ -6489,6 +6522,7 @@ func _damage_animal(animal: Dictionary, damage: float) -> void:
 	animal.state = "flee"
 	_damage_number(animal.node.position + Vector3(0, 2.2, 0), damage, Color(1.0, 0.9, 0.45))
 	if animal.hp <= 0.0:
+		_bump_stat("animal_kills")
 		animal["dead"] = true
 		animal.hp = 0.0
 		var pos: Vector3 = animal.node.position
@@ -7662,6 +7696,7 @@ func _toggle_horse() -> void:
 	horse.node.position = player.position
 	horse.node.rotation.y = player.rotation.y
 	mounted = true
+	_bump_stat("horse_rides")
 	_play_sfx("loot_gem", 0.7)
 	_show_message("Mounted! W walk · Shift gallop (horse energy) · Space hop · [H] dismount.")
 
@@ -10431,7 +10466,18 @@ func _update_swarm(delta: float) -> void:
 		stats.level = level
 		stats.floor = floor_num
 		stats.floors_reached = maxi(int(stats.get("floors_reached", 1)), floor_num)
-		stats.playtime_sec = elapsed
+		stats.playtime_sec = _playtime_base + elapsed
+		var discovered_n := 0
+		for v in villages:
+			if bool(v.get("discovered", false)):
+				discovered_n += 1
+		stats.villages_visited = maxi(
+			int(stats.get("villages_visited", 0)), discovered_n)
+		var coll_stats: Dictionary = achievements.collectible_stats()
+		stats.lore_stones = maxi(int(stats.get("lore_stones", 0)),
+			int(coll_stats.get("lore_stones", 0)))
+		stats.vistas = maxi(int(stats.get("vistas", 0)),
+			int(coll_stats.get("vistas", 0)))
 		for toast in achievements.check(stats):
 			var toast_text := str(toast.get("toast", "Achievement unlocked!")) if toast is Dictionary else str(toast)
 			_show_message(toast_text)
@@ -10441,6 +10487,8 @@ func _update_swarm(delta: float) -> void:
 			var found_text := "Discovered: %s" % str(found.get("name", "a hidden place")) if found is Dictionary else str(found)
 			_show_message(found_text)
 			_chat_system(found_text)
+			if found is Dictionary:
+				_add_xp(int(found.get("xp", 0)))
 
 
 func _nearby_colliders(pos: Vector3, radius: float = 16.0) -> Array:
@@ -11570,6 +11618,8 @@ func _kill_enemy(enemy: Dictionary, credited := true) -> void:
 	var death_pos: Vector3 = enemy.node.position
 	if credited:
 		stats.kills = int(stats.kills) + 1
+		if bool(enemy.get("goblin", false)):
+			_bump_stat("goblin_kills")
 	var kill_id := "skeleton"
 	if enemy.has("villain"):
 		kill_id = str(enemy.villain.id)
@@ -12667,6 +12717,7 @@ func _load_game() -> void:
 	if state.get("stats") is Dictionary:
 		for key in state.stats:
 			stats[key] = state.stats[key]
+		_playtime_base = float(stats.get("playtime_sec", 0.0))
 	if achievements and state.get("achievements") is Dictionary:
 		achievements.from_dict(state.achievements)
 	var saved_pos: Variant = BBSaveCodecRef.decode_position(state)
@@ -13532,7 +13583,7 @@ func _safe_zone_at(pos: Vector3) -> Dictionary:
 func _init_pvp() -> void:
 	pvp = BBPvpRef.new()
 	# Player diamond + HUD chip/banners.
-	_player_diamond = _make_cursor_diamond(player, 2.62)
+	_player_diamond = _make_cursor_diamond(player, 2.30)
 	_cursor_chip = _label(hud_layer, Vector2(16, 134), 14)
 	_cursor_chip.add_theme_color_override("font_outline_color",
 		Color(0.02, 0.03, 0.02, 0.95))
@@ -14035,7 +14086,7 @@ func _update_pvp(delta: float) -> void:
 	# Diamonds bob gently so the colour reads at a glance.
 	var bob := sin(elapsed * 2.6) * 0.06
 	if _player_diamond and is_instance_valid(_player_diamond):
-		_player_diamond.position.y = 2.62 + bob
+		_player_diamond.position.y = 2.30 + bob
 		_player_diamond.rotation.y += delta * 1.8
 	for npc in _all_npcs():
 		var d = npc.get("diamond")
@@ -14122,7 +14173,7 @@ func _refresh_cursor_visuals() -> void:
 		return
 	var c = pvp.effective_cursor()
 	if (not _player_diamond or not is_instance_valid(_player_diamond)) and player:
-		_player_diamond = _make_cursor_diamond(player, 2.62)  # rebuild after _build_player
+		_player_diamond = _make_cursor_diamond(player, 2.30)  # rebuild after _build_player
 	_set_diamond(_player_diamond, c)
 	if _cursor_chip:
 		_cursor_chip.visible = game_state == "playing"

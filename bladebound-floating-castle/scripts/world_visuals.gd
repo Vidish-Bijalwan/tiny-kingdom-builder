@@ -1668,8 +1668,9 @@ static func scatter_meadow_flowers(parent: Node, centre: Vector3, radius: float,
 	_add_multimesh(parent, head_mesh, hx, hc, false, radius + 78.0)
 
 
-## One hero tree (town square / village green): layered model + leaf crown
-## spheres so it reads full from every angle. Returns the Node3D.
+## One hero tree (town square / village green): a single merged unique
+## umbrella tree (real Y-fork branches + pads, seeded — no sphere
+## lollipop crowns). Returns the Node3D.
 static func hero_tree(parent: Node, pos: Vector3, scale_v: float = 1.0,
 		seed_v: int = 1) -> Node3D:
 	var rng := RandomNumberGenerator.new()
@@ -1677,28 +1678,13 @@ static func hero_tree(parent: Node, pos: Vector3, scale_v: float = 1.0,
 	var root := Node3D.new()
 	root.position = pos
 	parent.add_child(root)
-	var scene: PackedScene = load("res://assets/props/trees_A_large.gltf")
-	if scene:
-		var inst := scene.instantiate() as Node3D
-		inst.scale = Vector3(3.2, 9.5, 3.2) * scale_v
-		inst.rotation.y = rng.randf() * TAU
-		root.add_child(inst)
-	var crown_mat := leaf_material(Color(0.92, 1.0, 0.9))
-	for i in 5:
-		var mi := MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		var r := rng.randf_range(1.5, 2.3) * scale_v
-		sm.radius = r
-		sm.height = r * 2.0
-		sm.radial_segments = 12
-		sm.rings = 8
-		sm.material = crown_mat
-		mi.mesh = sm
-		var a := rng.randf() * TAU
-		mi.position = Vector3(cos(a) * 1.3 * scale_v,
-			rng.randf_range(6.5, 8.5) * scale_v, sin(a) * 1.3 * scale_v)
-		mi.scale.y = 0.78
-		root.add_child(mi)
+	UT.build_merged_unique_forest(root, [{
+		"pos": Vector3.ZERO, "species": "ancient", "age": "ancient",
+		"height": 10.5 * scale_v, "width": 11.0 * scale_v,
+		"depth_ratio": rng.randf_range(0.85, 1.1),
+		"lean": rng.randf_range(0.01, 0.05),
+		"lean_dir": rng.randf() * TAU, "rot_y": rng.randf() * TAU,
+		"value": 1.0, "warm": 0.0, "seed": seed_v * 7919 + 13}])
 	# Trunk flare + root mound so it sits in the ground, not on it.
 	var mound := MeshInstance3D.new()
 	var mm := CylinderMesh.new()

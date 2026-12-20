@@ -190,6 +190,9 @@ static func signature(p: Dictionary) -> String:
 # ------------------------------------------------------------------- season --
 static func set_season(season: String) -> void:
 	_season = season.to_lower()
+	for mat in _merged_materials:
+		if is_instance_valid(mat):
+			_apply_merged_season_tint(mat)
 	var m := material()
 	# leaf_a / leaf_b: deep shade green -> sunlit green (sRGB, source_color).
 	# autumn_amt / snow_amt / bare_amt are scaled per instance in-shader by
@@ -264,6 +267,7 @@ static func scatter_unique_forest(parent: Node, centre: Vector3,
 	var placed_r: Array = []     # canopy radii (spacing)
 	var colliders: Array = []
 	var per_mesh: Dictionary = {}  # "species/variant" -> {xf, col, custom}
+	var merged_entries: Array = []  # per-tree geometry (town detailed layer)
 	var species_counts: Dictionary = {}
 	var age_counts: Dictionary = {}
 	var variants_used: Dictionary = {}
@@ -337,23 +341,33 @@ static func scatter_unique_forest(parent: Node, centre: Vector3,
 			clampf(float(p["moss"]) + 0.30 * maxf(lush, 0.0)
 				- 0.20 * maxf(-lush, 0.0), 0.0, 1.0),
 			float(p["damage"]), float(p["season_susc"])))
+		# Detailed layer is real per-tree geometry (same merged method
+		# as chunk forests), not 12 instanced base silhouettes: every
+		# town tree gets its own branch/pad layout from its position.
+		merged_entries.append({
+			"pos": pos, "species": p["species"], "age": p["age"],
+			"height": h, "width": w,
+			"depth_ratio": float(p["depth_ratio"]),
+			"lean": float(p["lean"]), "lean_dir": float(p["lean_dir"]),
+			"rot_y": float(p["rot_y"]), "value": float(p["value"]),
+			"warm": float(p["warm"]),
+			"seed": int(absf(pos.x * 73856093.0 + pos.z * 19349663.0))
+				% 2147483647 + seed_v * 131 + 7})
 	# Detailed set (<=12 draws) + simplified LOD set (<=6), range-swapped.
 	var detailed_draws := 0
 	var lod_draws := 0
 	var proxy_draws := 0
 	var tris := 0
 	var lod_by_species: Dictionary = {}
+	# Detailed layer: ONE merged mesh of per-tree geometry (1 draw,
+	# cast off — shadow proxies below carry the ground shadow).
+	var merged := build_merged_unique_forest(parent, merged_entries,
+		LOD_SWAP_DIST + radius * 0.35)
+	if merged:
+		detailed_draws = 1
+		tris += int(merged.get_meta("tri_count", 0))
 	for key in per_mesh:
 		var bucket: Dictionary = per_mesh[key]
-		var mesh := base_mesh(bucket["species"], int(bucket["variant"]))
-		tris += _mesh_tris(mesh) * bucket["xf"].size()
-		# Perf round 3: detailed trees never cast. The shadow pass was
-		# re-drawing every detailed tree in both splits; a shadow-only
-		# LOD-proxy MultiMesh per species (below, ~60 tris/tree vs
-		# ~700) carries the ground shadow instead.
-		if _add_multimesh(parent, mesh, bucket, false, 0.0,
-				LOD_SWAP_DIST + radius * 0.35):
-			detailed_draws += 1
 		var sp: String = bucket["species"]
 		if not lod_by_species.has(sp):
 			lod_by_species[sp] = {"xf": [], "col": [], "custom": []}
@@ -960,6 +974,131 @@ void light() {
 	DIFFUSE_LIGHT += diffuse * LIGHT_COLOR * ATTENUATION;
 }
 """
+
+
+# ---- Merged unique forest: per-tree geometry, 1 draw ------------------
+## Town/non-chunk detailed layer. Each entry builds its own umbrella
+## tree (branch/pad layout seeded per tree — no two silhouettes alike,
+## same method as chunk forests) and bakes it into one ArrayMesh with
+## vertex colours. Entries: {pos, species, age, height, width,
+## depth_ratio, lean, lean_dir, rot_y, value, warm, seed}.
+static var _merged_materials: Array = []
+
+
+static func _merged_material() -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.94
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_merged_materials.append(mat)
+	_apply_merged_season_tint(mat)
+	return mat
+
+
+static func _apply_merged_season_tint(mat: StandardMaterial3D) -> void:
+	# Baked colours can't run the season shader; a material tint keeps
+	# autumn/winter from leaving town trees summer-green.
+	match _season:
+		"autumn", "fall":
+			mat.albedo_color = Color(1.25, 0.72, 0.38)
+		"winter":
+			mat.albedo_color = Color(0.82, 0.88, 0.92)
+		"spring":
+			mat.albedo_color = Color(0.94, 1.05, 0.90)
+		_:
+			mat.albedo_color = Color.WHITE
+
+
+static func build_merged_unique_forest(parent: Node, entries: Array,
+		vis_end: float = 0.0) -> MeshInstance3D:
+	if entries.is_empty():
+		return null
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	for e in entries:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = int(e.get("seed", 7))
+		var species: String = e.get("species", "oak")
+		var b := Builder.new()
+		var bark: Color = BARK_COL.get(species, BARK_COL["oak"])
+		bark = bark.darkened(rng.randf_range(0.0, 0.16))
+		var leaf := Color(0.9, 0.95, 0.88)
+		# Species recipe (same as base_mesh) with per-tree jitter so
+		# pad count/spread/height differ tree to tree, not just seed.
+		match species:
+			"dead":
+				_dead(b, rng, bark)
+			"birch":
+				_umbrella(b, rng, bark, leaf, 0.027, rng.randi_range(4, 5),
+					rng.randf_range(0.25, 0.34), rng.randf_range(0.84, 0.92),
+					rng.randf_range(0.17, 0.23))
+			"willow":
+				_umbrella(b, rng, bark, leaf, 0.044, rng.randi_range(5, 6),
+					rng.randf_range(0.34, 0.44), rng.randf_range(0.80, 0.88),
+					rng.randf_range(0.21, 0.28))
+			"ancient":
+				_umbrella(b, rng, bark, leaf, 0.058, rng.randi_range(5, 6),
+					rng.randf_range(0.36, 0.46), rng.randf_range(0.81, 0.89),
+					rng.randf_range(0.23, 0.30))
+			"pine":
+				_umbrella(b, rng, bark, leaf, 0.032, rng.randi_range(4, 5),
+					rng.randf_range(0.22, 0.31), rng.randf_range(0.86, 0.94),
+					rng.randf_range(0.16, 0.22))
+			_:
+				_umbrella(b, rng, bark, leaf, 0.040, rng.randi_range(4, 6),
+					rng.randf_range(0.30, 0.40), rng.randf_range(0.82, 0.90),
+					rng.randf_range(0.20, 0.27))
+		var h := float(e.get("height", 7.0))
+		var w := float(e.get("width", h))
+		var lean_axis := Vector3(sin(float(e.get("lean_dir", 0.0))), 0,
+			-cos(float(e.get("lean_dir", 0.0))))
+		var basis := Basis(lean_axis, float(e.get("lean", 0.0))) \
+			* Basis(Vector3.UP, float(e.get("rot_y", 0.0))) \
+			.scaled(Vector3(w, h, w * float(e.get("depth_ratio", 1.0))))
+		var pos: Vector3 = e.get("pos", Vector3.ZERO)
+		var value := float(e.get("value", 1.0))
+		var warm := float(e.get("warm", 0.0))
+		var hue := rng.randf_range(-0.05, 0.09)
+		for i in b.verts.size():
+			var part := b.uvs[i].x
+			var n := (basis * b.normals[i]).normalized()
+			verts.append(pos + basis * b.verts[i])
+			norms.append(n)
+			if part > 0.75:
+				# Reel gradient baked: teal underside, vivid mid,
+				# lime top, per-tree hue/value drift.
+				var up := clampf(n.y * 0.5 + 0.5, 0.0, 1.0)
+				var col := Color(0.05, 0.38, 0.34).lerp(
+					Color(0.16 + hue, 0.62, 0.27),
+					smoothstep(0.12, 0.55, up))
+				col = col.lerp(Color(0.48 + hue, 0.86, 0.24),
+					smoothstep(0.55, 0.94, up))
+				cols.append(col * value * Color(1.0 + warm, 1.0,
+					1.0 - warm))
+			elif part > 0.25:
+				cols.append(Color(0.12, 0.30, 0.10) * value)
+			else:
+				cols.append(b.colors[i] * value)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_COLOR] = cols
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.surface_set_material(0, _merged_material())
+	var mi := MeshInstance3D.new()
+	mi.name = "UniqueTreesMerged"
+	mi.mesh = mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.set_meta("tri_count", verts.size() / 3)
+	mi.set_meta("tree_count", entries.size())
+	if vis_end > 0.0:
+		mi.visibility_range_end = vis_end
+		mi.visibility_range_end_margin = 6.0
+	parent.add_child(mi)
+	return mi
 
 
 # ---- Chunk forest: merged umbrella-pad trees, every tree seeded ----
