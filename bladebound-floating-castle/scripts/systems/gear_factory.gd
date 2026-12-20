@@ -221,6 +221,7 @@ static func code_shield(code: String, cache: Dictionary) -> Node3D:
 			root.add_child(rim)
 			var boss := NodeFactory.sphere(cache, root, Vector3(0, 0, 0.1), 0.17, Color(0.7, 0.74, 0.8))
 			boss.scale = Vector3(1, 1, 0.65)
+	root.scale = Vector3.ONE * 0.78
 	Perf.merge_static_children(root)  # perf: static parts -> 1-2 draws
 	return root
 
@@ -330,5 +331,6 @@ static func code_helmet(code: String, cache: Dictionary) -> Node3D:
 			band2.mesh = tm2  # B1: horizontal hat band, no PI/2
 			band2.position.y = 0.82
 			root.add_child(band2)
+	root.scale = Vector3.ONE * 0.55  # was ~1.2m wide on 1.8m hero
 	Perf.merge_static_children(root)  # perf: static parts -> 1-2 draws
 	return root
