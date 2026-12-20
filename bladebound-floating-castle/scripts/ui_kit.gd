@@ -3887,7 +3887,7 @@ class AutoQuality:
 			_fast_time = 0.0
 		if _cooldown > 0.0:
 			return false
-		if _slow_time >= 2.0 and quality_level > 0:
+		if _slow_time >= 1.0 and quality_level > 0:
 			return _set_level(quality_level - 1)
 		if _fast_time >= 8.0 and quality_level < 3:
 			return _set_level(quality_level + 1)
@@ -3897,7 +3897,7 @@ class AutoQuality:
 		quality_level = clampi(level, 0, 3)
 		_slow_time = 0.0
 		_fast_time = 0.0
-		_cooldown = 5.0
+		_cooldown = 2.5
 		quality_changed.emit(quality_level, settings())
 		return true
 
@@ -3936,15 +3936,15 @@ class AutoQuality:
 					"tree_density": 0.55, "prop_density": 0.6,
 					"particle_scale": 0.4, "shadow_enabled": false,
 					"shadow_size": 1024, "view_distance": 220.0,
-					"chunk_radius": 3, "sim_distance": 50.0, "leaves_fast": true, "msaa": 0, "fxaa": true,
+					"chunk_radius": 2, "sim_distance": 45.0, "leaves_fast": true, "msaa": 0, "fxaa": true,
 					"render_scale": 0.70, "fsr_sharpness": 0.15,
 					"mip_bias": 0.0, "aniso": 2, "glow": false}
 			1:
 				return {"level": 1, "name": "Balanced",
 					"grass_density": 0.5, "tree_density": 0.75,
 					"prop_density": 0.8, "particle_scale": 0.65,
-					"shadow_enabled": true, "shadow_size": 2048,
-					"view_distance": 300.0, "chunk_radius": 3, "sim_distance": 65.0, "leaves_fast": false,
+					"shadow_enabled": true, "shadow_size": 1024,
+					"view_distance": 260.0, "chunk_radius": 2, "sim_distance": 55.0, "leaves_fast": false,
 					"msaa": 0, "fxaa": true, "render_scale": 0.80,
 					"fsr_sharpness": 0.2, "mip_bias": -0.15,
 					"aniso": 4, "glow": false}

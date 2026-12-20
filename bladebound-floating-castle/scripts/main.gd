@@ -638,17 +638,20 @@ func deferred_steps_remaining() -> int:
 func _stream_deferred_world(delta: float) -> void:
 	if _deferred_steps.is_empty():
 		return
-	var budget := 7.0  # playing: keep frame hitches small
-	var cap := 20.0
-	if game_state == "creator" or game_state == "dive_intro":
-		budget = 14.0  # menu sway tolerates more; load while customising
-		cap = 40.0
+	# MENU PERF FIX (Vidish: Threshold at 12 FPS / 59 ms): the old
+	# budget scaled WITH frame time (clamp(delta*250, 14, 40)), so a
+	# slow menu frame authorised 40 ms of world-building next frame —
+	# self-perpetuating lag. Budgets are now fixed and small, and
+	# during the dive intro the world does not build at all (only the
+	# creator UI step, needed next); the dive fade is the load screen.
+	if game_state == "dive_intro":
+		_ensure_deferred("creator")
+		return
+	var budget := 5.0  # playing: keep frame hitches small
+	if game_state == "creator":
+		budget = 6.0
 	elif game_state == "dive":
 		budget = 60.0  # fade + LOADING text: the designed load screen
-		cap = 120.0
-	# Slow frames (weak GPU / software rendering) may spend a slice
-	# of the frame they already cost, up to the state cap.
-	budget = clampf(delta * 250.0, budget, cap)
 	var t0 := Time.get_ticks_msec()
 	while not _deferred_steps.is_empty():
 		_run_deferred_step(_deferred_steps.pop_front())
@@ -824,7 +827,7 @@ func _init_swarm_systems() -> void:
 	add_child(ui_layer)
 	fps_widget = UiKitRef.make_fps_widget(auto_quality)
 	fps_widget.position = Vector2(14, 640)
-	fps_widget.visible = true  # priority fix: FPS readout on by default, F3 toggles
+	fps_widget.visible = game_state == "playing"  # menus stay clean; F3 toggles in game
 	ui_layer.add_child(fps_widget)
 	_defer_step("shop_screen",
 		Callable(self, "_build_shop_screen"), 0)
@@ -8646,7 +8649,7 @@ func _stage_creator_preview() -> void:
 		player.rotation.y = 0.0
 	_creator_sway_t = 0.0
 	cam_yaw = 0.45 * sin(1.15)  # opening front three-quarter
-	cam_distance = 4.4
+	cam_distance = 3.2
 	cam_pitch = 0.14
 	cam_pos = Vector3.ZERO
 	var light := get_node_or_null("CreatorPreviewLight") as OmniLight3D
@@ -9073,10 +9076,19 @@ func _size_creator_info() -> void:
 ## Esc skips straight to the creator (also handled in _unhandled_input);
 ## --skip-dive-intro bypasses it for test drivers. Host/join live on the
 ## creator screen and are untouched.
+## Toggle every direct 3D child (world, player, lights, camera rig).
+## Used while the opaque dive menu covers the screen so the GPU does
+## zero world work in menus. CanvasLayers (UI) are untouched.
+func _set_world_visible(v: bool) -> void:
+	for child in get_children():
+		if child is Node3D:
+			(child as Node3D).visible = v
+
 func _show_dive_intro() -> void:
 	if _dive_intro_done or OS.get_cmdline_user_args().has("--skip-dive-intro"):
 		return
 	game_state = "dive_intro"
+	_set_world_visible(false)  # opaque menu: don't render town/shadows/glow behind it
 	if creator_layer and creator_layer.has_meta("ui"):
 		(creator_layer.get_meta("ui").root as Control).visible = false
 	dive_intro = BBDiveIntroRef.new()
@@ -9097,6 +9109,7 @@ func _on_dive_intro_finished(result: Dictionary) -> void:
 		dive_intro.queue_free()
 	dive_intro = null
 	game_state = "creator"
+	_set_world_visible(true)
 	_ensure_deferred("creator")
 	if creator_layer and creator_layer.has_meta("ui"):
 		(creator_layer.get_meta("ui").root as Control).visible = true
@@ -9448,7 +9461,7 @@ func _layout_hud() -> void:
 		chat_panel.position = Vector2(m, v.y - m - CHAT_H)
 		chat_panel.size = Vector2(CHAT_W, CHAT_H)
 	if fps_widget:  # debug pill sits above chat, never over it
-		fps_widget.position = Vector2(m, v.y - m - CHAT_H - 196.0)  # above clock HUD (was overlapping it)
+		fps_widget.position = Vector2(m, v.y - 56.0) if game_state in ["creator", "dive_intro"] else Vector2(m, v.y - m - CHAT_H - 196.0)
 	# Top-right: minimap, hint under it, quest tracker under the hint.
 	var map_d := 150.0
 	var map_x := v.x - m - map_d
@@ -9799,7 +9812,7 @@ func _update_bars(delta := 0.016) -> void:
 		boss_bar_label.text = ("%s — %s" % [boss.villain.name, boss.villain.title]) \
 			if boss.has("villain") else "SKELETON WARRIOR — FLOOR %d BOSS" % floor_num
 	if player_frame_ui:
-		player_frame_ui.set_identity("%s · XP %d/%d" % [player_name, xp, xp_next], level)
+		player_frame_ui.set_identity(player_name.to_upper(), level)  # XP lives on xp strip, not name line
 		player_frame_ui.set_values({"hp": hp_frac,
 			"ghost_hp": hp_fill.get_meta("ghost_frac"),
 			"mp": mana / mana_max, "stamina": stamina / stamina_max,
@@ -10017,7 +10030,7 @@ func _process(delta: float) -> void:
 		# arc south of it is always clear and lit.
 		_creator_sway_t += delta
 		cam_yaw = 0.45 * sin(_creator_sway_t * 0.45 + 1.15)
-		cam_distance = 4.4
+		cam_distance = 3.2
 		cam_pitch = 0.14
 	elif game_state == "dive":
 		_update_dive(delta)
@@ -11793,9 +11806,9 @@ func _update_camera(delta: float = 0.016) -> void:
 		var hide := _player_fade > 0.5
 		if game_state != "playing":
 			hide = false
-		elif actual < 2.9:
+		elif actual < 3.8:
 			hide = true
-		elif actual > 3.2:
+		elif actual > 4.2:
 			hide = false
 		_player_fade = 1.0 if hide else 0.0
 		player_model.visible = not hide and fpp_blend < 0.05

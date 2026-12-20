@@ -128,46 +128,153 @@ var _hint: Label
 var _hint_panel: PanelContainer
 var _tunnel: TunnelView
 var _sense_rows: Array = []
+var _redraw_acc: float = 0.0
 var _preview: AppearancePreview
 
 
 class TunnelView:
 	extends Control
-	## Colour tunnel: expanding rings in castle-sky hues with speed streaks.
+	## Premium static backdrop for every dive screen: deep-navy sky,
+	## floating-castle silhouette, drifting cloud banks, gold horizon.
+	## Drawn ONCE (resize only) — the old rainbow rings redrew 26
+	## antialiased arcs + streaks every frame behind every screen.
+	## Only the tunnel state animates, throttled by the parent, and
+	## only with thin gold/cyan light streaks (no rainbow rings).
 	var progress: float = 0.0  # 0..1 through the dive
 	var spin: float = 0.0
+	var diving: bool = false
 
 	func _init() -> void:
 		set_anchors_preset(Control.PRESET_FULL_RECT)
 		mouse_filter = MOUSE_FILTER_IGNORE
 
+	func _hash01(n: int) -> float:
+		var x := sin(float(n) * 127.1) * 43758.5453
+		return x - floorf(x)
+
+	func _cloud(c: Vector2, w: float, col: Color) -> void:
+		# Flattened soft bank, not giant circles.
+		draw_set_transform(c, 0.0, Vector2(1.0, 0.32))
+		draw_circle(Vector2.ZERO, w * 0.30, col)
+		draw_circle(Vector2(w * 0.34, w * 0.05), w * 0.24, col)
+		draw_circle(Vector2(-w * 0.34, w * 0.04), w * 0.22, col)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	func _island(c: Vector2, w: float, dark: Color, lit: Color) -> void:
+		# Rocky underside tapering to a point, grassy rim on top.
+		draw_colored_polygon(PackedVector2Array([
+			c + Vector2(-w * 0.5, 0), c + Vector2(w * 0.5, 0),
+			c + Vector2(w * 0.20, w * 0.34), c + Vector2(0, w * 0.62),
+			c + Vector2(-w * 0.24, w * 0.30)]), dark)
+		draw_colored_polygon(PackedVector2Array([
+			c + Vector2(-w * 0.5, 0), c + Vector2(0, 0),
+			c + Vector2(-w * 0.10, w * 0.42), c + Vector2(-w * 0.24, w * 0.30)]), lit)
+		draw_rect(Rect2(c - Vector2(w * 0.52, w * 0.035),
+			Vector2(w * 1.04, w * 0.05)), Color(0.16, 0.30, 0.24))
+
+	func _tower(base: Vector2, w: float, h: float, wall: Color,
+			roof: Color) -> void:
+		draw_rect(Rect2(base - Vector2(w * 0.5, h), Vector2(w, h)), wall)
+		draw_colored_polygon(PackedVector2Array([
+			base + Vector2(-w * 0.68, -h), base + Vector2(w * 0.68, -h),
+			base + Vector2(0, -h - w * 1.05)]), roof)
+		# Lit windows.
+		var rows := int(h / (w * 0.85))
+		for r in rows:
+			var wy := base.y - h + w * 0.55 + float(r) * w * 0.85
+			if _hash01(int(base.x) + r * 7) > 0.35:
+				draw_rect(Rect2(Vector2(base.x - w * 0.09, wy),
+					Vector2(w * 0.18, w * 0.30)),
+					Color(1.0, 0.78, 0.42, 0.95))
+
 	func _draw() -> void:
-		var c := size * 0.5
-		var max_r := size.length() * 0.55
-		draw_rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.03, 0.08))
-		var hues: Array[Color] = [Color(0.25, 0.55, 0.95),
-			Color(0.45, 0.35, 0.90), Color(0.90, 0.55, 0.25),
-			Color(0.30, 0.85, 0.70), Color(0.95, 0.80, 0.40)]
-		for i in 26:
-			var frac := fmod(float(i) / 26.0 + progress * 1.6, 1.0)
-			var r := pow(frac, 2.1) * max_r + 4.0
-			var col: Color = hues[i % hues.size()]
-			col.a = clampf(frac * 1.6, 0.0, 0.9) * (1.0 - frac * 0.35)
-			var wobble := Vector2(cos(spin + float(i) * 0.7),
-				sin(spin + float(i) * 0.7)) * r * 0.03
-			draw_arc(c + wobble, r, 0, TAU, 72, col,
-				2.0 + frac * 9.0, true)
-		for i in 40:
-			var a := TAU * float(i) / 40.0 + spin * 0.35
-			var inner := c + Vector2(cos(a), sin(a)) * max_r * 0.16
-			var outer := c + Vector2(cos(a), sin(a)) \
-				* max_r * (0.55 + progress * 0.45)
-			draw_line(inner, outer, Color(0.85, 0.90, 1.0,
-				0.10 + progress * 0.22), 1.6, true)
-		# Bright core the player falls toward; grows as the dive ends.
-		var core_r := lerpf(10.0, max_r * 0.30, pow(progress, 2.4))
-		draw_circle(c, core_r * 1.8, Color(0.65, 0.80, 1.0, 0.16))
-		draw_circle(c, core_r, Color(0.92, 0.96, 1.0, 0.92))
+		var w := size.x
+		var h := size.y
+		if w < 10.0 or h < 10.0:
+			return
+		# Vertical sky gradient (static strips).
+		var top := Color(0.015, 0.03, 0.09)
+		var mid := Color(0.05, 0.13, 0.24)
+		var horizon := Color(0.13, 0.30, 0.38)
+		var bottom := Color(0.02, 0.04, 0.10)
+		for i in 48:
+			var t := float(i) / 47.0
+			var col: Color
+			if t < 0.55:
+				col = top.lerp(mid, t / 0.55)
+			elif t < 0.78:
+				col = mid.lerp(horizon, (t - 0.55) / 0.23)
+			else:
+				col = horizon.lerp(bottom, (t - 0.78) / 0.22)
+			draw_rect(Rect2(0, t * h, w, h / 48.0 + 1.0), col)
+		# Stars (deterministic, upper sky only).
+		for i in 130:
+			var sx := _hash01(i * 3 + 1) * w
+			var sy := pow(_hash01(i * 3 + 2), 1.6) * h * 0.62
+			var a := 0.25 + _hash01(i * 3 + 3) * 0.65
+			draw_circle(Vector2(sx, sy), 1.1 if i % 5 else 1.8,
+				Color(0.92, 0.96, 1.0, a))
+		# Moon glow, upper right.
+		var moon := Vector2(w * 0.86, h * 0.14)
+		draw_circle(moon, h * 0.085, Color(0.75, 0.85, 1.0, 0.05))
+		draw_circle(moon, h * 0.045, Color(0.88, 0.93, 1.0, 0.08))
+		draw_circle(moon, h * 0.028, Color(0.94, 0.97, 1.0, 0.95))
+		var dark := Color(0.045, 0.07, 0.13)
+		var lit := Color(0.08, 0.12, 0.20)
+		var wall := Color(0.13, 0.17, 0.26)
+		var roof := Color(0.30, 0.16, 0.22)
+		# Distant side islands.
+		_island(Vector2(w * 0.13, h * 0.40), w * 0.17, dark, lit)
+		_tower(Vector2(w * 0.13, h * 0.40), w * 0.022, h * 0.10, wall, roof)
+		_island(Vector2(w * 0.90, h * 0.47), w * 0.14, dark, lit)
+		_tower(Vector2(w * 0.90, h * 0.47), w * 0.018, h * 0.08, wall, roof)
+		# Hero floating castle, centred above the panel.
+		var cx := w * 0.5
+		var base_y := h * 0.365
+		var u := minf(w, h * 1.7)
+		_island(Vector2(cx, base_y), u * 0.38, dark, lit)
+		_tower(Vector2(cx - u * 0.105, base_y), u * 0.040, h * 0.105, wall, roof)
+		_tower(Vector2(cx + u * 0.105, base_y), u * 0.040, h * 0.125, wall, roof)
+		_tower(Vector2(cx, base_y), u * 0.058, h * 0.165, wall, roof)
+		# Gate arch glow + waterfall off the island point.
+		draw_circle(Vector2(cx, base_y - h * 0.022), u * 0.011,
+			Color(1.0, 0.80, 0.45, 0.90))
+		draw_line(Vector2(cx, base_y + u * 0.27),
+			Vector2(cx, base_y + u * 0.27 + h * 0.16),
+			Color(0.55, 0.80, 0.95, 0.35), 3.0, true)
+		# Cloud banks (soft layered ellipses via circles).
+		var cloud := Color(0.55, 0.68, 0.85, 0.07)
+		var cloud2 := Color(0.70, 0.80, 0.95, 0.06)
+		_cloud(Vector2(w * 0.20, h * 0.58), w * 0.30, cloud)
+		_cloud(Vector2(w * 0.82, h * 0.64), w * 0.34, cloud)
+		_cloud(Vector2(w * 0.50, h * 0.86), w * 0.55, cloud2)
+		_cloud(Vector2(w * 0.08, h * 0.88), w * 0.36, cloud)
+		_cloud(Vector2(w * 0.94, h * 0.90), w * 0.36, cloud)
+		# Thin gold horizon rule.
+		draw_line(Vector2(w * 0.06, h * 0.735), Vector2(w * 0.94, h * 0.735),
+			Color(0.85, 0.68, 0.35, 0.28), 1.5, true)
+		if diving:
+			# Crossing: light streaks rushing past + bright core.
+			var c := size * 0.5
+			var max_r := size.length() * 0.55
+			for i in 36:
+				var a := TAU * float(i) / 36.0 + spin * 0.15
+				var r0 := max_r * (0.10 + 0.25 * _hash01(i))
+				var r1 := r0 + max_r * (0.25 + progress * 0.45)
+				var col := Color(0.85, 0.90, 1.0, 0.10 + progress * 0.30) \
+					if i % 3 else Color(1.0, 0.85, 0.50, 0.12 + progress * 0.30)
+				draw_line(c + Vector2(cos(a), sin(a)) * r0,
+					c + Vector2(cos(a), sin(a)) * r1, col, 2.0, true)
+			var core_r := lerpf(8.0, max_r * 0.26, pow(progress, 2.2))
+			draw_circle(c, core_r * 1.9, Color(0.65, 0.82, 1.0, 0.16))
+			draw_circle(c, core_r, Color(0.94, 0.97, 1.0, 0.95))
+		# Vignette.
+		for i in 6:
+			var a := 0.05 * float(6 - i)
+			var m := float(i) * 14.0
+			draw_rect(Rect2(m, m, w - m * 2.0, 14.0), Color(0, 0, 0, a))
+			draw_rect(Rect2(m, h - m - 14.0, w - m * 2.0, 14.0),
+				Color(0, 0, 0, a))
 
 
 class AppearancePreview:
@@ -220,7 +327,7 @@ class AppearancePreview:
 		viewport.own_world_3d = true
 		viewport.transparent_bg = true
 		viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-		viewport.msaa_3d = Viewport.MSAA_2X
+		viewport.msaa_3d = Viewport.MSAA_DISABLED
 		container.add_child(viewport)
 		_build_stage(viewport)
 		_fallback = UiKitRef.label("", 15, UiKitRef.TEXT,
@@ -309,7 +416,7 @@ class AppearancePreview:
 		viewport.add_child(cam)
 		# Framed for the tallest figure (1.95 m + hair) so the height
 		# slider visibly scales the model inside a fixed frame.
-		cam.look_at_from_position(Vector3(0, 1.24, 3.35),
+		cam.look_at_from_position(Vector3(0, 1.24, 3.85),
 			Vector3(0, 0.99, 0), Vector3.UP)
 		cam.current = true
 
@@ -410,7 +517,7 @@ class AppearancePreview:
 			return
 		var height_m := float(_appearance.get("height_m", 1.80))
 		var factor := height_m / _native_height()
-		_model.scale = Vector3.ONE * factor
+		_model.scale = Vector3(factor, factor * 1.10, factor)  # de-chibi stretch
 		_rebuild_hair_and_eyes()
 
 	## Parametric hair shell: a smooth dome whose hairline is high at
@@ -581,7 +688,7 @@ class AppearancePreview:
 				var fringe := _sphere3(_hair, Vector3(0.12, 0.82, 0.37),
 					0.30, hair_mat)
 				fringe.name = "HairFringe"
-				fringe.scale = Vector3(1.25, 0.40, 0.52)
+				fringe.scale = Vector3(1.15, 0.26, 0.42)
 				fringe.rotation.z = -0.22
 				fringe.rotation.y = 0.18
 		# Eyes: white + coloured iris proud of the face surface
@@ -616,7 +723,7 @@ class AppearancePreview:
 		# visible; never a full spin that parks the model side-on.
 		if not _dragging and Time.get_ticks_msec() > _resume_at:
 			_sway_t += delta
-			_yaw = 0.52 * sin(_sway_t * 0.55)
+			_yaw = 0.38 * sin(_sway_t * 0.45)
 		_turntable.rotation.y = _yaw
 
 	func _gui_input(event: InputEvent) -> void:
@@ -626,7 +733,7 @@ class AppearancePreview:
 				_dragging = mb.pressed
 				if not mb.pressed:
 					_resume_at = Time.get_ticks_msec() + 2500
-				_sway_t = asin(clampf(_yaw / 0.52, -1.0, 1.0)) / 0.55
+				_sway_t = asin(clampf(_yaw / 0.38, -1.0, 1.0)) / 0.45
 				accept_event()
 		elif event is InputEventMouseMotion and _dragging:
 			_yaw = clampf(_yaw + (event as InputEventMouseMotion).relative.x * 0.012, -1.0, 1.0)
@@ -669,12 +776,12 @@ func _build_ui() -> void:
 		child.queue_free()
 	_tunnel = TunnelView.new()
 	add_child(_tunnel)
-	_title = UiKitRef.title_label("", 40, UiKitRef.GOLD_BRIGHT, 3.0)
+	_title = UiKitRef.title_label("", 34, UiKitRef.GOLD_BRIGHT, 4.0)
 	_title.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_title.offset_left = -420
 	_title.offset_right = 420
-	_title.offset_top = 64
-	_title.offset_bottom = 120
+	_title.offset_top = 30
+	_title.offset_bottom = 78
 	add_child(_title)
 	_subtitle = UiKitRef.label("", 19, Color(1.0, 0.97, 0.90),
 		{"serif": true, "italic": true, "align": HORIZONTAL_ALIGNMENT_CENTER,
@@ -682,10 +789,19 @@ func _build_ui() -> void:
 	_subtitle.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_subtitle.offset_left = -420
 	_subtitle.offset_right = 420
-	_subtitle.offset_top = 122
-	_subtitle.offset_bottom = 154
+	_subtitle.offset_top = 80
+	_subtitle.offset_bottom = 108
 	add_child(_subtitle)
-	_panel = UiKitRef.make_ancient_panel("leather", 0.96)
+	_panel = PanelContainer.new()
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.035, 0.05, 0.09, 0.88)
+	panel_style.border_color = Color(0.85, 0.68, 0.35, 0.75)
+	panel_style.set_border_width_all(1)
+	panel_style.set_corner_radius_all(14)
+	panel_style.shadow_color = Color(0, 0, 0, 0.55)
+	panel_style.shadow_size = 18
+	panel_style.shadow_offset = Vector2(0, 6)
+	_panel.add_theme_stylebox_override("panel", panel_style)
 	_panel.set_anchors_preset(Control.PRESET_CENTER)
 	_panel.offset_left = -330
 	_panel.offset_right = 330
@@ -754,10 +870,10 @@ func _enter_state(next: String) -> void:
 	_panel.visible = state != "tunnel"
 	match state:
 		"command":
-			_title.text = "THE THRESHOLD"
-			_subtitle.text = "The castle is listening."
+			_title.text = "B L A D E B O U N D"
+			_subtitle.text = "The Floating Castle  ·  The castle is listening."
 			_panel_box.add_child(UiKitRef.label(
-				"Speak the threshold words to cross into Bladebound:",
+				"Speak the threshold words to cross:",
 				17, UiKitRef.TEXT, {"serif": true, "wrap": true,
 				"align": HORIZONTAL_ALIGNMENT_CENTER}))
 			_panel_box.add_child(_divider())
@@ -783,10 +899,10 @@ func _enter_state(next: String) -> void:
 			for sense in SENSES:
 				var row_panel := PanelContainer.new()
 				var row_style := StyleBoxFlat.new()
-				row_style.bg_color = Color(0.07, 0.055, 0.04, 0.92)
-				row_style.border_color = UiKitRef.BRONZE
+				row_style.bg_color = Color(0.05, 0.08, 0.14, 0.75)
+				row_style.border_color = Color(0.85, 0.68, 0.35, 0.35)
 				row_style.set_border_width_all(1)
-				row_style.set_corner_radius_all(8)
+				row_style.set_corner_radius_all(10)
 				row_style.content_margin_left = 16
 				row_style.content_margin_right = 16
 				row_style.content_margin_top = 8
@@ -822,6 +938,8 @@ func _enter_state(next: String) -> void:
 			if date_line != "":
 				lines += "\n%s" % date_line
 			lines += "\nClimb the Labyrinth Tower. Defeat its boss. Rise."
+			_panel_box.add_child(UiKitRef.title_label(
+				"FLOOR %d" % floor_num, 22, UiKitRef.GOLD_BRIGHT, 3.0))
 			var seal := UiKitRef.make_wax_seal("B", 62.0)
 			seal.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			_panel_box.add_child(seal)
@@ -845,10 +963,10 @@ func _enter_state(next: String) -> void:
 			_panel.visible = false
 			_set_hint("")
 	if state != "appearance":
-		_title.offset_top = 64
-		_title.offset_bottom = 120
-		_subtitle.offset_top = 122
-		_subtitle.offset_bottom = 154
+		_title.offset_top = 30
+		_title.offset_bottom = 78
+		_subtitle.offset_top = 80
+		_subtitle.offset_bottom = 108
 	# Appearance content sits well inside the carved border so the
 	# first heading is never struck through / clipped by the frame.
 	var pstyle := _panel.get_theme_stylebox("panel") as StyleBox
@@ -869,20 +987,25 @@ func _enter_state(next: String) -> void:
 			_subtitle.offset_top = 92
 			_subtitle.offset_bottom = 122
 		"language":
-			_panel.offset_left = -300
-			_panel.offset_right = 300
-			_panel.offset_top = -185
-			_panel.offset_bottom = 215
+			_panel.offset_left = -290
+			_panel.offset_right = 290
+			_panel.offset_top = -120
+			_panel.offset_bottom = 235
 		"senses":
-			_panel.offset_left = -330
-			_panel.offset_right = 330
-			_panel.offset_top = -135
-			_panel.offset_bottom = 115
+			_panel.offset_left = -340
+			_panel.offset_right = 340
+			_panel.offset_top = -95
+			_panel.offset_bottom = 195
+		"welcome":
+			_panel.offset_left = -320
+			_panel.offset_right = 320
+			_panel.offset_top = -105
+			_panel.offset_bottom = 185
 		_:
-			_panel.offset_left = -330
-			_panel.offset_right = 330
-			_panel.offset_top = -150
-			_panel.offset_bottom = 190
+			_panel.offset_left = -320
+			_panel.offset_right = 320
+			_panel.offset_top = -55
+			_panel.offset_bottom = 155
 	state_changed.emit(state)
 	if state == "done":
 		finished.emit(result_dict())
@@ -992,13 +1115,17 @@ func _process(delta: float) -> void:
 	var speed := maxf(0.1, float(_opts.get("speed", 1.0)))
 	_elapsed += delta * speed
 	if _tunnel and _tunnel.visible:
-		_tunnel.spin += delta * speed * (1.6 if state == "tunnel" else 0.25)
+		# Static backdrop on every screen except the crossing itself;
+		# even there, redraw at ~30 Hz, not every frame.
+		_tunnel.diving = state == "tunnel"
 		if state == "tunnel":
+			_tunnel.spin += delta * speed * 1.6
 			_tunnel.progress = clampf(
 				_elapsed / float(DURATIONS.tunnel), 0.0, 1.0)
-		else:
-			_tunnel.progress = 0.92 if state == "welcome" else 0.30
-		_tunnel.queue_redraw()
+			_redraw_acc += delta
+			if _redraw_acc >= 1.0 / 30.0:
+				_redraw_acc = 0.0
+				_tunnel.queue_redraw()
 	match state:
 		"tunnel":
 			if _elapsed >= float(DURATIONS.tunnel):
