@@ -229,6 +229,12 @@ var _chunk_timer := 0.0
 # B3 perf: render distance (chunks, visual) split from simulation
 # distance (m, entity ticking); see docs/OPTIMIZATION.md.
 var perf_settings: Dictionary = {}
+# Creative / dev mode (Settings toggle, persisted user://creative.cfg)
+var creative := false
+var creative_fly := false
+var _last_space_tap := -9.0
+var creative_panel: PanelContainer
+var creative_hud: Label
 var render_chunks := CHUNK_RADIUS
 var sim_distance := 75.0
 var particle_density := 1.0
@@ -696,6 +702,9 @@ func _ready() -> void:
 	_boot_mark_last = Time.get_ticks_msec()
 	_boot_mark("_ready start (compile/preloads before this)")
 	perf_settings = PerfRef.load_settings()
+	var _ccfg := ConfigFile.new()
+	if _ccfg.load("user://creative.cfg") == OK:
+		creative = bool(_ccfg.get_value("dev", "creative", false))
 	render_chunks = int(perf_settings.render_chunks)
 	sim_distance = float(perf_settings.sim_distance)
 	particle_density = float(perf_settings.particle_density)
@@ -829,6 +838,16 @@ func _init_swarm_systems() -> void:
 	fps_widget.position = Vector2(14, 640)
 	fps_widget.visible = game_state == "playing"  # menus stay clean; F3 toggles in game
 	ui_layer.add_child(fps_widget)
+	creative_hud = Label.new()
+	creative_hud.text = "CREATIVE  [F8 panel · double-Space fly]"
+	creative_hud.position = Vector2(14, 44)
+	creative_hud.add_theme_font_size_override("font_size", 15)
+	creative_hud.add_theme_color_override("font_color", Color(0.45, 1.0, 0.85))
+	creative_hud.add_theme_color_override("font_shadow_color", Color.BLACK)
+	creative_hud.add_theme_constant_override("shadow_offset_x", 1)
+	creative_hud.add_theme_constant_override("shadow_offset_y", 1)
+	creative_hud.visible = creative
+	ui_layer.add_child(creative_hud)
 	_defer_step("shop_screen",
 		Callable(self, "_build_shop_screen"), 0)
 	_defer_step("crafting_screen",
@@ -5945,6 +5964,8 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 
 
 func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
+	if creative:
+		return  # invincible + no fall damage
 	if dead:
 		return
 	# B1: the castle-edge fall is not dodgeable/dashable. It used to be
@@ -10478,6 +10499,10 @@ func _resolve_collisions_once(node: Node3D, body_radius: float,
 
 
 func _update_player(delta: float) -> void:
+	if creative:
+		stamina = stamina_max
+		mana = mana_max
+		exhausted = false
 	var input_dir := Vector2.ZERO
 	if Input.is_key_pressed(KEY_W): input_dir.y -= 1
 	if Input.is_key_pressed(KEY_S): input_dir.y += 1
@@ -10594,7 +10619,7 @@ func _update_player(delta: float) -> void:
 		if inside_house.is_empty() and not in_dungeon:
 			# E1 footing (bog/scree/sand/snow/strata) from 2 Hz snapshot.
 			speed *= _env_footing_factor
-		target_velocity = move * speed
+		target_velocity = move * speed * (2.3 if creative_fly else 1.0)
 		var turn_rate := 11.0 if sprinting else 9.0
 		if mounted:
 			# Galloping horses turn wide; walk/trot stay handy.
@@ -10677,14 +10702,22 @@ func _update_player(delta: float) -> void:
 			and stamina > 5.0 and inside_house.is_empty() \
 			and not (dungeon and dungeon.active):
 		_deploy_glider()
-	if gliding:
+	if creative_fly:
+		grounded = false
+		vertical_vel = 0.0
+		var vy := 0.0
+		if Input.is_key_pressed(KEY_SPACE): vy += 11.0
+		if Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_C): vy -= 11.0
+		if Input.is_key_pressed(KEY_SHIFT): vy *= 1.8
+		player.position.y = maxf(ground_y, player.position.y + vy * delta)
+	elif gliding:
 		_update_glider(delta, input_dir, ground_y)
 	elif not grounded:
 		vertical_vel -= 22.0 * delta
 		player.position.y += vertical_vel * delta
 		if player.position.y <= ground_y:
 			player.position.y = ground_y
-			if survival and vertical_vel < -11.0 and not swimming:
+			if survival and not creative and vertical_vel < -11.0 and not swimming:
 				var fall_res: Dictionary = survival.on_fall(-vertical_vel)
 				for fall_msg in fall_res.get("messages", []):
 					_show_message(str(fall_msg))
@@ -10876,6 +10909,8 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 	# NPC adventurers pass by_player=false; a kill is credited to the
 	# player only on a player killing blow or if the player damaged the
 	# enemy within the last 15 s (tag/assist window, anti kill-steal).
+	if creative and by_player:
+		damage = 999999.0  # instant kill
 	if by_player:
 		enemy["last_player_hit"] = elapsed
 	if party:  # Lane V2 threat: leader/companion damage builds aggro
@@ -12140,6 +12175,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F7:  # Lane W2 throw / cycle pouch
 				if event.shift_pressed: _cycle_throwable()
 				else: _throw_weapon()
+			KEY_F8:
+				if creative: _toggle_creative_panel()
+			KEY_SPACE:
+				if creative:
+					if elapsed - _last_space_tap < 0.35:
+						creative_fly = not creative_fly
+						grounded = false
+						vertical_vel = 0.0
+						_show_message("Creative fly " + ("ON — Space up, Ctrl down" if creative_fly else "OFF"))
+					_last_space_tap = elapsed
 			KEY_F9: _load_game()
 			KEY_ALT: _dodge_roll()
 			KEY_ENTER, KEY_KP_ENTER:
@@ -12242,6 +12287,67 @@ func _open_pause() -> void:
 		audio.set_menu_duck(true)
 
 
+func _set_creative(on: bool) -> void:
+	creative = on
+	if not on:
+		creative_fly = false
+		if creative_panel: creative_panel.visible = false
+	var cfg := ConfigFile.new()
+	cfg.set_value("dev", "creative", creative)
+	cfg.save("user://creative.cfg")
+	if creative_hud: creative_hud.visible = creative
+	_show_message("Creative mode " + ("ON — F8 panel, double-Space fly" if on else "OFF"))
+
+
+func _toggle_creative_panel() -> void:
+	if not creative_panel:
+		creative_panel = PanelContainer.new()
+		creative_panel.position = Vector2(430, 90)
+		creative_panel.custom_minimum_size = Vector2(420, 0)
+		var vb := VBoxContainer.new()
+		creative_panel.add_child(vb)
+		var title := Label.new()
+		title.text = "CREATIVE MODE  [F8 close · double-Space fly]"
+		vb.add_child(title)
+		var grid := GridContainer.new()
+		grid.columns = 2
+		vb.add_child(grid)
+		var ahead := func() -> Vector3:
+			return player.position + Vector3(-sin(player.rotation.y), 0, -cos(player.rotation.y)) * 4.0
+		var acts: Array = [
+			["Fly toggle", func() -> void: creative_fly = not creative_fly],
+			["Heal full", func() -> void: player_hp = player_max_hp],
+			["+10 HP potions", func() -> void: inventory["hp_potion"] = int(inventory.get("hp_potion", 0)) + 10; hp_potions = int(inventory["hp_potion"])],
+			["+10 MP potions", func() -> void: inventory["mp_potion"] = int(inventory.get("mp_potion", 0)) + 10; mp_potions = int(inventory["mp_potion"])],
+			["+1000 gold", func() -> void: gold += 1000],
+			["+5 repair kits", func() -> void: inventory["repair_kit"] = int(inventory.get("repair_kit", 0)) + 5],
+			["Spawn goblin", func() -> void: _spawn_goblin(ahead.call())],
+			["Spawn enemy", func() -> void: _spawn_enemy(false, ahead.call())],
+			["Spawn boss", func() -> void: _spawn_enemy(true, ahead.call())],
+			["Teleport Floor 1", func() -> void: _enter_floor(1)],
+			["Teleport Floor 2", func() -> void: _enter_floor(2)],
+			["Teleport Floor 3", func() -> void: _enter_floor(3)],
+			["Time: noon", func() -> void: time_of_day = 0.5],
+			["Time: midnight", func() -> void: time_of_day = 0.0],
+			["Weather: clear", func() -> void: weather.force("clear")],
+			["Weather: rain", func() -> void: weather.force("rain")],
+			["Weather: storm", func() -> void: weather.force("storm")],
+			["Weather: fog", func() -> void: weather.force("fog")],
+		]
+		for spec in acts:
+			var b := Button.new()
+			b.text = str(spec[0])
+			b.custom_minimum_size = Vector2(200, 34)
+			var cb: Callable = spec[1]
+			b.pressed.connect(func() -> void:
+				cb.call()
+				_show_message("Creative: " + b.text))
+			grid.add_child(b)
+		ui_layer.add_child(creative_panel)
+	creative_panel.visible = not creative_panel.visible
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if creative_panel.visible else Input.MOUSE_MODE_CAPTURED
+
+
 func _open_settings() -> void:
 	if not settings_screen:
 		# Lane N3: seed rows with live values (a11y cfg + audio buses),
@@ -12251,6 +12357,7 @@ func _open_settings() -> void:
 		values["sim_distance"] = sim_distance
 		values["leaves"] = "Fast" if WV.leaves_fast else "Fancy"
 		values["particle_density"] = particle_density
+		values["dev_creative"] = creative
 		if audio:
 			for k in audio.volumes_dict():
 				values[k] = audio.volumes_dict()[k]
@@ -12275,6 +12382,9 @@ func _open_settings() -> void:
 
 
 func _on_setting_changed(id: String, value: Variant) -> void:
+	if id == "dev_creative":
+		_set_creative(bool(value))
+		return
 	if not audio:
 		return
 	match id:

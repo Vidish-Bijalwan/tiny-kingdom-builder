@@ -3093,6 +3093,8 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 		h.add_child(opt)
 		rows.add_child(h)
 
+	rows.add_child(label("DEV MODE", 14, GOLD, {"title": true, "spacing": 2.0}))
+	add_toggle.call("dev_creative", "Creative mode (fly/invincible/F8 panel)")
 	rows.add_child(label("AUDIO", 14, GOLD, {"title": true, "spacing": 2.0}))
 	add_slider.call("master", "Master volume", 0.0, 1.0, 0.01, "%0.2f", 0.9)
 	add_slider.call("music", "Music", 0.0, 1.0, 0.01, "%0.2f", 0.8)
