@@ -375,6 +375,7 @@ func _mat(color: Color, rough := 0.92) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = rough
+	m.metallic_specular = clampf(0.55 - rough * 0.5, 0.08, 0.5)
 	return m
 
 

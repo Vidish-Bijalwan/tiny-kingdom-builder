@@ -208,9 +208,14 @@ func _mat(color: Color, rough: float = 0.92, emission: float = 0.0,
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = rough
+	# Default metallic_specular 0.5 = white sun sheen on flat ground
+	# discs/patches at grazing angles (B2). Glossy (low rough) keeps
+	# some sheen for water/ice.
+	m.metallic_specular = clampf(0.55 - rough * 0.5, 0.08, 0.5)
 	if color.a < 0.999:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		m.render_priority = 1
 	if vc:
 		m.vertex_color_use_as_albedo = true
 	if emission > 0.0:
@@ -324,6 +329,23 @@ func _mm(parent: Node3D, mesh: Mesh, xforms: Array, colors: Array,
 		mm.set_instance_color(i, colors[i % colors.size()])
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
+	# Instance colours with alpha < 1 (glow pools, shadow strips,
+	# foam, chalk) were rendered SOLID because the shared _vc
+	# material is opaque: pale discs/strips on the ground (B2).
+	# Swap in a transparent duplicate for those batches only.
+	if mat is StandardMaterial3D \
+			and (mat as StandardMaterial3D).transparency \
+				== BaseMaterial3D.TRANSPARENCY_DISABLED:
+		for c in colors:
+			if (c as Color).a < 0.999:
+				var dup := (mat as StandardMaterial3D).duplicate() \
+					as StandardMaterial3D
+				dup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				dup.depth_draw_mode = \
+					BaseMaterial3D.DEPTH_DRAW_DISABLED
+				dup.render_priority = 1
+				mat = dup
+				break
 	mmi.material_override = mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
 		if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -748,9 +770,11 @@ func _patch_field(register_no: int, site_name: String, xz: Vector2,
 		rough: float = 0.92, range_m: float = 170.0) -> Node3D:
 	var s := _site_ground(register_no, site_name, xz, range_m)
 	var xf := _scatter(s, count, radius, register_no, patch * 0.6,
-		patch * 1.5, 0.05, false, 0.06)
-	_mm(s, _disc_mesh(12), xf, _vary(base, count, register_no, 0.13),
-		_mat(Color(1, 1, 1, 0.82), rough, 0.0, true))
+		patch * 1.5, 0.09, false, 0.06)
+	var pm := _mat(Color(1, 1, 1, 0.82), rough, 0.0, true).duplicate() \
+		as StandardMaterial3D
+	pm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_ALWAYS
+	_mm(s, _disc_mesh(12), xf, _vary(base, count, register_no, 0.13), pm)
 	return s
 
 
@@ -763,7 +787,7 @@ func _build_ground() -> void:
 	_patch_field(158, "laterite", Vector2(520, -60), 26, 34.0,
 		Color(0.62, 0.3, 0.2), 6.0)
 	# 160 chalk dust along the town path
-	var s := _site(160, "chalk_dust", Vector3(0, 0.06, -20), 150.0)
+	var s := _site(160, "chalk_dust", Vector3(0, 0.14, -20), 150.0)  # disc top 0.18, clear of path 0.095 (B2)
 	var xf: Array = []
 	var cols: Array = []
 	var rng := RandomNumberGenerator.new()
@@ -1781,7 +1805,7 @@ func _process(delta: float) -> void:
 		if not is_instance_valid(raw):
 			continue
 		var node := raw as Node3D
-		if _focus.distance_squared_to(node.global_position) > 220.0 * 220.0:
+		if _focus.distance_squared_to(node.global_position) > 160.0 * 160.0:
 			continue
 		var kind: String = e["kind"]
 		var phase := float(e["phase"])

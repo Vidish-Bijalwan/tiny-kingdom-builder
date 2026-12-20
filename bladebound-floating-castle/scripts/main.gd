@@ -1,7 +1,8 @@
 extends Node3D
 ## Bladebound: Floating Castle — Floor 1 prototype.
 ## Original floating-castle action RPG: clear the field, level up,
-## defeat the Floor Boss to open the gate to Floor 2.
+## defeat each Floor Boss to open the gate upward (Floor 2 Amber Wilds
+## full zone, Floor 3 Frostreach theme preview — Lane W1).
 ## Controls: WASD move · Shift sprint (tap toggles, hold sprints; stamina)
 ##           Space jump · Left-click sword combo · E interact (doors/portal)
 ##           Sword skills: 1 Ember Blade · 2 Glacial Arc · 3 Storm Edge · F Dash Slash
@@ -14,6 +15,9 @@ extends Node3D
 ##           Skills [K] (Lane V1): 12 skill slots (unlock by level), combat/
 ##           passive/non-combat skills train by use 0-1000 while equipped,
 ##           mastery chains unlock Katana/Dual Blades/etc; tab to skill tree.
+##           Weapons/armour (Lane W2): F6 Armoury (movesets, armour sets,
+##           shields) · MMB tap/F7 throw knife/shuriken/boomerang
+##           (Shift = cycle pouch) · hold Ctrl/C + click = shield bash
 ##           Traversal (Lane T3): W into handhold cliffs climb (stamina) · V/hold-Space
 ##           glider · X grapple anchors · H horse (whistle/mount) · E boat/cart/shrines
 ##           (attune to unlock, gold to fast-travel) · Ctrl/C dive while swimming
@@ -60,6 +64,9 @@ const BBSurvivalRef = preload("res://scripts/survival.gd")  # Lane U1 survival/s
 const BBPvpRef = preload("res://scripts/pvp_duels.gd")  # Lane U2 cursors/havens/duels/law
 const BBMenuEquipmentRef = preload("res://scripts/menu_equipment.gd")  # Lane U3 gesture menu/equipment/results
 const BBPartyRef = preload("res://scripts/party_raid.gd")  # Lane V2 party/raid/Switch
+const BBWeaponsArmourRef = preload("res://scripts/weapons_armour.gd")  # Lane W2
+const FloorZonesRef = preload("res://scripts/floor_zones.gd")  # Lane W1 floors 2-3
+const PerfRef = preload("res://scripts/perf_core.gd")  # B3 optimization core
 # Round-4 integration state (surface/calendar/clock/dive/floor edge).
 var surface_fx
 var calendar
@@ -156,9 +163,29 @@ var portal_node: MeshInstance3D
 var portal_pos := Vector3(0, 0, -66)
 var houses: Array = []  # {pos, rot_y, door_pos, door_node, door_open, roof_nodes, name, half}
 var inside_house: Dictionary = {}
-var chunks := {}  # Vector2i -> {node, colliders: Array}
+var chunks := {}  # Vector2i -> {node, colliders: Array, lod, sleeping, scatter_root}
 var _chunk_queue: Array = []
 var _chunk_timer := 0.0
+# B3 perf: render distance (chunks, visual) split from simulation
+# distance (m, entity ticking); see docs/OPTIMIZATION.md.
+var perf_settings: Dictionary = {}
+var render_chunks := CHUNK_RADIUS
+var sim_distance := 75.0
+var particle_density := 1.0
+var _perf_manual := false  # user touched a perf slider: auto-quality yields
+var _chunk_budget = PerfRef.FrameBudget.new()
+var chunk_stats := {"generated": 0, "unloaded": 0, "sleeping": 0,
+	"lod_rebuilds": 0, "random_ticks": 0, "gen_ms_ema": 0.0}
+var _random_tick_timer := 0.0
+var _random_tick_rng := RandomNumberGenerator.new()
+var _collider_hash = PerfRef.SpatialHash.new(20.0)
+var _collider_hash_count := -1
+var _nearby_buf: Array = []
+var _mp_batcher = PerfRef.PacketBatcher.new()
+var _hud_slow_timer := 0.0
+var _story_tick_acc := 0.0
+var _minimap_points_timer := 0.0
+var _crosshair_key := ""
 var _lod_timer := 0.0
 var _interact_timer := 0.0
 var _interact_prompt := ""
@@ -355,6 +382,16 @@ var social
 var pvp  # BBPvpRef instance (rules+state; this file owns nodes/HP/UI)
 # Lane V2: party/raid/Switch (rules+state in party_raid.gd).
 var party  # BBPartyRef instance
+# Lane W2: weapons/armour variety state (weapons_armour.gd).
+var w2_state: Dictionary = BBWeaponsArmourRef.default_state()
+var w2_mods: Dictionary = BBWeaponsArmourRef.default_mods()
+var w2_panel: Control
+var w2_hud_panel: Panel
+var w2_hud_label: Label
+var throwables_in_flight: Array = []  # {node,id,vel,damage,phase,age,hit_keys}
+var _throw_cd := 0.0
+var _bash_cd := 0.0
+var _mmb_press_time := -10.0
 var _party_hud: Panel
 var _party_hud_title: Label
 var _party_hud_rows: Control
@@ -441,6 +478,12 @@ var boss_label: Label
 
 func _ready() -> void:
 	randomize()
+	perf_settings = PerfRef.load_settings()
+	render_chunks = int(perf_settings.render_chunks)
+	sim_distance = float(perf_settings.sim_distance)
+	particle_density = float(perf_settings.particle_density)
+	WV.set_leaves_fast(bool(perf_settings.leaves_fast))
+	_random_tick_rng.seed = 20261219
 	_build_roster()
 	_init_villages()
 	_build_world()
@@ -616,6 +659,7 @@ func _init_swarm_systems() -> void:
 	_chat_system("Main menu [Tab] · Quest log [J] · Standing & story [Y] · Stall [B] · Trade contract [T] · Pause [Esc] · Help [F1]")
 	_chat_system("Skills [K]: 12 skill slots — equipped skills train by use to 1000 mastery; tab to the skill tree")
 	_chat_system("Traversal: climb handhold cliffs [W] · glider [V] · grapple [X] · horse [H] · boat/cart/shrines [E]")
+	_chat_system("Armoury [F6]: weapon movesets, armour sets, shields · Throw knife/shuriken/boomerang: middle-mouse tap or [F7] (Shift cycles pouch) · Shield bash: hold Ctrl/C + click")
 	# Lane U1: survival/status layer + compact meters under the player
 	# frame, cooking pots on the authored campfires, starter kit so a
 	# new climber can eat/cure/camp before the first shop visit.
@@ -647,7 +691,7 @@ func _build_anvil(pos: Vector3) -> void:
 	_box(root, Vector3(-0.2, 1.18, 0.5), Vector3(0.14, 0.5, 0.14), Color(0.45, 0.3, 0.16))
 	_box(root, Vector3(-0.2, 1.45, 0.5), Vector3(0.42, 0.2, 0.22), Color(0.25, 0.25, 0.3))
 	var glow := _sphere(root, Vector3(0, 1.15, 0), 0.16, Color.WHITE)
-	glow.mesh.material = _emissive(Color(1.0, 0.55, 0.15), 2.0)
+	glow.material_override = _emissive(Color(1.0, 0.55, 0.15), 2.0)
 	anvil_spots.append({"pos": pos})
 	colliders.append({"pos": pos, "radius": 0.95})
 
@@ -804,10 +848,8 @@ func _mat(color: Color) -> StandardMaterial3D:
 
 func _box(parent: Node, pos: Vector3, size: Vector3, color: Color) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mesh := BoxMesh.new()
-	mesh.size = size
-	mesh.material = _mat(color)
-	mi.mesh = mesh
+	mi.mesh = PerfRef.shared_box(size)  # B3 dedup: one mesh per size
+	mi.material_override = _mat(color)
 	mi.position = pos
 	if size.x * size.y * size.z < 0.08:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -818,13 +860,8 @@ func _box(parent: Node, pos: Vector3, size: Vector3, color: Color) -> MeshInstan
 
 func _sphere(parent: Node, pos: Vector3, radius: float, color: Color) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
-	var mesh := SphereMesh.new()
-	mesh.radius = radius
-	mesh.height = radius * 2.0
-	mesh.radial_segments = 12
-	mesh.rings = 6
-	mesh.material = _mat(color)
-	mi.mesh = mesh
+	mi.mesh = PerfRef.shared_sphere(radius, 12, 6)  # B3 dedup
+	mi.material_override = _mat(color)
 	mi.position = pos
 	mi.visibility_range_end = 160.0
 	if radius < 0.35:
@@ -880,6 +917,10 @@ func _build_world() -> void:
 	moon_light = DirectionalLight3D.new()
 	moon_light.light_color = Color(0.55, 0.65, 0.9)
 	moon_light.light_energy = 0.0
+	moon_light.shadow_enabled = false  # low moon + shadow map = striped acne; ambient carries night
+	moon_light.shadow_bias = 0.08
+	moon_light.shadow_normal_bias = 1.2
+	moon_light.shadow_blur = 1.5
 	add_child(moon_light)
 	_build_stars()
 	_build_moon()
@@ -887,7 +928,12 @@ func _build_world() -> void:
 
 	camera = Camera3D.new()
 	camera.fov = 55.0
-	camera.far = 700.0
+	# Depth precision (B2): default near 0.05 / far 700 starved the
+	# depth buffer (ratio 14000) so path/plaza/ground layers flickered.
+	# 0.15/520 covers stars (300 m), clouds (240 m) and the distant
+	# terrain ring with ratio ~3467. Batcher _configure must agree.
+	camera.near = 0.15
+	camera.far = 520.0
 	add_child(camera)
 
 	# Terrain heightfield replaces the floating-island disc/cone.
@@ -947,9 +993,9 @@ func _build_world() -> void:
 	_box(self, Vector3(0, 6.8, -66), Vector3(8.0, 1.0, 1.2), Color(0.4, 0.4, 0.46))
 	portal_node = _box(self, Vector3(0, 3.0, -66), Vector3(5.6, 6.0, 0.25),
 		Color(0.5, 0.18, 0.16, 0.4))
-	(portal_node.mesh.material as StandardMaterial3D).transparency = \
+	(portal_node.material_override as StandardMaterial3D).transparency = \
 		BaseMaterial3D.TRANSPARENCY_ALPHA
-	(portal_node.mesh.material as StandardMaterial3D).shading_mode = \
+	(portal_node.material_override as StandardMaterial3D).shading_mode = \
 		BaseMaterial3D.SHADING_MODE_UNSHADED
 	var gate_sign := Label3D.new()
 	gate_sign.text = "GATE TO FLOOR 2\nDefeat the Floor Boss to open"
@@ -1128,12 +1174,16 @@ func _build_env_lanes(avoid: Array, height_fn: Callable) -> void:
 	ecosystem = EcosystemRef.new()
 	add_child(ecosystem)
 	var season0 := "spring"
+	# Cached heightfield sampler: bird flight altitude samples it every
+	# frame (terrain + offset along the flock path).
+	var eco_height_fn := func(x: float, z: float) -> float:
+		return Terrain.height_cached(x, z)
 	var meadow: Dictionary = ecosystem.populate(Vector3(0, 0, 8), 78.0,
 		"meadow", season0, 4242,
-		{"avoid": avoid, "height_fn": height_fn, "density": 0.55})
+		{"avoid": avoid, "height_fn": eco_height_fn, "density": 0.55})
 	colliders.append_array(meadow.get("colliders", []))
 	var shore: Dictionary = ecosystem.populate(Vector3(120, -0.7, 345), 54.0,
-		"shore", season0, 5151, {"height_fn": height_fn, "density": 0.7})
+		"shore", season0, 5151, {"height_fn": eco_height_fn, "density": 0.7})
 	colliders.append_array(shore.get("colliders", []))
 	# Vine walls on the temple ruins + ruined-city wall + gate pillars;
 	# vine pillar on the temple idol plinth corner.
@@ -1177,15 +1227,15 @@ func _build_env_lanes(avoid: Array, height_fn: Callable) -> void:
 	# forest/mountain/cave biomes (meadow+shore already live above).
 	var forest_pop: Dictionary = ecosystem.populate(Vector3(322, 0, 318),
 		46.0, "forest", season0, 6161,
-		{"height_fn": height_fn, "density": 0.4})
+		{"height_fn": eco_height_fn, "density": 0.4})
 	colliders.append_array(forest_pop.get("colliders", []))
 	var mountain_pop: Dictionary = ecosystem.populate(
 		Vector3(-468, 0, 242), 42.0, "mountain", season0, 7272,
-		{"height_fn": height_fn, "density": 0.4})
+		{"height_fn": eco_height_fn, "density": 0.4})
 	colliders.append_array(mountain_pop.get("colliders", []))
 	var cave_pop: Dictionary = ecosystem.populate(Vector3(152, 0, -118),
 		30.0, "cave", season0, 8383,
-		{"height_fn": height_fn, "density": 0.4})
+		{"height_fn": eco_height_fn, "density": 0.4})
 	colliders.append_array(cave_pop.get("colliders", []))
 	env_round4 = EnvRound4Ref.new()
 	add_child(env_round4)
@@ -1460,10 +1510,10 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 	var timber_mat: Material = bm.timber
 	# Stone foundation + wooden interior floor.
 	var found := _box(root, Vector3(0, 0.18, 0), Vector3(9.6, 0.36, 8.6), Color.WHITE)
-	found.mesh.material = stone_mat
+	found.material_override = stone_mat
 	var floor_mi := _box(root, Vector3(0, 0.38, 0), Vector3(8.7, 0.08, 7.7),
 		Color(0.45, 0.32, 0.2))
-	floor_mi.mesh.material = _mat(Color(0.45, 0.32, 0.2))
+	floor_mi.material_override = _mat(Color(0.45, 0.32, 0.2))
 	# Walls (front wall has a real 1.3 m door gap).
 	var walls := [
 		[Vector3(0, 2.16, -4.0), Vector3(9.0, 3.6, 0.35)],          # back
@@ -1477,26 +1527,26 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 	]
 	for w in walls:
 		var mi := _box(root, w[0], w[1], Color.WHITE)
-		mi.mesh.material = wall_mat
+		mi.material_override = wall_mat
 	# Timber framing: corner posts + front beams.
 	for sx in [-4.5, 4.5]:
 		for sz in [-4.0, 4.0]:
 			var post := _box(root, Vector3(sx, 2.16, sz), Vector3(0.42, 3.7, 0.42), Color.WHITE)
-			post.mesh.material = timber_mat
+			post.material_override = timber_mat
 	for beam_y in [0.55, 3.85]:
 		var beam := _box(root, Vector3(0, beam_y, 4.22), Vector3(9.2, 0.3, 0.18), Color.WHITE)
-		beam.mesh.material = timber_mat
+		beam.material_override = timber_mat
 	# Windows: warm emissive panes with timber frames (front + sides).
 	var win_mat: Material = WV.window_material(true)
 	for win in [[Vector3(-2.7, 2.3, 4.2), 0.0], [Vector3(2.7, 2.3, 4.2), 0.0],
 			[Vector3(-4.72, 2.3, 0), PI / 2.0], [Vector3(4.72, 2.3, 0), PI / 2.0],
 			[Vector3(0, 4.6, 4.14), 0.0]]:
 		var frame := _box(root, win[0], Vector3(1.15, 1.35, 0.14), Color.WHITE)
-		frame.mesh.material = timber_mat
+		frame.material_override = timber_mat
 		frame.rotation.y = win[1]
 		var pane := _box(root, win[0] + Basis(Vector3.UP, win[1]) * Vector3(0, 0, 0.05),
 			Vector3(0.95, 1.15, 0.1), Color.WHITE)
-		pane.mesh.material = win_mat
+		pane.material_override = win_mat
 		pane.rotation.y = win[1]
 	# Roof: two big sloped slabs + ridge beam + chimney.
 	var roof_mat: StandardMaterial3D = WV.shingle_material(roof_color).duplicate()
@@ -1505,26 +1555,26 @@ func _build_house(house_name: String, pos: Vector3, rot_y: float,
 	for side in [1.0, -1.0]:
 		var slab := _box(root, Vector3(0, 5.05, side * 2.35),
 			Vector3(10.2, 0.28, 5.6), Color.WHITE)
-		slab.mesh.material = roof_mat
+		slab.material_override = roof_mat
 		slab.rotation.x = side * 0.514
 	var ridge := _box(root, Vector3(0, 6.35, 0), Vector3(10.3, 0.35, 0.5), Color.WHITE)
-	ridge.mesh.material = timber_mat
-	house.roof_mats.append(ridge.mesh.material)
+	ridge.material_override = timber_mat
+	house.roof_mats.append(ridge.material_override)
 	var chimney := _box(root, Vector3(3.1, 6.1, -1.4), Vector3(0.9, 2.2, 0.9), Color.WHITE)
-	chimney.mesh.material = stone_mat
+	chimney.material_override = stone_mat
 	# Door on a hinge pivot: 1.25 m wide, 2.3 m tall.
 	var pivot := Node3D.new()
 	pivot.position = Vector3(-0.65, 0.36, 4.0)
 	root.add_child(pivot)
 	var door_panel := _box(pivot, Vector3(0.625, 1.15, 0), Vector3(1.25, 2.3, 0.14),
 		Color(0.38, 0.24, 0.14))
-	door_panel.mesh.material = _mat(Color(0.38, 0.24, 0.14))
+	door_panel.material_override = _mat(Color(0.38, 0.24, 0.14))
 	for strap_y in [0.45, 1.85]:
 		var strap := _box(pivot, Vector3(0.625, strap_y, 0.1), Vector3(1.15, 0.14, 0.05),
 			Color(0.2, 0.2, 0.22))
-		strap.mesh.material = _mat(Color(0.2, 0.2, 0.22))
+		strap.material_override = _mat(Color(0.2, 0.2, 0.22))
 	var knob := _sphere(pivot, Vector3(1.08, 1.15, 0.16), 0.09, Color(0.85, 0.65, 0.25))
-	knob.mesh.material = _mat(Color(0.85, 0.65, 0.25))
+	knob.material_override = _mat(Color(0.85, 0.65, 0.25))
 	WV.chimney_smoke(root, Vector3(3.1, 7.3, -1.4), 1.0)
 	house.door_pivot = pivot
 	house.door_pos = _house_world(house, Vector3(0, 0, 4.6))
@@ -1589,7 +1639,7 @@ func _build_house_interior(root: Node3D, house: Dictionary, house_name: String) 
 	# Fireplace: stone surround, glowing fire, warm light, mantel.
 	_box(root, Vector3(1.8, 1.5, -3.75), Vector3(2.2, 2.6, 0.7), Color(0.45, 0.43, 0.42))
 	var fire := _box(root, Vector3(1.8, 0.95, -3.45), Vector3(1.2, 1.0, 0.4), Color.WHITE)
-	fire.mesh.material = _emissive(Color(1.0, 0.45, 0.12), 2.6)
+	fire.material_override = _emissive(Color(1.0, 0.45, 0.12), 2.6)
 	_box(root, Vector3(1.8, 2.15, -3.6), Vector3(2.5, 0.22, 0.95), wood)
 	var fire_light := OmniLight3D.new()
 	fire_light.position = Vector3(1.8, 1.5, -2.9)
@@ -1665,39 +1715,84 @@ func _biome_at(world_pos: Vector3) -> Dictionary:
 
 
 func _update_chunks(delta: float) -> void:
+	# B3 Minecraft-style streaming: circular render radius + 1 sleep
+	# ring (terrain silhouette only) + unload beyond. Generation and
+	# LOD rebuilds share one measured ms budget per frame and never
+	# stack in the same frame (the old code could do both).
+	_chunk_budget.begin_frame()
 	_chunk_timer -= delta
 	if _chunk_timer <= 0.0:
 		_chunk_timer = 0.35
 		var centre := _chunk_of(player.position)
 		_chunk_queue.clear()
-		for dx in range(-CHUNK_RADIUS, CHUNK_RADIUS + 1):
-			for dz in range(-CHUNK_RADIUS, CHUNK_RADIUS + 1):
+		var r := render_chunks + 1
+		for dx in range(-r, r + 1):
+			for dz in range(-r, r + 1):
 				var coord := centre + Vector2i(dx, dz)
-				if not chunks.has(coord):
+				if not chunks.has(coord) and PerfRef.chunk_wanted(
+						coord, centre, render_chunks):
 					_chunk_queue.append(coord)
+		# Nearest first, biased toward where the camera faces so the
+		# visible edge fills before the edge behind the player.
+		var fwd := Vector2(-sin(cam_yaw), -cos(cam_yaw))
 		_chunk_queue.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
-			return a.distance_squared_to(centre) < b.distance_squared_to(centre))
+			var da := Vector2(a - centre)
+			var db := Vector2(b - centre)
+			return da.length() - da.normalized().dot(fwd) * 0.6 \
+				< db.length() - db.normalized().dot(fwd) * 0.6)
 		for coord in chunks.keys():
-			if maxi(absi(coord.x - centre.x), absi(coord.y - centre.y)) > CHUNK_RADIUS + 1:
+			var sleeping := PerfRef.chunk_sleeping(coord, centre,
+				render_chunks)
+			var wanted := PerfRef.chunk_wanted(coord, centre,
+				render_chunks)
+			if not wanted and not sleeping:
 				chunks[coord].node.queue_free()
 				chunks.erase(coord)
-	# LOD refresh queue (time-sliced: one rebuild per frame).
+				chunk_stats.unloaded += 1
+			elif bool(chunks[coord].get("sleeping", false)) != sleeping:
+				_set_chunk_sleeping(coord, sleeping)
+	# LOD refresh queue (time-sliced, budget-shared with generation).
 	_lod_timer -= delta
 	if _lod_timer <= 0.0:
 		_lod_timer = 0.5
 		var pc := _chunk_of(player.position)
 		for coord in chunks:
-			var want := Terrain.lod_for_distance(maxi(absi(coord.x - pc.x), absi(coord.y - pc.y)))
-			if chunks[coord].get("lod", -1) != want and not coord in _lod_queue:
+			if bool(chunks[coord].get("sleeping", false)):
+				continue
+			var want := PerfRef.lod_for_ring(
+				PerfRef.chunk_ring(coord, pc))
+			if chunks[coord].get("lod", -1) != want \
+					and not coord in _lod_queue:
 				_lod_queue.append(coord)
-	if not _lod_queue.is_empty() and _chunk_queue.is_empty():
+	var built := 0
+	while not _chunk_queue.is_empty() and built < 2:
+		if not _chunk_budget.can_afford():
+			_chunk_budget.note_deferred()
+			break
+		var coord: Vector2i = _chunk_queue[0]
+		if chunks.has(coord):
+			_chunk_queue.pop_front()
+			continue
+		var t0 := Time.get_ticks_usec()
+		_chunk_queue.pop_front()
+		_generate_chunk(coord)
+		_chunk_budget.record((Time.get_ticks_usec() - t0) / 1000.0)
+		chunk_stats.gen_ms_ema = _chunk_budget.ema_ms
+		built += 1
+	if built == 0 and not _lod_queue.is_empty() \
+			and _chunk_budget.can_afford():
 		var lc: Vector2i = _lod_queue.pop_front()
-		if chunks.has(lc):
+		if chunks.has(lc) and not bool(chunks[lc].get("sleeping", false)):
 			var pc2 := _chunk_of(player.position)
-			var want2 := Terrain.lod_for_distance(maxi(absi(lc.x - pc2.x), absi(lc.y - pc2.y)))
+			var want2 := PerfRef.lod_for_ring(PerfRef.chunk_ring(lc, pc2))
 			if chunks[lc].get("lod", -1) != want2:
+				var t1 := Time.get_ticks_usec()
 				var old = chunks[lc].get("terrain")
 				if old and is_instance_valid(old):
+					# Hide before queue_free: the replacement is added
+					# this frame, queue_free lands next frame, and the
+					# overlap frame double-draws the chunk (z-fight flash).
+					old.visible = false
 					old.queue_free()
 				var mi := Terrain.build_chunk(lc, want2)
 				mi.position -= chunks[lc].node.position
@@ -1705,21 +1800,59 @@ func _update_chunks(delta: float) -> void:
 				chunks[lc].terrain = mi
 				var old_detail = chunks[lc].get("detail")
 				if old_detail and is_instance_valid(old_detail):
+					old_detail.visible = false
 					old_detail.queue_free()
 				var detail2 := Terrain.build_ground_detail(lc, want2)
 				detail2.position -= chunks[lc].node.position
-				chunks[lc].node.add_child(detail2)
+				if PerfRef.scatter_layers(want2).detail:
+					chunks[lc].node.add_child(detail2)
 				chunks[lc].detail = detail2
 				chunks[lc].lod = want2
-	var budget := 1
-	while budget > 0 and not _chunk_queue.is_empty():
-		var coord: Vector2i = _chunk_queue.pop_front()
-		if not chunks.has(coord):
-			_generate_chunk(coord)
-			budget -= 1
+				chunk_stats.lod_rebuilds += 1
+				_chunk_budget.record(
+					(Time.get_ticks_usec() - t1) / 1000.0)
+	# Random tick (Minecraft analogue): sample a few loaded chunks at
+	# 2 Hz for ambient rolls instead of touching every chunk/system.
+	_random_tick_timer -= delta
+	if _random_tick_timer <= 0.0:
+		_random_tick_timer = 0.5
+		var sampled := PerfRef.random_tick_sample(
+			chunks.keys(), 8, _random_tick_rng)
+		chunk_stats.random_ticks += sampled.size()
+		if particle_density > 0.05:
+			for coord in sampled:
+				if _random_tick_rng.randf() < 0.18 \
+						and not bool(chunks[coord].get("sleeping", false)):
+					var c: Vector3 = chunks[coord].node.position
+					if c.distance_to(player.position) < 65.0:
+						_burst(c + Vector3(
+							_random_tick_rng.randf_range(-14, 14),
+							2.2, _random_tick_rng.randf_range(-14, 14)),
+							Color(0.55, 0.8, 0.4))
 
 
-func _multimesh(parent: Node, mesh: Mesh, transforms: Array) -> void:
+## Sleep ring: terrain stays as horizon silhouette; scatter, detail
+## and ruins hide (draws + shadow pass), colliders already only query
+## the 3x3 around an actor, and no LOD rebuilds run while asleep.
+func _set_chunk_sleeping(coord: Vector2i, sleeping: bool) -> void:
+	var chunk: Dictionary = chunks[coord]
+	chunk.sleeping = sleeping
+	var scatter = chunk.get("scatter_root")
+	if scatter and is_instance_valid(scatter):
+		scatter.visible = not sleeping
+	var detail = chunk.get("detail")
+	if detail and is_instance_valid(detail) and detail.get_parent():
+		detail.visible = not sleeping
+	var n := 0
+	for c in chunks:
+		if bool(chunks[c].get("sleeping", false)):
+			n += 1
+	chunk_stats.sleeping = n
+
+
+func _multimesh(parent: Node, mesh: Mesh, transforms: Array,
+		vis_range: float = 0.0, cast_shadow: bool = true,
+		chunk_aabb: bool = false) -> void:
 	if transforms.is_empty():
 		return
 	var mm := MultiMesh.new()
@@ -1730,7 +1863,25 @@ func _multimesh(parent: Node, mesh: Mesh, transforms: Array) -> void:
 		mm.set_instance_transform(i, transforms[i])
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
+	# B3 culling: explicit chunk AABB (frustum), visibility range
+	# (distance), shadow opt-out for small/far scatter.
+	if chunk_aabb:
+		mmi.custom_aabb = AABB(Vector3(-22, -12, -22), Vector3(44, 34, 44))
+	if vis_range > 0.0:
+		mmi.visibility_range_end = vis_range
+		mmi.visibility_range_end_margin = 10.0
+	if not cast_shadow:
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mmi)
+
+
+## True inside an authored floor zone (floors 2/3 pads at 700/1400 on +X):
+## chunk scatter/spawns stay out so the zone theme owns the ground.
+func _in_floor_zone(pos: Vector3, radius := 74.0) -> bool:
+	var fx := roundf(pos.x / FLOOR_OFFSET)
+	if fx < 1.0 or fx > 2.0:
+		return false
+	return Vector2(pos.x - fx * FLOOR_OFFSET, pos.z).length() < radius
 
 
 func _generate_chunk(coord: Vector2i) -> void:
@@ -1738,13 +1889,19 @@ func _generate_chunk(coord: Vector2i) -> void:
 	var root := Node3D.new()
 	root.position = centre
 	add_child(root)
-	var chunk := {"node": root, "colliders": []}
+	var scatter_root := Node3D.new()
+	scatter_root.name = "Scatter"
+	root.add_child(scatter_root)
+	var chunk := {"node": root, "colliders": [], "sleeping": false,
+		"scatter_root": scatter_root}
 	chunks[coord] = chunk
+	chunk_stats.generated += 1
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(coord) * 2654435761 % 2147483647
 	var biome := _biome_at(centre)
 	var pc := _chunk_of(player.position)
-	var lod := Terrain.lod_for_distance(maxi(absi(coord.x - pc.x), absi(coord.y - pc.y)))
+	var lod := PerfRef.lod_for_ring(PerfRef.chunk_ring(coord, pc))
+	var layers := PerfRef.scatter_layers(lod)
 	var terrain_mi := Terrain.build_chunk(coord, lod)
 	terrain_mi.position -= centre
 	root.add_child(terrain_mi)
@@ -1752,7 +1909,8 @@ func _generate_chunk(coord: Vector2i) -> void:
 	chunk.lod = lod
 	var detail := Terrain.build_ground_detail(coord, lod)
 	detail.position -= centre
-	root.add_child(detail)
+	if layers.detail and not _in_floor_zone(centre):
+		root.add_child(detail)
 	chunk.detail = detail
 	var dist_town := centre.length()
 	var trunk_tf: Array = []
@@ -1761,7 +1919,7 @@ func _generate_chunk(coord: Vector2i) -> void:
 	var tuft_tf: Array = []
 	var flower_tf: Array = []
 	# Slope-aware scatter on terrain height (pads/roads/river excluded).
-	if centre.length() > 78.0:
+	if centre.length() > 78.0 and not _in_floor_zone(centre):
 		var pts := Terrain.chunk_scatter_points(coord, rng)
 		for wp in pts.trees:
 			var lp: Vector3 = wp - centre
@@ -1769,24 +1927,31 @@ func _generate_chunk(coord: Vector2i) -> void:
 			trunk_tf.append(Transform3D(Basis.IDENTITY.scaled(Vector3(ts, ts, ts)), lp + Vector3(0, 1.1 * ts, 0)))
 			canopy_tf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(ts, ts * 1.25, ts)), lp + Vector3(0, 3.3 * ts, 0)))
 			chunk.colliders.append({"pos": wp, "radius": 0.7})
-		for wp in pts.rocks:
+		for wp in (pts.rocks if layers.rock else []):
 			var lp2: Vector3 = wp - centre + Vector3(0, 0.25, 0)
 			var rs := rng.randf_range(0.5, 1.6)
 			rock_tf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(rs, rs * 0.7, rs)), lp2))
 			if rs > 0.9:
 				chunk.colliders.append({"pos": wp, "radius": 0.8 * rs})
-		for wp in pts.tufts:
+		for wp in (pts.tufts if layers.tuft else []):
 			var gs := rng.randf_range(0.7, 1.6)
 			tuft_tf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * gs), wp - centre + Vector3(0, 0.32, 0)))
-		for wp in pts.flowers:
+		for wp in (pts.flowers if layers.flower else []):
 			flower_tf.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.16), wp - centre + Vector3(0, 0.42, 0)))
+	# B3 compact scatter storage: 5 floats/tree in a PackedFloat32Array
+	# (20 B/instance) kept on the chunk instead of Transform3D dicts.
+	var packed_items: Array = []
+	for tf in canopy_tf:
+		packed_items.append([tf.origin, 0.0, tf.basis.get_scale().x])
+	chunk.scatter_packed = PerfRef.pack_scatter(packed_items)
 	var trunk_mesh := CylinderMesh.new()
 	trunk_mesh.top_radius = 0.16
 	trunk_mesh.bottom_radius = 0.26
 	trunk_mesh.height = 2.2
 	trunk_mesh.radial_segments = 6
 	trunk_mesh.material = WV.bark_material()
-	_multimesh(root, trunk_mesh, trunk_tf)
+	_multimesh(scatter_root, trunk_mesh, trunk_tf,
+		PerfRef.scatter_vis_range("trunk"), lod == 0, true)
 	var canopy_mesh := SphereMesh.new()
 	canopy_mesh.radius = 1.55
 	canopy_mesh.height = 3.1
@@ -1798,28 +1963,32 @@ func _generate_chunk(coord: Vector2i) -> void:
 	for tf in canopy_tf:
 		canopy_all.append(Transform3D(tf.basis.scaled(Vector3(0.62, 0.62, 0.62)),
 			tf.origin + Vector3(0.5, 1.15, 0.3)))
-	_multimesh(root, canopy_mesh, canopy_all)
+	_multimesh(scatter_root, canopy_mesh, canopy_all,
+		PerfRef.scatter_vis_range("canopy"), lod == 0, true)
 	var rock_mesh := SphereMesh.new()
 	rock_mesh.radius = 0.9
 	rock_mesh.height = 1.8
 	rock_mesh.radial_segments = 7
 	rock_mesh.rings = 4
 	rock_mesh.material = WV.rock_material()
-	_multimesh(root, rock_mesh, rock_tf)
+	_multimesh(scatter_root, rock_mesh, rock_tf,
+		PerfRef.scatter_vis_range("rock"), false, true)
 	var tuft_mesh := CylinderMesh.new()
 	tuft_mesh.top_radius = 0.02
 	tuft_mesh.bottom_radius = 0.3
 	tuft_mesh.height = 0.8
 	tuft_mesh.radial_segments = 5
 	tuft_mesh.material = WV.leaf_material(biome.tree.lightened(0.08))
-	_multimesh(root, tuft_mesh, tuft_tf)
+	_multimesh(scatter_root, tuft_mesh, tuft_tf,
+		PerfRef.scatter_vis_range("tuft"), false, true)
 	var flower_mesh := SphereMesh.new()
 	flower_mesh.radius = 1.0
 	flower_mesh.height = 2.0
 	flower_mesh.radial_segments = 6
 	flower_mesh.rings = 3
 	flower_mesh.material = _emissive(Color(0.95, 0.6, 0.8), 0.7)
-	_multimesh(root, flower_mesh, flower_tf)
+	_multimesh(scatter_root, flower_mesh, flower_tf,
+		PerfRef.scatter_vis_range("flower"), false, true)
 	# Occasional ruins / crystal landmark.
 	var roll := rng.randf()
 	if roll < 0.14:
@@ -1827,28 +1996,28 @@ func _generate_chunk(coord: Vector2i) -> void:
 			var lp := Vector3(rng.randf_range(-12, 12), 0, rng.randf_range(-12, 12))
 			lp.y = Terrain.height(centre.x + lp.x, centre.z + lp.z)
 			var h := rng.randf_range(2.5, 5.5)
-			_box(root, lp + Vector3(0, h / 2.0, 0), Vector3(1.1, h, 1.1),
+			_box(scatter_root, lp + Vector3(0, h / 2.0, 0), Vector3(1.1, h, 1.1),
 				Color(0.55, 0.53, 0.5))
 			chunk.colliders.append({"pos": centre + lp, "radius": 0.85})
 	elif roll < 0.26:
 		var lp := Vector3(rng.randf_range(-12, 12), 1.3, rng.randf_range(-12, 12))
 		lp.y = Terrain.height(centre.x + lp.x, centre.z + lp.z) + 1.3
-		var crystal := _sphere(root, lp, 1.0, Color.WHITE)
+		var crystal := _sphere(scatter_root, lp, 1.0, Color.WHITE)
 		crystal.scale = Vector3(0.55, 1.7, 0.55)
 		crystal.rotation.z = 0.35
-		crystal.mesh.material = _emissive(Color(0.4, 0.85, 1.0), 1.8)
+		crystal.material_override = _emissive(Color(0.4, 0.85, 1.0), 1.8)
 		chunk.colliders.append({"pos": centre + Vector3(lp.x, 0, lp.z), "radius": 0.8})
-	if dist_town > 90.0 and rng.randf() < 0.22 and not _village_anchor_near(centre, 30.0):
+	if dist_town > 90.0 and not _in_floor_zone(centre) and rng.randf() < 0.22 and not _village_anchor_near(centre, 30.0):
 		for gi in rng.randi_range(2, 3):
 			_spawn_goblin(centre + Vector3(rng.randf_range(-9, 9), 0,
 				rng.randf_range(-9, 9)))
 	# Animals roam the wilds (capped; despawn when far).
-	if dist_town > 70.0 and animals.size() < 14 and rng.randf() < 0.5:
+	if dist_town > 70.0 and not _in_floor_zone(centre) and animals.size() < 14 and rng.randf() < 0.5:
 		var data: Dictionary = ANIMAL_DATA[rng.randi_range(0, ANIMAL_DATA.size() - 1)]
 		_spawn_animal(data, centre + Vector3(rng.randf_range(-12, 12),
 			9.0 if data.get("bird", false) else 0.0, rng.randf_range(-12, 12)))
 	# Wild enemies in the open world (capped, despawn when far; villages safe).
-	if dist_town > 105.0 and not _village_anchor_near(centre, 25.0) and rng.randf() < 0.6:
+	if dist_town > 105.0 and not _in_floor_zone(centre) and not _village_anchor_near(centre, 25.0) and rng.randf() < 0.6:
 		var wild := 0
 		for e in enemies:
 			if e.get("wild", false):
@@ -1865,7 +2034,7 @@ func _floor_palette(n: int) -> Dictionary:
 	var palettes := [
 		{"ground": Color(0.13, 0.32, 0.13), "tree": Color(0.16, 0.42, 0.2), "name": "Verdant Town"},
 		{"ground": Color(0.38, 0.27, 0.14), "tree": Color(0.72, 0.36, 0.14), "name": "Amber Wilds"},
-		{"ground": Color(0.55, 0.58, 0.62), "tree": Color(0.8, 0.85, 0.9), "name": "Frostreach"},
+		{"ground": Color(0.88, 0.91, 0.96), "tree": Color(0.16, 0.34, 0.30), "name": "Frostreach"},
 		{"ground": Color(0.5, 0.4, 0.24), "tree": Color(0.35, 0.5, 0.25), "name": "Sunscar Dunes"},
 		{"ground": Color(0.28, 0.22, 0.4), "tree": Color(0.45, 0.32, 0.68), "name": "Arcane Heights"},
 	]
@@ -1882,12 +2051,15 @@ func _build_floor_zone(n: int) -> Dictionary:
 	add_child(root)
 	# Terrain pad at floor offset is flat y=0.
 	_box(root, Vector3(0, 0.03, -8), Vector3(5, 0.06, 92), Color(0.42, 0.34, 0.23))
+	# Lane W1: floors 2/3 get authored dressing (floor_zones.gd) instead
+	# of the generic tree/crystal scatter below.
+	var authored := n in [2, 3]
 	# Trees / rocks / crystals dressing.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 9000 + n * 777
 	var trunk_tf: Array = []
 	var canopy_tf: Array = []
-	for i in 46:
+	for i in (0 if authored else 46):
 		var a := rng.randf() * TAU
 		var r := rng.randf_range(14.0, 56.0)
 		var lp := Vector3(cos(a) * r, 0, sin(a) * r)
@@ -1913,18 +2085,24 @@ func _build_floor_zone(n: int) -> Dictionary:
 	canopy_mesh.rings = 5
 	canopy_mesh.material = _mat(palette.tree)
 	_multimesh(root, canopy_mesh, canopy_tf)
-	for i in 8:
+	for i in (0 if authored else 8):
 		var a := rng.randf() * TAU
 		var lp := Vector3(cos(a) * rng.randf_range(18, 52), 1.2, sin(a) * rng.randf_range(18, 52))
 		var crystal := _sphere(root, lp, 1.0, Color.WHITE)
 		crystal.scale = Vector3(0.5, 1.8, 0.5)
 		crystal.rotation.z = rng.randf_range(-0.4, 0.4)
-		crystal.mesh.material = _emissive(Color(0.45, 0.8, 1.0), 1.6)
+		crystal.material_override = _emissive(Color(0.45, 0.8, 1.0), 1.6)
 	# Two enterable houses + gate + return portal.
-	_build_house("House", centre + Vector3(-18, 0, 26), 0.6,
+	var house_names := {2: ["Canyon Rest Lodge", "Acacia Rest House"],
+		3: ["Lookout Cabin", "Frostreach Shelter"]}
+	var hn: Array = house_names.get(n, ["House", "Rest House"])
+	_build_house(hn[0], centre + Vector3(-18, 0, 26), 0.6,
 		Color(0.78, 0.68, 0.54), palette.tree.darkened(0.25))
-	_build_house("Rest House", centre + Vector3(18, 0, 26), -0.6,
+	_build_house(hn[1], centre + Vector3(18, 0, 26), -0.6,
 		Color(0.72, 0.64, 0.5), Color(0.4, 0.22, 0.18))
+	if authored:
+		var dressing: Dictionary = FloorZonesRef.build_dressing(root, n, centre)
+		colliders.append_array(dressing.get("colliders", []))
 	var gate_pos := centre + Vector3(0, 0, -50)
 	_box(root, Vector3(-3.4, 3.2, -50), Vector3(1.2, 6.4, 1.2), Color(0.42, 0.42, 0.48))
 	_box(root, Vector3(3.4, 3.2, -50), Vector3(1.2, 6.4, 1.2), Color(0.42, 0.42, 0.48))
@@ -1933,12 +2111,14 @@ func _build_floor_zone(n: int) -> Dictionary:
 	colliders.append({"pos": gate_pos + Vector3(3.4, 0, 0), "radius": 0.8})
 	var portal := _box(root, Vector3(0, 3.0, -50), Vector3(5.6, 6.0, 0.25),
 		Color(0.5, 0.18, 0.16, 0.4))
-	(portal.mesh.material as StandardMaterial3D).transparency = \
+	(portal.material_override as StandardMaterial3D).transparency = \
 		BaseMaterial3D.TRANSPARENCY_ALPHA
-	(portal.mesh.material as StandardMaterial3D).shading_mode = \
+	(portal.material_override as StandardMaterial3D).shading_mode = \
 		BaseMaterial3D.SHADING_MODE_UNSHADED
 	var sign_node := Label3D.new()
-	sign_node.text = "GATE TO FLOOR %d\nDefeat the Floor Boss to open" % (n + 1)
+	sign_node.text = ("GATE TO FLOOR %d\nDefeat %s to open" % [n + 1,
+		FloorZonesRef.boss_def(n).name]) if n in [2, 3] else \
+		"GATE TO FLOOR %d\nDefeat the Floor Boss to open" % (n + 1)
 	sign_node.font_size = 64
 	sign_node.pixel_size = 0.01
 	sign_node.modulate = Color(1.0, 0.92, 0.75)
@@ -1950,12 +2130,12 @@ func _build_floor_zone(n: int) -> Dictionary:
 	# Return portal to town.
 	var ret := _box(root, Vector3(10, 2.2, 38), Vector3(3.2, 4.4, 0.25),
 		Color(0.3, 0.8, 0.55, 0.45))
-	(ret.mesh.material as StandardMaterial3D).transparency = \
+	(ret.material_override as StandardMaterial3D).transparency = \
 		BaseMaterial3D.TRANSPARENCY_ALPHA
-	(ret.mesh.material as StandardMaterial3D).shading_mode = \
+	(ret.material_override as StandardMaterial3D).shading_mode = \
 		BaseMaterial3D.SHADING_MODE_UNSHADED
 	var ret_sign := Label3D.new()
-	ret_sign.text = "RETURN TO TOWN"
+	ret_sign.text = "RETURN TO FLOOR %d" % (n - 1)
 	ret_sign.font_size = 56
 	ret_sign.pixel_size = 0.009
 	ret_sign.modulate = Color(0.85, 1.0, 0.9)
@@ -1983,7 +2163,7 @@ func _build_floor_zone(n: int) -> Dictionary:
 func _clear_enemies() -> void:
 	var keep: Array = []
 	for e in enemies:
-		if e.has("villain"):
+		if e.has("villain") and not e.get("floor_boss", false):
 			keep.append(e)
 			continue
 		if is_instance_valid(e.node):
@@ -2015,18 +2195,36 @@ func _enter_floor(n: int) -> void:
 	else:
 		portal_pos = zone.portal_pos
 		_set_portal_visual(zone.portal_node, portal_open)
-		if n == 2:
-			# Lane N2 Amber Wilds fauna (hyenas feed sq2 kill objective).
-			# Spawned on entry, not zone build: animals despawn >150 m,
-			# so re-entry must be able to restock the preview zone.
-			var fauna_live := false
+		# Lane W1 fauna restock per species (floors 2/3): animals despawn
+		# >150 m and quest kills thin the herds, so top each species back
+		# up to its plan count on entry — never duplicate a full herd.
+		if n in [2, 3]:
+			var live_counts := {}
 			for animal in animals:
-				if animal.data.has("id"):
-					fauna_live = true
-					break
-			if not fauna_live:
-				for spec in ContentPackRef.fauna_spawn_plan(zone.center):
+				var sid := str(animal.data.get("id", ""))
+				if sid != "":
+					live_counts[sid] = int(live_counts.get(sid, 0)) + 1
+			var spawned_counts := {}
+			for spec in FloorZonesRef.fauna_plan(n, zone.center):
+				var sid2 := str(spec.data.id)
+				var have := int(live_counts.get(sid2, 0)) \
+					+ int(spawned_counts.get(sid2, 0))
+				var target := int(FloorZonesRef.fauna_targets(n).get(sid2, 0))
+				if have < target:
 					_spawn_animal(spec.data, spec.pos)
+					spawned_counts[sid2] = int(spawned_counts.get(sid2, 0)) + 1
+			# Sahra guards the Floor 2 gate road (quest + bounty target):
+			# if she fell before the quest was taken, she re-crowns herself
+			# on re-entry so the objective can never soft-lock.
+			if n == 2:
+				var sahra_live := false
+				for e in enemies:
+					if e.has("villain") and str(e.villain.id) == "sahra_dust_crowned":
+						sahra_live = true
+						break
+				if not sahra_live:
+					_spawn_villain(ContentPackRef.mini_boss("sahra_dust_crowned"),
+						zone.center + Vector3(-28, 0, -18))
 		var mult := 1.0 + float(n - 1) * 0.55
 		for i in 9:
 			var a := randf() * TAU
@@ -2034,7 +2232,14 @@ func _enter_floor(n: int) -> void:
 				sin(a) * randf_range(16, 44) - 8.0), mult, false)
 	if not portal_open:
 		var boss_pos: Vector3 = Vector3(0, 0, -60) if n == 1 else zone.center + Vector3(0, 0, -42)
-		_spawn_enemy(true, boss_pos, 1.0 + float(n - 1) * 0.6, false)
+		if n in [2, 3]:
+			# Named Floor Boss (villain-shaped, tagged floor_boss so its
+			# death opens the portal — see _kill_enemy).
+			var fboss := _spawn_villain(FloorZonesRef.boss_def(n), boss_pos)
+			fboss["floor_boss"] = true
+			fboss["home"] = boss_pos
+		else:
+			_spawn_enemy(true, boss_pos, 1.0 + float(n - 1) * 0.6, false)
 	_update_objective()
 	_update_hud()
 	var theme: Dictionary = BBFloorThemesRef.theme_for_floor(n)
@@ -2047,19 +2252,21 @@ func _enter_floor(n: int) -> void:
 
 
 func _set_portal_visual(node: MeshInstance3D, open: bool) -> void:
-	if node and node.mesh and node.mesh.material:
-		(node.mesh.material as StandardMaterial3D).albedo_color = \
+	if node and node.mesh and node.material_override:
+		(node.material_override as StandardMaterial3D).albedo_color = \
 			Color(0.35, 0.85, 1.0, 0.55) if open else Color(0.5, 0.18, 0.16, 0.4)
 
 
 func _update_objective() -> void:
 	# SINGLE SOURCE for objective banner + quest tracker + compass.
-	if _onboard_stage == 0:
+	# Onboarding is a Floor 1 objective; a rusher on Floor 2/3 gets the
+	# floor quest chain instead of a blacksmith marker 700 m away.
+	if floor_num == 1 and _onboard_stage == 0:
 		_objective_title = "First Steps"
 		_objective_text = "Talk to the blacksmith at the anvil [E]"
 		_objective_pos = BLACKSMITH_POS
 		return
-	if _onboard_stage == 1:
+	if floor_num == 1 and _onboard_stage == 1:
 		_objective_title = "First Steps"
 		_objective_text = "Defeat starter skeletons in the town field (%d/3)" % _onboard_kills
 		_objective_pos = Vector3(0, 0, -24)
@@ -2069,6 +2276,26 @@ func _update_objective() -> void:
 		_objective_text = "Enter the gate to Floor %d [E]" % (floor_num + 1)
 		_objective_pos = portal_pos
 		return
+	# Lane W1: on floors 2/3 the floor quest chain is the objective —
+	# never point the tracker back at a Floor 1 quest 700 m away.
+	if floor_num in [2, 3] and quests:
+		for qid in FloorZonesRef.quest_ids_for_floor(floor_num):
+			var qstate: String = quests.state_of(qid)
+			if qstate in ["available", "active", "complete"]:
+				var qdef: Dictionary = quests.quest_def(qid)
+				_objective_title = str(qdef.title)
+				if qstate == "available":
+					_objective_text = "Speak to %s [E]" % qdef.giver
+					_objective_pos = qdef.giver_pos
+				elif qstate == "complete":
+					_objective_text = "Return to %s [E]" % qdef.giver
+					_objective_pos = qdef.giver_pos
+				else:
+					_objective_pos = quests.objective_pos(qid)
+					_objective_text = quests.current_objective_label(qid)
+					if _objective_text == "":
+						_objective_text = str(qdef.title)
+				return
 	if quests and quests.has_method("tracker_lines"):
 		var lines: Array = quests.tracker_lines(
 			player.position if player else Vector3.ZERO, 1)
@@ -2132,6 +2359,13 @@ func _drop_loot(pos: Vector3, enemy: Dictionary) -> Dictionary:
 		_spawn_loot(pos + Vector3(randf_range(-1.4, 1.4), 0, randf_range(-1.4, 1.4)),
 			"potion", 55)
 		items.append("Potion")
+	if randf() < 0.35:  # Lane W2: pouch ammo drops from the fallen
+		var drop_id := "knife" if randf() < 0.55 else "shuriken"
+		var drop_n := randi_range(2, 4)
+		BBWeaponsArmourRef.add_ammo_drop(w2_state, drop_id, drop_n)
+		items.append("%s x%d" % [BBWeaponsArmourRef.throwable_def(drop_id).name,
+			drop_n])
+		_w2_refresh_hud()
 	_play_sfx("loot_drop")
 	return {"gold": gold_amount, "items": items}  # Lane U3 battle results
 
@@ -2155,10 +2389,10 @@ func _spawn_loot(pos: Vector3, kind: String, amount: int) -> void:
 			coin.rotation = Vector3(PI / 2.0 + randf_range(-0.4, 0.4), randf() * TAU, 0)
 			node.add_child(coin)
 	elif kind == "gem":
-		var gem := _sphere(node, Vector3.ZERO, 0.34, Color.WHITE)
+		var gem := _sphere(node, Vector3.ZERO, 0.24, Color.WHITE)
 		gem.scale = Vector3(0.72, 1.55, 0.72)
-		gem.mesh.material = _emissive(Color(0.25, 0.95, 0.55), 1.9)
-		_glow_sprite(node, Vector3.ZERO, Color(0.4, 1.0, 0.65, 0.75),
+		gem.material_override = _emissive(Color(0.25, 0.95, 0.55), 1.05)
+		_glow_sprite(node, Vector3.ZERO, Color(0.4, 1.0, 0.65, 0.38),
 			"res://assets/vfx/light_01.png", 1.7)
 	elif kind == "meat":
 		var haunch := _sphere(node, Vector3.ZERO, 0.36, Color(0.72, 0.32, 0.28))
@@ -2276,7 +2510,7 @@ func _spawn_xp_orbs(pos: Vector3, total: int) -> void:
 		add_child(node)
 		var orb := _sphere(node, Vector3.ZERO, 0.17, Color.WHITE)
 		orb.scale = Vector3(0.8, 1.35, 0.8)
-		orb.mesh.material = _emissive(Color(0.55, 0.9, 1.0), 2.2)
+		orb.material_override = _emissive(Color(0.55, 0.9, 1.0), 2.2)
 		_glow_sprite(node, Vector3.ZERO, Color(0.6, 0.9, 1.0, 0.8),
 			"res://assets/vfx/light_01.png", 1.15)
 		xp_orbs.append({"node": node, "amount": per + (remainder if i == 0 else 0),
@@ -2494,7 +2728,7 @@ func _nearest_interact() -> Dictionary:
 	if floor_num > 1 and floor_zones.has(floor_num):
 		var d_ret: float = player.position.distance_to(floor_zones[floor_num].return_pos)
 		if d_ret < 3.6:
-			best = {"kind": "return", "prompt": "[E] Return to Floor 1 town"}
+			best = {"kind": "return", "prompt": "[E] Return to Floor %d" % (floor_num - 1)}
 	# Lane U1: campfire cooking + Tavern inn bed.
 	if survival and not mounted and climbing.is_empty():
 		var fire: Dictionary = survival.nearest_campfire(player.position, 3.6)
@@ -2826,10 +3060,12 @@ func _interact() -> void:
 				_play_sfx("levelup", 0.65)
 				_enter_floor(floor_num + 1)
 			else:
-				_show_message("The gate is sealed. Defeat the Floor %d Boss to open it." % floor_num)
+				_show_message("The gate is sealed. Defeat %s to open it." % (
+				FloorZonesRef.boss_def(floor_num).name if floor_num in [2, 3]
+				else "the Floor %d Boss" % floor_num))
 		"return":
 			_play_sfx("levelup", 0.65)
-			_enter_floor(1)
+			_enter_floor(maxi(1, floor_num - 1))
 		"plaque":
 			lore_open = true
 			lore_label.text = "%s\n\n%s\n\n[E] Close" % [
@@ -3022,6 +3258,11 @@ func _spawn_dungeon_boss() -> void:
 	dungeon.boss_spawned = true
 	var mult := 2.6 * (1.0 + 0.6 * float(floor_num - 1))
 	var boss := _spawn_enemy(true, dungeon.boss_spawn_pos(), mult, true)
+	# Lane W3 QA balance: _spawn_enemy couples HP+damage to one mult, so
+	# 2.6x gave 884 HP and 59.8 dmg/hit = 54% of a L1 knight's 110 HP
+	# (two hits = death, vs floor boss 23). Keep the HP wall, soften the
+	# hit to ~37 on floor 1 (still the hardest single hit in the game).
+	boss.damage *= 0.62
 	boss["dungeon"] = true
 	boss["dungeon_boss"] = true
 	boss["home"] = dungeon.boss_spawn_pos()
@@ -3117,6 +3358,12 @@ const WEAPON_REGISTRY := [
 	{"name": "Crystal Sword", "kind": "sword", "code": "crystal_sword"},
 	{"name": "War Hammer", "kind": "axe", "code": "war_hammer"},
 	{"name": "Ornate Bow", "kind": "bow", "code": "ornate_bow"},
+	{"name": "Crimson Rapier", "kind": "rapier", "code": "crimson_rapier"},
+	{"name": "Oathkeeper Mace", "kind": "mace", "code": "oathkeeper_mace"},
+	{"name": "Gale Glaive", "kind": "glaive", "code": "gale_glaive"},
+	{"name": "Frostbrand Scythe", "kind": "scythe", "code": "frostbrand_scythe"},
+	{"name": "Sunspire Crossbow", "kind": "crossbow", "code": "sunspire_crossbow"},
+	{"name": "Thornwood Longbow", "kind": "bow", "code": "thornwood_longbow"},
 ]
 
 const SHIELD_REGISTRY := [
@@ -3125,6 +3372,10 @@ const SHIELD_REGISTRY := [
 	{"name": "Teal Heater Shield", "kind": "code", "code": "heater_shield"},
 	{"name": "Viking Round Shield", "kind": "code", "code": "viking_shield"},
 	{"name": "Spike Shield", "kind": "node", "node": "Spike_Shield"},
+	{"name": "Duelist Buckler", "kind": "code", "code": "buckler"},
+	{"name": "Aurelion Kite Shield", "kind": "code", "code": "kite_shield"},
+	{"name": "Warden Tower Shield", "kind": "code", "code": "tower_shield"},
+	{"name": "Crystal Aegis", "kind": "code", "code": "crystal_aegis"},
 ]
 
 const HELMET_REGISTRY := [
@@ -3154,18 +3405,59 @@ func _current_character() -> Dictionary:
 
 func _apply_character_stats() -> void:
 	var c := _current_character()
-	player_max_hp = c.hp + float(level - 1) * 18.0 + float(skill_mods.get("max_hp_bonus", 0.0))
+	player_max_hp = c.hp + float(level - 1) * 18.0 + float(skill_mods.get("max_hp_bonus", 0.0)) \
+		+ float(w2_mods.get("max_hp", 0.0))  # W2 armour set bonus
 	player_hp = minf(player_hp, player_max_hp)
 	if game_state == "creator":
 		player_hp = player_max_hp
-	mana_max = c.mana + float(skill_mods.get("max_mana_bonus", 0.0))
-	stamina_max = 100.0 + float(skill_mods.get("max_stamina_bonus", 0.0))
+	mana_max = c.mana + float(skill_mods.get("max_mana_bonus", 0.0)) \
+		+ float(w2_mods.get("max_mana", 0.0))
+	stamina_max = 100.0 + float(skill_mods.get("max_stamina_bonus", 0.0)) \
+		+ float(w2_mods.get("max_stamina", 0.0))
 	mana = minf(mana, mana_max)
 	speed_mult = c.speed * _mod("move_speed_mult") \
-		* float(slot_mods.get("move_speed_mult", 1.0))  # V1 sprinting
+		* float(slot_mods.get("move_speed_mult", 1.0)) \
+		* float(w2_mods.get("move_mult", 1.0)) \
+		* float(BBWeaponsArmourRef.shield_stats(_shield_key()).move_mult)
+
+
+## Lane W2: registry key the shield-stat table is keyed by.
+func _shield_key() -> String:
+	var shield: Dictionary = SHIELD_REGISTRY[clampi(appearance.shield, 0,
+		SHIELD_REGISTRY.size() - 1)]
+	if shield.get("kind", "") == "code":
+		return str(shield.code)
+	if shield.get("kind", "") == "node":
+		return str(shield.node)
+	return "none"
+
+
+## Lane W2: recompute armour mods, refresh shell + HUD chip + stats.
+func _w2_refresh() -> void:
+	BBWeaponsArmourRef.ensure_state(w2_state)
+	w2_mods = BBWeaponsArmourRef.mods_for_state(w2_state)
+	if player:
+		var old_shell := player.get_node_or_null("ArmourShell")
+		if old_shell:
+			player.remove_child(old_shell)
+			old_shell.queue_free()
+		var shell := BBWeaponsArmourRef.build_armour_shell(w2_state)
+		if player_model:
+			shell.scale = player_model.scale
+		player.add_child(shell)
+	_apply_character_stats()
+	_w2_refresh_hud()
+
+
+func _w2_refresh_hud() -> void:
+	if w2_hud_label:
+		w2_hud_label.text = BBWeaponsArmourRef.summary_line(w2_state)
 
 
 func _code_weapon(code: String) -> Node3D:
+	var w2_weapon := BBWeaponsArmourRef.build_weapon(code)  # Lane W2
+	if w2_weapon:
+		return w2_weapon
 	var root := Node3D.new()
 	root.rotation.y = PI  # match KayKit sword orientation in handslot.r
 	var steel := Color(0.78, 0.82, 0.88)
@@ -3176,10 +3468,10 @@ func _code_weapon(code: String) -> Node3D:
 			# Glowing red-orange blade, black/red handle, gold_col fittings.
 			var blade := _box(root, Vector3(0, 0.92, 0), Vector3(0.055, 1.18, 0.13), Color.WHITE)
 			var bm := _emissive(Color(1.0, 0.32, 0.1), 2.4)
-			blade.mesh.material = bm
+			blade.material_override = bm
 			glow_mats.append(bm)
 			var tip := _box(root, Vector3(0, 1.56, 0.02), Vector3(0.05, 0.16, 0.11), Color.WHITE)
-			tip.mesh.material = bm
+			tip.material_override = bm
 			tip.rotation.x = 0.35
 			_box(root, Vector3(0, 0.3, 0), Vector3(0.2, 0.06, 0.2), gold_col)
 			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.3, 0.09), dark)
@@ -3189,77 +3481,77 @@ func _code_weapon(code: String) -> Node3D:
 		"ornate_greatsword":
 			var blade := _box(root, Vector3(0, 1.05, 0), Vector3(0.07, 1.45, 0.2), Color.WHITE)
 			var bm := _emissive(Color(0.9, 0.95, 1.0), 1.7)
-			blade.mesh.material = bm
+			blade.material_override = bm
 			glow_mats.append(bm)
 			for side in [-1.0, 1.0]:
 				var wing := _box(root, Vector3(side * 0.24, 0.36, 0),
 					Vector3(0.42, 0.09, 0.12), gold_col)
 				wing.rotation.z = side * 0.45
 			var gem := _sphere(root, Vector3(0, 0.34, 0.1), 0.09, Color.WHITE)
-			gem.mesh.material = _emissive(Color(0.25, 0.55, 1.0), 2.2)
+			gem.material_override = _emissive(Color(0.25, 0.55, 1.0), 2.2)
 			_box(root, Vector3(0, 0.14, 0), Vector3(0.1, 0.34, 0.1), Color(0.3, 0.2, 0.12))
 			_sphere(root, Vector3(0, -0.06, 0), 0.09, gold_col)
 		"rune_shortsword":
 			var blade := _box(root, Vector3(0, 0.78, 0), Vector3(0.06, 0.92, 0.17), Color.WHITE)
 			var bm := _emissive(Color(0.2, 0.85, 0.8), 1.5)
-			blade.mesh.material = bm
+			blade.material_override = bm
 			glow_mats.append(bm)
 			for i in 3:
 				var rune := _box(root, Vector3(0, 0.55 + i * 0.26, 0.09),
 					Vector3(0.05, 0.12, 0.02), Color.WHITE)
-				rune.mesh.material = _emissive(Color(0.7, 1.0, 0.95), 2.6)
+				rune.material_override = _emissive(Color(0.7, 1.0, 0.95), 2.6)
 				rune.rotation.z = 0.5 if i % 2 == 0 else -0.5
 			_box(root, Vector3(0, 0.3, 0), Vector3(0.34, 0.07, 0.12), gold_col)
 			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.28, 0.09), Color(0.35, 0.22, 0.12))
 			var pommel := _sphere(root, Vector3(0, -0.05, 0), 0.08, Color.WHITE)
-			pommel.mesh.material = _emissive(Color(0.2, 0.9, 0.85), 2.0)
+			pommel.material_override = _emissive(Color(0.2, 0.9, 0.85), 2.0)
 		"battle_axe":
 			_box(root, Vector3(0, 0.55, 0), Vector3(0.09, 1.25, 0.09), Color(0.4, 0.27, 0.15))
 			for i in 3:
 				_box(root, Vector3(0, 0.08 + i * 0.13, 0), Vector3(0.12, 0.07, 0.12),
 					Color(0.25, 0.16, 0.1))
-			var head := _box(root, Vector3(0, 1.08, 0.24), Vector3(0.07, 0.62, 0.52), steel)
+			var head := _box(root, Vector3(0, 1.08, 0.18), Vector3(0.07, 0.48, 0.36), steel)
 			head.rotation.x = 0.18
-			var edge := _box(root, Vector3(0, 1.08, 0.52), Vector3(0.05, 0.7, 0.1),
+			var edge := _box(root, Vector3(0, 1.08, 0.38), Vector3(0.05, 0.54, 0.08),
 				Color(0.9, 0.93, 0.97))
 			edge.rotation.x = 0.18
 			_box(root, Vector3(0, 1.08, -0.2), Vector3(0.07, 0.34, 0.22), steel)
 			var rune := _box(root, Vector3(0.05, 1.08, 0.26), Vector3(0.02, 0.3, 0.08),
 				Color.WHITE)
-			rune.mesh.material = _emissive(Color(0.55, 0.85, 1.0), 1.8)
+			rune.material_override = _emissive(Color(0.55, 0.85, 1.0), 1.8)
 		"rune_dagger":
 			var blade := _box(root, Vector3(0, 0.62, 0), Vector3(0.05, 0.62, 0.13), Color(0.16, 0.15, 0.2))
 			blade.rotation.x = 0.16
 			var rune := _box(root, Vector3(0, 0.62, 0.075), Vector3(0.03, 0.42, 0.02), Color.WHITE)
-			rune.mesh.material = _emissive(Color(1.0, 0.25, 0.2), 2.4)
-			glow_mats.append(rune.mesh.material)
+			rune.material_override = _emissive(Color(1.0, 0.25, 0.2), 2.4)
+			glow_mats.append(rune.material_override)
 			_box(root, Vector3(0, 0.28, 0), Vector3(0.3, 0.06, 0.1), gold_col)
 			_box(root, Vector3(0, 0.13, 0), Vector3(0.08, 0.26, 0.08), dark)
 		"amethyst_axe":
 			_box(root, Vector3(0, 0.6, 0), Vector3(0.09, 1.4, 0.09), Color(0.3, 0.2, 0.14))
-			var head := _box(root, Vector3(0, 1.18, 0.3), Vector3(0.09, 0.78, 0.62), Color.WHITE)
+			var head := _box(root, Vector3(0, 1.18, 0.22), Vector3(0.09, 0.56, 0.44), Color.WHITE)
 			var hm := _emissive(Color(0.62, 0.35, 0.95), 1.5)
-			head.mesh.material = hm
+			head.material_override = hm
 			glow_mats.append(hm)
-			_box(root, Vector3(0, 1.18, -0.3), Vector3(0.09, 0.6, 0.45), Color.WHITE).mesh.material = hm
+			_box(root, Vector3(0, 1.18, -0.22), Vector3(0.09, 0.46, 0.34), Color.WHITE).material_override = hm
 			_sphere(root, Vector3(0, 1.18, 0), 0.13, gold_col)
 		"dark_rune_sword":
 			_box(root, Vector3(0, 0.95, 0), Vector3(0.06, 1.3, 0.17), Color(0.13, 0.13, 0.18))
 			for i in 4:
 				var rune := _box(root, Vector3(0, 0.55 + i * 0.3, 0.095),
 					Vector3(0.045, 0.15, 0.02), Color.WHITE)
-				rune.mesh.material = _emissive(Color(0.35, 0.7, 1.0), 2.6)
+				rune.material_override = _emissive(Color(0.35, 0.7, 1.0), 2.6)
 				rune.rotation.z = 0.45 if i % 2 == 0 else -0.45
 				if i == 0:
-					glow_mats.append(rune.mesh.material)
+					glow_mats.append(rune.material_override)
 			_box(root, Vector3(0, 0.28, 0), Vector3(0.4, 0.07, 0.12), Color(0.25, 0.25, 0.32))
 			_box(root, Vector3(0, 0.12, 0), Vector3(0.09, 0.3, 0.09), dark)
 		"ember_lance":
 			_box(root, Vector3(0, 0.85, 0), Vector3(0.08, 2.1, 0.08), Color(0.16, 0.12, 0.14))
 			var _blade := _box(root, Vector3(0, 2.05, 0), Vector3(0.06, 0.75, 0.22), Color(0.2, 0.16, 0.2))
 			var core := _sphere(root, Vector3(0, 1.72, 0), 0.14, Color.WHITE)
-			core.mesh.material = _emissive(Color(1.0, 0.35, 0.12), 2.8)
-			glow_mats.append(core.mesh.material)
+			core.material_override = _emissive(Color(1.0, 0.35, 0.12), 2.8)
+			glow_mats.append(core.material_override)
 			for side in [-1.0, 1.0]:
 				var fin := _box(root, Vector3(0, 1.8, side * 0.2), Vector3(0.05, 0.5, 0.2),
 					Color(0.7, 0.18, 0.16))
@@ -3269,8 +3561,8 @@ func _code_weapon(code: String) -> Node3D:
 			var blade := _box(root, Vector3(0, 2.1, 0), Vector3(0.05, 0.7, 0.2), steel)
 			blade.rotation.x = 0.1
 			var gem := _sphere(root, Vector3(0, 1.78, 0), 0.1, Color.WHITE)
-			gem.mesh.material = _emissive(Color(0.45, 0.95, 0.5), 2.0)
-			glow_mats.append(gem.mesh.material)
+			gem.material_override = _emissive(Color(0.45, 0.95, 0.5), 2.0)
+			glow_mats.append(gem.material_override)
 		"tide_repulsor", "umbral_sword", "night_sky", "crystal_sword":
 			var blade_color: Color = {"tide_repulsor": Color(0.35, 0.9, 0.88),
 				"umbral_sword": Color(0.1, 0.1, 0.14),
@@ -3278,23 +3570,23 @@ func _code_weapon(code: String) -> Node3D:
 				"crystal_sword": Color(0.75, 0.95, 1.0)}[code]
 			var blade := _box(root, Vector3(0, 0.98, 0), Vector3(0.06, 1.35, 0.19), Color.WHITE)
 			var bm := _emissive(blade_color, 1.15 if code == "umbral_sword" else 1.9)
-			blade.mesh.material = bm
+			blade.material_override = bm
 			glow_mats.append(bm)
 			var tip := _box(root, Vector3(0, 1.72, 0), Vector3(0.05, 0.18, 0.15), Color.WHITE)
-			tip.mesh.material = bm
+			tip.material_override = bm
 			tip.rotation.x = 0.3
 			_box(root, Vector3(0, 0.3, 0), Vector3(0.42, 0.08, 0.13), gold_col)
 			_box(root, Vector3(0, 0.13, 0), Vector3(0.09, 0.3, 0.09), dark)
 			var gem := _sphere(root, Vector3(0, 0.3, 0.09), 0.07, Color.WHITE)
-			gem.mesh.material = _emissive(blade_color.lightened(0.3), 2.4)
+			gem.material_override = _emissive(blade_color.lightened(0.3), 2.4)
 		"war_hammer":
 			_box(root, Vector3(0, 0.62, 0), Vector3(0.09, 1.45, 0.09), Color(0.4, 0.27, 0.15))
-			_box(root, Vector3(0, 1.32, 0), Vector3(0.34, 0.42, 0.72), steel)
+			_box(root, Vector3(0, 1.32, 0), Vector3(0.3, 0.38, 0.56), steel)
 			for side in [-1.0, 1.0]:
 				_box(root, Vector3(0, 1.32, side * 0.4), Vector3(0.38, 0.46, 0.1), gold_col)
 			var rune := _sphere(root, Vector3(0.19, 1.32, 0), 0.09, Color.WHITE)
-			rune.mesh.material = _emissive(Color(1.0, 0.6, 0.25), 2.0)
-			glow_mats.append(rune.mesh.material)
+			rune.material_override = _emissive(Color(1.0, 0.6, 0.25), 2.0)
+			glow_mats.append(rune.material_override)
 		"ornate_bow":
 			for i in 7:
 				var t := (float(i) / 6.0 - 0.5) * 2.0
@@ -3304,12 +3596,15 @@ func _code_weapon(code: String) -> Node3D:
 			_box(root, Vector3(0, 0.75, -0.22), Vector3(0.025, 1.62, 0.025),
 				Color(0.92, 0.9, 0.85))
 			var gem := _sphere(root, Vector3(0, 0.75, 0.14), 0.09, Color.WHITE)
-			gem.mesh.material = _emissive(Color(0.4, 0.9, 0.95), 2.2)
-			glow_mats.append(gem.mesh.material)
+			gem.material_override = _emissive(Color(0.4, 0.9, 0.95), 2.2)
+			glow_mats.append(gem.material_override)
 	return root
 
 
 func _code_shield(code: String) -> Node3D:
+	var w2_shield := BBWeaponsArmourRef.build_shield(code)  # Lane W2
+	if w2_shield:
+		return w2_shield
 	var root := Node3D.new()
 	match code:
 		"heater_shield":
@@ -3353,6 +3648,7 @@ func _code_shield(code: String) -> Node3D:
 			rm.ring_segments = 8
 			rm.material = _mat(Color(0.62, 0.66, 0.72))
 			rim.mesh = rm
+			rim.rotation.x = PI / 2.0  # B1: rim faces +Z like the disc
 			root.add_child(rim)
 			var boss := _sphere(root, Vector3(0, 0, 0.1), 0.17, Color(0.7, 0.74, 0.8))
 			boss.scale = Vector3(1, 1, 0.65)
@@ -3367,106 +3663,131 @@ func _code_helmet(code: String) -> Node3D:
 		"great_helm":
 			var helm := MeshInstance3D.new()
 			var hm := CylinderMesh.new()
-			hm.top_radius = 0.3
-			hm.bottom_radius = 0.34
-			hm.height = 0.62
+			hm.top_radius = 0.55
+			hm.bottom_radius = 0.6
+			hm.height = 0.95
 			hm.radial_segments = 14
 			hm.material = _mat(steel)
 			helm.mesh = hm
-			helm.position.y = 0.32
+			helm.position.y = 0.42
 			root.add_child(helm)
-			_box(root, Vector3(0, 0.42, 0.32), Vector3(0.42, 0.07, 0.05), Color(0.05, 0.05, 0.07))
-			_box(root, Vector3(0, 0.2, 0.34), Vector3(0.07, 0.36, 0.05), Color(0.05, 0.05, 0.07))
+			_box(root, Vector3(0, 0.52, 0.58), Vector3(0.7, 0.09, 0.05), Color(0.05, 0.05, 0.07))
+			_box(root, Vector3(0, 0.28, 0.6), Vector3(0.09, 0.5, 0.05), Color(0.05, 0.05, 0.07))
 			var band := MeshInstance3D.new()
 			var bm2 := TorusMesh.new()
-			bm2.inner_radius = 0.3
-			bm2.outer_radius = 0.36
+			bm2.inner_radius = 0.54
+			bm2.outer_radius = 0.63
 			bm2.rings = 18
 			bm2.ring_segments = 6
 			bm2.material = _mat(gold_col)
 			band.mesh = bm2
-			band.rotation.x = PI / 2.0
-			band.position.y = 0.6
+			band.position.y = 0.82  # B1: torus ring is XZ; PI/2 stood it vertical
 			root.add_child(band)
-			_box(root, Vector3(0, 0.68, 0), Vector3(0.1, 0.12, 0.55), gold_col)
+			_box(root, Vector3(0, 0.95, 0), Vector3(0.12, 0.16, 0.9), gold_col)
 		"hood":
-			var hood := _sphere(root, Vector3(0, 0.36, -0.05), 0.4, Color(0.24, 0.32, 0.28))
+			var hood := _sphere(root, Vector3(0, 0.5, -0.28), 0.62, Color(0.24, 0.32, 0.28))
 			hood.scale = Vector3(1.0, 1.12, 1.05)
 			var peak := MeshInstance3D.new()
 			var pm := CylinderMesh.new()
 			pm.top_radius = 0.02
-			pm.bottom_radius = 0.3
-			pm.height = 0.55
+			pm.bottom_radius = 0.42
+			pm.height = 0.8
 			pm.radial_segments = 10
 			pm.material = _mat(Color(0.24, 0.32, 0.28))
 			peak.mesh = pm
-			peak.position = Vector3(0, 0.62, -0.22)
+			peak.position = Vector3(0, 0.85, -0.35)
 			peak.rotation.x = 0.65
 			root.add_child(peak)
 		"circlet":
 			var band := MeshInstance3D.new()
 			var bm2 := TorusMesh.new()
-			bm2.inner_radius = 0.27
-			bm2.outer_radius = 0.33
+			bm2.inner_radius = 0.5
+			bm2.outer_radius = 0.58
 			bm2.rings = 20
 			bm2.ring_segments = 6
 			bm2.material = _mat(gold_col)
 			band.mesh = bm2
-			band.rotation.x = PI / 2.0 - 0.18
-			band.position.y = 0.52
+			band.rotation.x = -0.18  # B1: slight tilt only, ring stays horizontal
+			band.position.y = 0.68
 			root.add_child(band)
-			var gem := _sphere(root, Vector3(0, 0.46, 0.31), 0.08, Color.WHITE)
-			gem.mesh.material = _emissive(Color(0.9, 0.25, 0.35), 2.0)
+			var gem := _sphere(root, Vector3(0, 0.6, 0.56), 0.11, Color.WHITE)
+			gem.material_override = _emissive(Color(0.9, 0.25, 0.35), 2.0)
 		"horned_helm":
-			var helm := _sphere(root, Vector3(0, 0.38, 0), 0.36, steel)
-			helm.scale = Vector3(1, 0.92, 1)
+			var helm := _sphere(root, Vector3(0, 0.58, -0.05), 0.6, steel)
+			helm.scale = Vector3(1, 0.82, 1)
 			for side in [-1.0, 1.0]:
 				var horn := MeshInstance3D.new()
 				var hm := CylinderMesh.new()
 				hm.top_radius = 0.015
 				hm.bottom_radius = 0.09
-				hm.height = 0.55
+				hm.height = 0.85
 				hm.radial_segments = 8
 				hm.material = _mat(Color(0.88, 0.82, 0.7))
 				horn.mesh = hm
-				horn.position = Vector3(side * 0.42, 0.52, 0)
+				horn.position = Vector3(side * 0.68, 0.72, 0)
 				horn.rotation.z = side * -1.15
 				root.add_child(horn)
-			_box(root, Vector3(0, 0.34, 0.34), Vector3(0.09, 0.34, 0.05), steel)
+			_box(root, Vector3(0, 0.4, 0.58), Vector3(0.12, 0.5, 0.05), steel)
 		"wizard_hat":
 			var brim := MeshInstance3D.new()
 			var bm3 := CylinderMesh.new()
-			bm3.top_radius = 0.52
-			bm3.bottom_radius = 0.56
+			bm3.top_radius = 0.78
+			bm3.bottom_radius = 0.84
 			bm3.height = 0.07
 			bm3.radial_segments = 18
 			bm3.material = _mat(Color(0.42, 0.3, 0.18))
 			brim.mesh = bm3
-			brim.position.y = 0.52
+			brim.position.y = 0.72
 			root.add_child(brim)
 			var cone := MeshInstance3D.new()
 			var cm2 := CylinderMesh.new()
 			cm2.top_radius = 0.03
-			cm2.bottom_radius = 0.34
-			cm2.height = 0.95
+			cm2.bottom_radius = 0.52
+			cm2.height = 1.25
 			cm2.radial_segments = 14
 			cm2.material = _mat(Color(0.47, 0.34, 0.2))
 			cone.mesh = cm2
-			cone.position = Vector3(0.05, 1.0, -0.05)
+			cone.position = Vector3(0.05, 1.3, -0.05)
 			cone.rotation.z = -0.16
 			root.add_child(cone)
 			var band2 := MeshInstance3D.new()
 			var tm2 := TorusMesh.new()
-			tm2.inner_radius = 0.3
-			tm2.outer_radius = 0.37
+			tm2.inner_radius = 0.48
+			tm2.outer_radius = 0.57
 			tm2.rings = 18
 			tm2.ring_segments = 6
 			tm2.material = _mat(Color(0.25, 0.16, 0.1))
-			band2.mesh = tm2
-			band2.rotation.x = PI / 2.0
-			band2.position.y = 0.6
+			band2.mesh = tm2  # B1: horizontal hat band, no PI/2
+			band2.position.y = 0.82
 			root.add_child(band2)
 	return root
+
+
+## Gear attachment slot by bone name. KayKit handslot.r/l, head and
+## upperarm.* are skeleton BONES, not nodes, so find_child() never
+## found them and every code weapon/shield/helmet/pauldron silently
+## failed to attach (found by Lane W2 test). Create/reuse a
+## BoneAttachment3D on the model's Skeleton3D instead.
+func _gear_slot(bone_name: String) -> Node3D:
+	if not player_model:
+		return null
+	var attach_name := "GearSlot_" + bone_name.replace(".", "_")
+	var existing := player_model.find_child(attach_name, true, false)
+	if existing:
+		return existing
+	var direct := player_model.find_child(bone_name, true, false)
+	if direct and direct is Node3D and not (direct is MeshInstance3D):
+		return direct
+	var skeletons := player_model.find_children("*", "Skeleton3D", true, false)
+	for sk in skeletons:
+		var skeleton := sk as Skeleton3D
+		if skeleton.find_bone(bone_name) >= 0:
+			var attach := BoneAttachment3D.new()
+			attach.name = attach_name
+			attach.bone_name = bone_name
+			skeleton.add_child(attach)
+			return attach
+	return null
 
 
 func _apply_gear() -> void:
@@ -3476,49 +3797,95 @@ func _apply_gear() -> void:
 	var weapon: Dictionary = WEAPON_REGISTRY[clampi(appearance.weapon, 0, WEAPON_REGISTRY.size() - 1)]
 	var shield: Dictionary = SHIELD_REGISTRY[clampi(appearance.shield, 0, SHIELD_REGISTRY.size() - 1)]
 	var helmet: Dictionary = HELMET_REGISTRY[clampi(appearance.helmet, 0, HELMET_REGISTRY.size() - 1)]
+	# B1 gear audit: registry "node" gear only exists in SOME character
+	# GLBs (1H_Sword/2H_Sword/Round_Shield/Spike_Shield = Knight only,
+	# Knife/1H_Crossbow = Rogue only). Showing a missing node left the
+	# weapon/shield INVISIBLE on every other character. Resolve each
+	# slot to a real node, else a code-built fallback in the same hand.
 	var show_set := {}
+	var weapon_fallback := ""  # code weapon when the GLB node is absent
+	var offhand_fallback := false
 	if weapon.has("node"):
-		show_set[weapon.node] = true
+		if player_model.find_child(str(weapon.node), true, false):
+			show_set[weapon.node] = true
+		else:
+			weapon_fallback = {"1H_Sword": "longsword",
+				"2H_Sword": "greatsword",
+				"1H_Crossbow": "crossbow_plain"}.get(str(weapon.node), "longsword")
 	if weapon.has("nodes"):
 		for n in weapon.nodes:
-			show_set[n] = true
+			if player_model.find_child(str(n), true, false):
+				show_set[n] = true
+			elif str(n) == "Knife":
+				weapon_fallback = "knife_plain"
+			elif str(n) == "Knife_Offhand":
+				offhand_fallback = true
+	var shield_fallback := ""
 	if shield.get("kind", "") == "node":
-		show_set[shield.node] = true
+		if player_model.find_child(str(shield.node), true, false):
+			show_set[shield.node] = true
+		elif str(shield.node) == "Round_Shield" and \
+				player_model.find_child("Barbarian_Round_Shield", true, false):
+			show_set["Barbarian_Round_Shield"] = true
+		else:
+			shield_fallback = "spike_shield_plain" \
+				if str(shield.node) == "Spike_Shield" else "round_shield_plain"
+	# EVERY GLB attachment must be listed or it shows forever: the old
+	# list missed Barbarian axe-offhand/shield/mug, Mage spellbooks/
+	# staff and all native headgear (double helmets, permanent mug).
 	var attachments := ["1H_Sword", "1H_Sword_Offhand", "2H_Sword", "Round_Shield",
 		"Badge_Shield", "Rectangle_Shield", "Spike_Shield", "Knife", "Knife_Offhand",
-		"1H_Crossbow", "2H_Crossbow", "Throwable", "1H_Axe", "2H_Axe", "Staff", "Wand",
-		"Bow", "1H_Wand"]
+		"1H_Crossbow", "2H_Crossbow", "Throwable", "1H_Axe", "1H_Axe_Offhand",
+		"2H_Axe", "Staff", "2H_Staff", "Wand", "Bow", "1H_Wand", "Mug",
+		"Barbarian_Round_Shield", "Spellbook", "Spellbook_open"]
 	for node_name in attachments:
 		var node := player_model.find_child(node_name, true, false)
 		if node:
 			node.visible = show_set.has(node_name)
-	# Remove previously attached code gear.
-	for gear_name in ["CodeWeapon", "CodeShield", "CodeHelmet", "PauldronL", "PauldronR", "RoninHair"]:
+	# Native headgear is the character's identity when no helmet is
+	# equipped; a code helmet replaces it (never both at once).
+	for head_name in ["Knight_Helmet", "Barbarian_Hat", "Mage_Hat"]:
+		var head_node := player_model.find_child(head_name, true, false)
+		if head_node:
+			head_node.visible = helmet.get("kind", "") != "code"
+	# Remove previously attached code gear (all copies, not just first).
+	for gear_name in ["CodeWeapon", "CodeOffhand", "CodeShield", "CodeHelmet", "PauldronL", "PauldronR", "RoninHair"]:
 		var old := player_model.find_child(gear_name, true, false)
-		if old:
+		while old:
+			old.get_parent().remove_child(old)
 			old.queue_free()
-	if weapon.has("code"):
-		var slot := player_model.find_child("handslot.r", true, false)
+			old = player_model.find_child(gear_name, true, false)
+	var weapon_code := str(weapon.get("code", weapon_fallback))
+	if weapon_code != "":
+		var slot := _gear_slot("handslot.r")
 		if slot:
-			var w := _code_weapon(weapon.code)
+			var w := _code_weapon(weapon_code)
 			w.name = "CodeWeapon"
 			slot.add_child(w)
-	if shield.get("kind", "") == "code":
-		var slot_l := player_model.find_child("handslot.l", true, false)
+	if offhand_fallback:
+		var slot_off := _gear_slot("handslot.l")
+		if slot_off:
+			var ow := _code_weapon("knife_plain")
+			ow.name = "CodeOffhand"
+			slot_off.add_child(ow)
+	var shield_code := str(shield.get("code", "")) \
+		if shield.get("kind", "") == "code" else shield_fallback
+	if shield_code != "":
+		var slot_l := _gear_slot("handslot.l")
 		if slot_l:
-			var sh := _code_shield(shield.code)
+			var sh := _code_shield(shield_code)
 			sh.name = "CodeShield"
 			sh.position = Vector3(0, 0.02, 0.16)
 			slot_l.add_child(sh)
 	if helmet.get("kind", "") == "code":
-		var head := player_model.find_child("head", true, false)
+		var head := _gear_slot("head")
 		if head:
 			var h := _code_helmet(helmet.code)
 			h.name = "CodeHelmet"
 			head.add_child(h)
 	if appearance.pauldrons == 1:
 		for side_name in ["upperarm.l", "upperarm.r"]:
-			var arm := player_model.find_child(side_name, true, false)
+			var arm := _gear_slot(side_name)
 			if arm:
 				var p := _sphere(arm, Vector3(0, 0.05, 0), 0.24, Color(0.68, 0.72, 0.78))
 				p.name = "PauldronL" if side_name.ends_with(".l") else "PauldronR"
@@ -3530,7 +3897,7 @@ func _apply_gear() -> void:
 		for key in recolour:
 			for child in player_model.find_children("*" + key + "*", "MeshInstance3D", true, false):
 				(child as MeshInstance3D).material_override = _mat(recolour[key])
-		var head2 := player_model.find_child("head", true, false)
+		var head2 := _gear_slot("head")
 		if head2:
 			var hair := Node3D.new()
 			hair.name = "RoninHair"
@@ -3553,7 +3920,8 @@ func _apply_gear() -> void:
 	if _current_character().get("silver", false):
 		for child in player_model.find_children("*", "MeshInstance3D", true, false):
 			var n := String(child.name)
-			if not n.contains("Cape") and not n.contains("Sword") and not n.contains("Shield"):
+			if not n.contains("Cape") and not n.contains("Sword") and not n.contains("Shield") \
+					and not _is_code_gear(child):
 				(child as MeshInstance3D).material_override = _mat(Color(0.82, 0.85, 0.9))
 	var style: String = _current_character().get("style", "")
 	if style != "":
@@ -3575,11 +3943,12 @@ func _apply_gear() -> void:
 		for child in player_model.find_children("*", "MeshInstance3D", true, false):
 			var n := String(child.name)
 			if n.contains("Cape") or n.contains("Sword") or n.contains("Shield") \
-					or n.contains("Knife") or n.contains("Head"):
+					or n.contains("Knife") or n.contains("Head") \
+					or _is_code_gear(child):
 				continue
 			(child as MeshInstance3D).material_override = _mat(palette[idx % 2])
 			idx += 1
-		var head3 := player_model.find_child("head", true, false)
+		var head3 := _gear_slot("head")
 		if head3:
 			var hair2 := Node3D.new()
 			hair2.name = "RoninHair"
@@ -3601,6 +3970,34 @@ func _apply_gear() -> void:
 		var cape := player_model.find_child(cape_name, true, false)
 		if cape:
 			cape.visible = appearance.cape == 1
+	_fix_gear_culling(player_model)
+
+
+## B1: true when a mesh belongs to code-attached gear (weapon/shield/
+## helmet/pauldrons/hair), so body recolours never paint over it.
+func _is_code_gear(node: Node) -> bool:
+	var cur: Node = node
+	while cur and cur != player_model:
+		if String(cur.name) in ["CodeWeapon", "CodeOffhand", "CodeShield",
+				"CodeHelmet", "PauldronL", "PauldronR", "RoninHair"]:
+			return true
+		cur = cur.get_parent()
+	return false
+
+
+## B1 AABB culling: skinned GLB meshes keep their bind-pose AABB, so
+## limbs/cape/gear pop out when the camera is close or at an angle
+## (animated vertices leave the box). Give skinned meshes a generous
+## custom_aabb and every model mesh a cull margin.
+func _fix_gear_culling(model: Node) -> void:
+	if not model:
+		return
+	for child in model.find_children("*", "MeshInstance3D", true, false):
+		var mi := child as MeshInstance3D
+		mi.extra_cull_margin = 2.5
+		if mi.skin:
+			mi.custom_aabb = AABB(Vector3(-2.5, -1.0, -2.5),
+				Vector3(5.0, 5.5, 5.0))
 
 
 # ---- Villages, kingdom, lore -------------------------------------------------
@@ -3659,7 +4056,11 @@ func _update_villages(delta: float) -> void:
 	# Lane T2: named NPCs walk their day/night schedules; quest markers
 	# follow them (quests.set_time_of_day feeds objective_pos/tracker).
 	if story:
-		story.update_npcs(delta, time_of_day, player.position)
+		_story_tick_acc += delta
+		if _story_tick_acc >= 0.2 or bool(story.get("_dialogue_open")):
+			story.update_npcs(_story_tick_acc, time_of_day,
+				player.position)
+			_story_tick_acc = 0.0
 	if quests:
 		quests.set_time_of_day(time_of_day)
 	# Lamp lights only burn at night and near the player (perf cap).
@@ -3709,7 +4110,7 @@ func _lamp(parent: Node, pos: Vector3) -> void:
 	else:
 		_box(parent, pos + Vector3(0, 1.6, 0), Vector3(0.18, 3.2, 0.18), Color(0.25, 0.2, 0.16))
 		var bulb := _sphere(parent, pos + Vector3(0, 3.3, 0), 0.3, Color.WHITE)
-		bulb.mesh.material = _emissive(Color(1.0, 0.78, 0.45), 1.8)
+		bulb.material_override = _emissive(Color(1.0, 0.78, 0.45), 1.8)
 	var light := OmniLight3D.new()
 	light.position = pos + Vector3(0, 3.1, 0)
 	light.light_color = Color(1.0, 0.72, 0.42)
@@ -3733,7 +4134,7 @@ func _stone_gate(parent: Node, pos: Vector3, rot_y: float, gate_name: String) ->
 		_box(root, Vector3(side * 3.1, 5.5, 0), Vector3(1.9, 0.6, 1.9), stone)
 		var emblem := _sphere(root, Vector3(side * 3.1, 4.1, 0.82), 0.42, Color.WHITE)
 		emblem.scale = Vector3(1, 1, 0.35)
-		emblem.mesh.material = _emissive(Color(0.9, 0.68, 0.3), 0.9)
+		emblem.material_override = _emissive(Color(0.9, 0.68, 0.3), 0.9)
 		colliders.append({"pos": pos + Basis(Vector3.UP, rot_y) * Vector3(side * 3.1, 0, 0),
 			"radius": 1.0})
 	_box(root, Vector3(0, 5.6, 0), Vector3(7.8, 1.1, 1.6), stone)
@@ -3780,7 +4181,9 @@ func _build_village(v: Dictionary) -> void:
 	cobble.position.y = 0.02
 	root.add_child(cobble)
 	_box(root, Vector3(0, 0.10, 0), Vector3(5, 0.08, v.radius * 1.7), Color(0.48, 0.47, 0.44))
-	_box(root, Vector3(0, 0.10, 0), Vector3(v.radius * 1.7, 0.08, 5), Color(0.48, 0.47, 0.44))
+	# Cross arm 35 mm proud: identical top heights made the 5x5 m
+	# overlap at the village centre z-fight (B2).
+	_box(root, Vector3(0, 0.135, 0), Vector3(v.radius * 1.7, 0.08, 5), Color(0.48, 0.47, 0.44))
 	# Enterable half-timbered houses around the centre (inspiration style).
 	var house_specs := [
 		[Vector3(-17, 0, -13), 0.8, "House"], [Vector3(17, 0, -13), -0.8, "House"],
@@ -3948,7 +4351,7 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 	for side in [1.0, -1.0]:
 		var slab := _box(root, Vector3(side * 11.5, 24.6, -44), Vector3(26, 0.5, 26),
 			Color.WHITE)
-		slab.mesh.material = roof_mat
+		slab.material_override = roof_mat
 		slab.rotation.z = -side * 0.42
 	houses.append(hall)
 	# Towers with spires + pennants.
@@ -3980,7 +4383,7 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 	for wx in [-18, -13, -8, 8, 13, 18]:
 		for wy in [9.0, 15.0]:
 			var win := _box(root, Vector3(wx, wy, -32.9), Vector3(1.7, 3.2, 0.2), Color.WHITE)
-			win.mesh.material = _emissive(Color(1.0, 0.8, 0.5), 1.15)
+			win.material_override = _emissive(Color(1.0, 0.8, 0.5), 1.15)
 	for bx in [-6.5, 6.5]:
 		_box(root, Vector3(bx, 13.5, -32.8), Vector3(2.4, 8.5, 0.18), Color(0.55, 0.16, 0.2))
 		_sphere(root, Vector3(bx, 15.5, -32.6), 0.75, gold_col)
@@ -4018,7 +4421,7 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 			var a := i * TAU / 8.0
 			var candle := _sphere(root, Vector3(cos(a) * 1.85, 15.9, cz + sin(a) * 1.85),
 				0.16, Color.WHITE)
-			candle.mesh.material = _emissive(Color(1.0, 0.82, 0.5), 2.2)
+			candle.material_override = _emissive(Color(1.0, 0.82, 0.5), 2.2)
 		var light := OmniLight3D.new()
 		light.position = Vector3(0, 14.8, cz)
 		light.light_color = Color(1.0, 0.8, 0.55)
@@ -4036,8 +4439,8 @@ func _build_palace(root: Node3D, centre: Vector3) -> void:
 	# Crystal spire rising over the capital.
 	var spire_crystal := _sphere(root, Vector3(0, 40, -44), 3.2, Color.WHITE)
 	spire_crystal.scale = Vector3(0.55, 2.6, 0.55)
-	spire_crystal.mesh.material = _emissive(Color(0.55, 0.85, 1.0), 1.8)
-	glow_mats.append(spire_crystal.mesh.material)
+	spire_crystal.material_override = _emissive(Color(0.55, 0.85, 1.0), 1.8)
+	glow_mats.append(spire_crystal.material_override)
 	# Silver palace guards flanking the stairs.
 	for gx in [-9.5, 9.5]:
 		_spawn_guard(centre + Vector3(gx, 3.8, -14),
@@ -4145,12 +4548,18 @@ func _update_villager(villager: Dictionary, delta: float) -> void:
 		_play_anim(villager.anim, "Running_A", 0.9)
 		return
 	# Lane T2 schedule: work by day, plaza midday/dusk, home at night
+	var tick_delta := PerfRef.throttle_delta(villager, delta,
+		node.position.distance_to(player.position), sim_distance,
+		node.position.distance_to(player.position) < 26.0)
+	if tick_delta <= 0.0:
+		return
+	# Lane T2 schedule: work by day, plaza midday/dusk, home at night
 	# (indoors + hidden once they reach their door asleep).
 	var sched: Dictionary = story.villager_schedule(villager, time_of_day) \
 		if story else {}
 	var anchor: Vector3 = sched.get("pos", villager.home)
 	var speed := float(sched.get("speed", 1.7))
-	villager.wait -= delta
+	villager.wait -= tick_delta
 	var to_target: Vector3 = villager.target - node.position
 	to_target.y = 0
 	# Schedule anchor moved (new activity block): head there directly.
@@ -4168,9 +4577,9 @@ func _update_villager(villager: Dictionary, delta: float) -> void:
 		_play_anim(villager.anim, "Idle")
 	else:
 		node.visible = true
-		node.position += to_target.normalized() * speed * delta
+		node.position += to_target.normalized() * speed * tick_delta
 		node.rotation.y = lerp_angle(node.rotation.y, atan2(to_target.x, to_target.z),
-			1.0 - exp(-5.0 * delta))
+			1.0 - exp(-5.0 * tick_delta))
 		node.position.y = Terrain.ground_height(node.position.x, node.position.z, node.position.y)
 		_play_anim(villager.anim, "Walking_A", 0.9)
 
@@ -4216,11 +4625,11 @@ func _build_alchemy(pos: Vector3) -> void:
 	for i in 4:
 		var bottle := _sphere(root, Vector3(1.5 + i * 0.55, 1.25, randf_range(-0.25, 0.25)),
 			0.17, Color.WHITE)
-		bottle.mesh.material = _emissive(
+		bottle.material_override = _emissive(
 			Color(0.9, 0.25, 0.3) if i % 2 == 0 else Color(0.25, 0.55, 1.0), 1.5)
 	_box(root, Vector3(2.3, 1.12, 0.42), Vector3(0.7, 0.12, 0.5), Color(0.45, 0.2, 0.35))
 	var ball := _sphere(root, Vector3(-2.1, 1.35, 0), 0.42, Color.WHITE)
-	ball.mesh.material = _emissive(Color(0.65, 0.8, 1.0), 1.6)
+	ball.material_override = _emissive(Color(0.65, 0.8, 1.0), 1.6)
 	_box(root, Vector3(-2.1, 0.6, 0), Vector3(0.7, 1.1, 0.7), Color(0.3, 0.2, 0.12))
 	alchemy_spots.append({"pos": pos, "cooldown": 0.0})
 	colliders.append({"pos": pos, "radius": 1.1})
@@ -4423,10 +4832,15 @@ func _update_minimap() -> void:
 	if dungeon and dungeon.active:
 		# Lane S2: dungeon fog-of-war points, tighter scale.
 		minimap_canvas.map_scale = 92.0 / 90.0
-		minimap_canvas.points = dungeon.minimap_points()
 	else:
 		minimap_canvas.map_scale = 92.0 / 280.0
-		minimap_canvas.points = _map_points(true)
+	_minimap_points_timer -= 0.1
+	if _minimap_points_timer > 0.0 and not minimap_canvas.points.is_empty():
+		pass  # keep last points; markers refresh at 2 Hz, not 10 Hz
+	else:
+		_minimap_points_timer = 0.5
+		minimap_canvas.points = dungeon.minimap_points() \
+			if dungeon and dungeon.active else _map_points(true)
 	minimap_canvas.player_pos = minimap_canvas.center
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	minimap_canvas.facing = atan2(facing.x, -facing.z)
@@ -4440,6 +4854,8 @@ func _update_minimap() -> void:
 
 func _toggle_map(open: bool) -> void:
 	map_open = open
+	if open and map_canvas and map_canvas.has_method("request_world_bake"):
+		map_canvas.request_world_bake()  # B3 deferred 4096px bake
 	if map_layer:
 		map_layer.visible = open
 	if open:
@@ -4482,9 +4898,9 @@ func _map_click(screen_pos: Vector2) -> void:
 	waypoint_marker = Node3D.new()
 	waypoint_marker.position = waypoint_pos + Vector3(0, 2.2, 0)
 	add_child(waypoint_marker)
-	var diamond := _sphere(waypoint_marker, Vector3.ZERO, 0.5, Color.WHITE)
+	var diamond := _sphere(waypoint_marker, Vector3.ZERO, 0.30, Color.WHITE)
 	diamond.scale = Vector3(0.7, 1.5, 0.7)
-	diamond.mesh.material = _emissive(Color(0.4, 1.0, 0.95), 2.2)
+	diamond.material_override = _emissive(Color(0.4, 1.0, 0.95), 1.15)
 	var beam := MeshInstance3D.new()
 	var bm := CylinderMesh.new()
 	bm.top_radius = 0.35
@@ -4495,7 +4911,7 @@ func _map_click(screen_pos: Vector2) -> void:
 	beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	beam_mat.albedo_color = Color(0.4, 1.0, 0.95, 0.22)
+	beam_mat.albedo_color = Color(0.4, 1.0, 0.95, 0.10)
 	bm.material = beam_mat
 	beam.mesh = bm
 	beam.position.y = 11.0
@@ -4518,6 +4934,9 @@ func _update_player_projectiles(delta: float) -> void:
 			if proj.node.position.distance_to(enemy.node.position + Vector3(0, 1.4, 0)) < 1.15:
 				_damage_enemy(enemy, proj.damage, proj.vel.normalized() * 0.5,
 					Color(0.9, 0.95, 1.0))
+				if str(proj.get("w2_effect", "")) != "" and enemies.has(enemy):
+					_w2_apply_status(enemy, str(proj.w2_effect),
+						float(proj.damage))  # Lane W2 ranged finisher
 				proj.ttl = 0.0
 				break
 		if proj.ttl > 0.0:
@@ -4914,8 +5333,8 @@ func _spawn_villain(data: Dictionary, pos: Vector3) -> Dictionary:
 		# Glowing core / accent gem on the chest.
 		var core := _sphere(node, Vector3(0, 1.75 * data.scale * SC.VILLAIN_SCALE_MULT, 0.42 * data.scale * SC.VILLAIN_SCALE_MULT), 0.3,
 			Color.WHITE)
-		core.mesh.material = _emissive(data.accent, 2.6)
-		glow_mats.append(core.mesh.material)
+		core.material_override = _emissive(data.accent, 2.6)
+		glow_mats.append(core.material_override)
 		anim = _find_anim(model)
 		if anim:
 			for loop_name in ["Idle", "Running_A", "Walking_A", "Blocking"]:
@@ -4929,7 +5348,7 @@ func _spawn_villain(data: Dictionary, pos: Vector3) -> Dictionary:
 		for side in [-1.0, 1.0]:
 			var eye := _sphere(node, Vector3(side * 0.13, 2.12 * data.scale * SC.VILLAIN_SCALE_MULT,
 				0.52 * data.scale * SC.VILLAIN_SCALE_MULT), 0.055, Color.WHITE)
-			eye.mesh.material = _emissive(Color(1.0, 0.15, 0.15), 3.0)
+			eye.material_override = _emissive(Color(1.0, 0.15, 0.15), 3.0)
 	if data.id == "reaper":
 		var scythe := _box(node, Vector3(1.15, 1.9, 0.3), Vector3(0.09, 3.1, 0.09),
 			Color(0.3, 0.22, 0.14))
@@ -4966,7 +5385,7 @@ func _build_tree_spirit(parent: Node3D) -> void:
 	_box(parent, Vector3(0, 3.35, 0), Vector3(0.8, 0.85, 0.75), bark)
 	for side in [-1.0, 1.0]:
 		var eye := _sphere(parent, Vector3(side * 0.2, 3.45, 0.4), 0.1, Color.WHITE)
-		eye.mesh.material = _emissive(Color(0.65, 1.0, 0.45), 2.8)
+		eye.material_override = _emissive(Color(0.65, 1.0, 0.45), 2.8)
 		var antler := _box(parent, Vector3(side * 0.55, 4.15, 0), Vector3(0.14, 1.2, 0.14),
 			bark)
 		antler.rotation.z = side * -0.55
@@ -4991,16 +5410,16 @@ func _build_golem(parent: Node3D) -> void:
 	_box(parent, Vector3(0, 3.95, 0), Vector3(1.0, 0.9, 0.95), rock.darkened(0.12))
 	for side in [-1.0, 1.0]:
 		var eye := _sphere(parent, Vector3(side * 0.24, 4.05, 0.5), 0.1, Color.WHITE)
-		eye.mesh.material = _emissive(Color(0.4, 0.9, 0.95), 2.8)
+		eye.material_override = _emissive(Color(0.4, 0.9, 0.95), 2.8)
 		_box(parent, Vector3(side * 1.55, 2.2, 0), Vector3(0.85, 2.6, 0.85), rock)
 		_box(parent, Vector3(side * 0.6, 0.75, 0), Vector3(0.85, 1.5, 0.9), rock.darkened(0.08))
 		var crystal := _sphere(parent, Vector3(side * 1.1, 3.7, -0.4), 0.42, Color.WHITE)
 		crystal.scale = Vector3(0.6, 1.6, 0.6)
-		crystal.mesh.material = _emissive(Color(0.4, 0.9, 0.95), 1.9)
-		glow_mats.append(crystal.mesh.material)
+		crystal.material_override = _emissive(Color(0.4, 0.9, 0.95), 1.9)
+		glow_mats.append(crystal.material_override)
 	var core := _sphere(parent, Vector3(0, 2.5, 0.75), 0.42, Color.WHITE)
-	core.mesh.material = _emissive(Color(0.45, 0.95, 1.0), 2.7)
-	glow_mats.append(core.mesh.material)
+	core.material_override = _emissive(Color(0.45, 0.95, 1.0), 2.7)
+	glow_mats.append(core.material_override)
 
 
 func _villain_ability(enemy: Dictionary, dist: float) -> void:
@@ -5023,7 +5442,7 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			orb.position = pos + Vector3(0, 1.9, 0)
 			add_child(orb)
 			var core := _sphere(orb, Vector3.ZERO, 0.34, Color.WHITE)
-			core.mesh.material = _emissive(data.accent, 2.6)
+			core.material_override = _emissive(data.accent, 2.6)
 			enemy_projectiles.append({"node": orb,
 				"vel": (player.position + Vector3(0, 1.3, 0) - orb.position).normalized() * 17.0,
 				"damage": enemy.damage, "ttl": 3.0,
@@ -5092,6 +5511,31 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 			_show_message("Roots snare and paralyse you!")
 			if dist < 7.0:
 				_hurt_player(enemy.damage * 0.7, to_player)
+		"ambermaw_canyon_king", "sahra_dust_crowned":
+			# Dust devil spin-dash: telegraphed burst, closes distance.
+			_play_anim(enemy.anim, "2H_Melee_Attack_Spin", 1.35)
+			_play_sfx("dash_slash", 0.8)
+			shake = minf(shake + 0.55, 1.0)
+			_burst(pos + Vector3(0, 0.7, 0), data.accent)
+			enemy.node.position += to_player.normalized() \
+				* minf(dist - 1.8, 7.5)
+			enemy.node.rotation.y = atan2(to_player.x, to_player.z)
+			if dist < 10.0 and grounded:
+				_hurt_player(enemy.damage * 0.9, to_player)
+			_show_message("%s rides the dust at you — dodge!" % data.name)
+		"sleetmother_warden":
+			# Lullaby shard: slow ice orb that paralyses on hit.
+			_play_anim(enemy.anim, "Spellcast_Shoot", 1.2)
+			_play_sfx("frost_nova", 0.85)
+			var orb2 := Node3D.new()
+			orb2.position = pos + Vector3(0, 1.9, 0)
+			add_child(orb2)
+			var core2 := _sphere(orb2, Vector3.ZERO, 0.36, Color.WHITE)
+			core2.material_override = _emissive(data.accent, 2.8)
+			enemy_projectiles.append({"node": orb2,
+				"vel": (player.position + Vector3(0, 1.3, 0) - orb2.position).normalized() * 15.0,
+				"damage": enemy.damage, "ttl": 3.2,
+				"effect": "paralysis", "effect_chance": 0.5, "effect_sec": 2.0})
 		"lava_knight":
 			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.2)
 			_play_sfx("fireball_cast", 0.8)
@@ -5113,7 +5557,12 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 
 
 func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
-	if dead or hurt_cooldown > 0.0 or dash_timer > 0.0:
+	if dead:
+		return
+	# B1: the castle-edge fall is not dodgeable/dashable. It used to be
+	# swallowed by i-frames after _fall_death_done latched, leaving the
+	# player falling forever with no death screen and no respawn.
+	if source != "fall" and (hurt_cooldown > 0.0 or dash_timer > 0.0):
 		return
 	# Lane U2 haven ward: no HP is lost in a safe haven. Consented duel
 	# hits and the castle-edge fall are the only exceptions.
@@ -5122,7 +5571,7 @@ func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
 			_ward_msg_cd = 2.5
 			_show_message("The %s haven ward turns the blow aside — no HP lost here." % pvp.safe_name)
 		return
-	if dodge_timer > 0.0 and CombatFXRef.dodge_invulnerable(0.42 - dodge_timer):
+	if source != "fall" and dodge_timer > 0.0 and CombatFXRef.dodge_invulnerable(0.42 - dodge_timer):
 		var pd: Dictionary = CombatFXRef.perfect_dodge(0.42 - dodge_timer)
 		if bool(pd.perfect):
 			_show_message("PERFECT DODGE!")
@@ -5141,16 +5590,31 @@ func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
 	hurt_cooldown = 0.5
 	var dealt := amount
 	if blocking:
-		var shield: Dictionary = SHIELD_REGISTRY[clampi(appearance.shield, 0, SHIELD_REGISTRY.size() - 1)]
-		var reduction := 0.78 if shield.kind != "none" else 0.45
-		var resolved: Dictionary = CombatFXRef.resolve_block(true, block_press_time, elapsed, reduction)
-		dealt = amount * float(resolved.get("damage_mult", 1.0 - reduction))
+		# Lane W2: per-shield block/parry stats + armour block bonus.
+		var shield_stats: Dictionary = BBWeaponsArmourRef.shield_stats(_shield_key())
+		var resolved: Dictionary = BBWeaponsArmourRef.shield_block_result(
+			_shield_key(), elapsed - block_press_time,
+			float(w2_mods.get("block_bonus", 0.0)))
+		dealt = amount * float(resolved.get("damage_mult", 1.0))
+		if str(shield_stats.special) == "mana":
+			mana = minf(mana_max, mana + 6.0)
+		if str(shield_stats.special) == "thorns" \
+				and str(resolved.get("result", "")) == "block":
+			for foe in enemies.duplicate():
+				if foe.node.position.distance_to(player.position) < 3.4:
+					_damage_enemy(foe, 6.0 + level * 1.5,
+						(foe.node.position - player.position).normalized() * 0.7,
+						Color(0.9, 0.6, 0.3))
+					break
 		if str(resolved.get("result", "")) == "parry":
 			CombatFXRef.parry_flash(self, player.position + Vector3(0, 1.4, 0), -from_dir)
-			var tier: Dictionary = CombatFXRef.parry_tier(block_press_time, elapsed)
+			var tier: Dictionary = CombatFXRef.parry_tier(
+				elapsed - (elapsed - block_press_time)
+					/ maxf(0.2, float(shield_stats.parry_mult)), elapsed)
 			_show_message("PERFECT PARRY!" if str(tier.tier) == "perfect" else "PARRY!")
 			stamina = minf(stamina_max, stamina + float(tier.stamina_refund))
-			_riposte_until = elapsed + float(tier.riposte_window)
+			_riposte_until = elapsed + float(tier.riposte_window) \
+				* (1.5 if str(shield_stats.special) == "riposte" else 1.0)
 			_hitstop_kind("parry")
 			shake_rig.add(0.32, from_dir)
 			# Stagger attackers in front: cancels their wind-up.
@@ -5170,7 +5634,7 @@ func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
 			CombatFXRef.block_spark(self, player.position + Vector3(0, 1.4, 0), -from_dir)
 			if audio:
 				audio.play_block()
-		stamina = maxf(0.0, stamina - (survival.block_stamina_cost(12.0) if survival else 12.0))
+		stamina = maxf(0.0, stamina - (survival.block_stamina_cost(12.0) if survival else 12.0) * float(shield_stats.stamina_mult))
 		BBEconomyDepthRef.wear_gear(economy_state, "armour", 0.40)  # U1: blocks wear gear
 		_play_anim(player_anim, "Block_Hit", 1.5)
 		_play_sfx("hit_metal", 1.15)
@@ -5184,7 +5648,7 @@ func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
 		hurt_flash_alpha = clampf(0.3 + amount / 90.0, 0.3, 0.62)
 		_hitstop_kind("hurt", amount)
 	var _ward: Dictionary = BBEconomyDepthRef.enchant_effect(economy_state, "armour")
-	dealt = maxf(1.0, dealt - float(BBEconomyRef.UPGRADE_TIERS[clampi(armor_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].defense_bonus) * BBEconomyDepthRef.gear_effectiveness(economy_state, "armour") - (float(_ward.value) if str(_ward.stat) == "ward_flat" else 0.0))
+	dealt = maxf(1.0, dealt - float(BBEconomyRef.UPGRADE_TIERS[clampi(armor_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].defense_bonus) * BBEconomyDepthRef.gear_effectiveness(economy_state, "armour") - float(w2_mods.get("defense_flat", 0.0)) - (float(_ward.value) if str(_ward.stat) == "ward_flat" else 0.0))
 	BBEconomyDepthRef.wear_gear(economy_state, "armour", 0.5)
 	if survival:
 		dealt = maxf(1.0, dealt * survival.damage_taken_mult())
@@ -5206,25 +5670,53 @@ func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
 	_damage_number(player.position + Vector3(0, 2.7, 0), dealt, Color(1.0, 0.35, 0.3))
 	_burst(player.position + Vector3(0, 1.3, 0), Color(0.95, 0.3, 0.25))
 	if player_hp <= 0.0:
-		player_hp = 0.0
-		dead = true
-		if pvp and pvp.duel_busy():
-			_finish_duel("opponent", "Death ends the duel.")
-		stats.deaths = int(stats.deaths) + 1
-		_play_anim(player_anim, "Death_A")
-		if not death_screen:
-			death_screen = UiKitRef.make_death_screen(
-				{"floor": floor_num, "cause": "Slain in battle",
-				"xp_penalty": 0, "gold_penalty": 0},
-				{"respawn": func() -> void: get_tree().reload_current_scene()})
-			ui_layer.add_child(death_screen)
-		death_screen.visible = true
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		creator_layer.visible = true
-		dive_label.visible = false
-		respawn_button.visible = true
-		_show_message("YOU DIED on Floor %d. Press R to respawn." % floor_num)
+		_die_player("the fall" if source == "fall" else "battle")
 	_update_hud()
+
+
+## B1: the one player-death flow. Idempotent (dead latch), shatters
+## into SAO-style shards, shows ONE death screen whose buttons all
+## work, and saves so the death count survives the respawn reload.
+func _die_player(cause: String) -> void:
+	if dead:
+		return
+	player_hp = 0.0
+	dead = true
+	blocking = false
+	knockback_vel = Vector3.ZERO
+	move_velocity = Vector3.ZERO
+	if pvp and pvp.duel_busy():
+		_finish_duel("opponent", "Death ends the duel.")
+	stats.deaths = int(stats.deaths) + 1
+	_play_anim(player_anim, "Death_A")
+	_death_shards(player.position + Vector3(0, 1.1, 0),
+		Color(0.65, 0.9, 1.0))
+	_play_sfx("frost_shatter", 0.9)
+	if not death_screen:
+		death_screen = UiKitRef.make_death_screen(
+			{"floor": floor_num, "cause": cause,
+			"xp_penalty": 0, "gold_penalty": 0},
+			{"respawn": func() -> void: _respawn_player(),
+			"quit_menu": func() -> void: _respawn_player()})
+		ui_layer.add_child(death_screen)
+	death_screen.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	dive_label.visible = false
+	# The death screen carries the respawn action; the old standalone
+	# button duplicated it on top of the panel.
+	respawn_button.visible = false
+	_show_message("YOU DIED on Floor %d. Press R to respawn." % floor_num)
+	# Deliberately no _save_game() here: it would overwrite slot 1 with
+	# a 0-HP corpse state and destroy the player's manual save.
+
+
+## B1: respawn exactly once, however many buttons/keys ask.
+var _respawning := false
+func _respawn_player() -> void:
+	if _respawning:
+		return
+	_respawning = true
+	get_tree().reload_current_scene()
 
 
 # ---- Animals ------------------------------------------------------------------
@@ -5244,7 +5736,25 @@ const ANIMAL_DATA := [
 ]
 
 
+## Flight altitude for a bird at (x, z): terrain heightfield sampled at
+## the bird's own position (plus a look-ahead point along `ahead`, so it
+## climbs before a hillside, not into it) + a clear flight offset.
+## Never a flat world Y: a fixed altitude is underground wherever the
+## terrain rises above it (forest flock centre terrain is ~19 m).
+func _bird_flight_y(x: float, z: float, offset: float,
+		ahead: Vector2 = Vector2.ZERO) -> float:
+	var ground := Terrain.height_cached(x, z)
+	if ahead != Vector2.ZERO:
+		ground = maxf(ground,
+			Terrain.height_cached(x + ahead.x, z + ahead.y))
+	return ground + offset
+
+
 func _spawn_animal(data: Dictionary, pos: Vector3) -> Dictionary:
+	# Birds spawn airborne over the local terrain, whatever Y the caller
+	# passed (wild spawns used a flat 9 m, floor fauna offsets use 0).
+	if data.get("bird", false):
+		pos.y = maxf(pos.y, _bird_flight_y(pos.x, pos.z, 9.5))
 	var node := Node3D.new()
 	node.position = pos
 	add_child(node)
@@ -5269,10 +5779,18 @@ func _spawn_animal(data: Dictionary, pos: Vector3) -> Dictionary:
 			var ear := _box(node, Vector3(side * 0.3 * s, 1.78 * s, 0.92 * s),
 				Vector3(0.14 * s, 0.42 * s, 0.08 * s), body_color.darkened(0.1))
 			ear.rotation.z = side * -0.35
-			if data.species == "Deer":
+			if data.species in ["Deer", "Ice Stag", "Amber Gazelle"]:
 				var antler := _box(node, Vector3(side * 0.34 * s, 2.15 * s, 0.9 * s),
 					Vector3(0.09 * s, 0.85 * s, 0.09 * s), Color(0.72, 0.62, 0.48))
 				antler.rotation.z = side * -0.5
+			if data.species == "Dustmane Lion":
+				var mane := _sphere(node, Vector3(0, 1.32 * s, 0.88 * s),
+					0.58 * s, Color(0.42, 0.26, 0.12))
+				mane.scale = Vector3(1.05, 1.1, 0.75)
+			if data.species in ["Stoneback Tortoise", "Frostback Tortoise"]:
+				var shell := _sphere(node, Vector3(0, 1.12 * s, -0.05 * s),
+					0.78 * s, body_color.darkened(0.28))
+				shell.scale = Vector3(0.95, 0.62, 1.25)
 			if data.species == "Boar":
 				_box(node, Vector3(side * 0.22 * s, 1.05 * s, 1.55 * s),
 					Vector3(0.09 * s, 0.3 * s, 0.09 * s), Color(0.92, 0.88, 0.78))
@@ -5288,14 +5806,21 @@ func _spawn_animal(data: Dictionary, pos: Vector3) -> Dictionary:
 	var wings: Array = []
 	if data.get("bird", false):
 		for side in [-1.0, 1.0]:
-			var wing := _box(node, Vector3(side * 0.55, 0.12, 0), Vector3(0.95, 0.06, 0.5),
+			# Pivot at the shoulder so the flap rotates the whole wing,
+			# not a seesaw around the wing box's own centre.
+			var pivot := Node3D.new()
+			pivot.position = Vector3(side * 0.10, 0.12, 0)
+			node.add_child(pivot)
+			_box(pivot, Vector3(side * 0.48, 0, 0), Vector3(0.95, 0.06, 0.5),
 				body_color.darkened(0.12))
-			wings.append(wing)
+			wings.append(pivot)
 	var animal := {"node": node, "data": data, "hp": data.hp, "max_hp": data.hp,
 		"legs": legs, "wings": wings, "state": "graze", "timer": randf_range(1.0, 3.0),
 		"target": pos, "phase": randf() * TAU, "pet_cooldown": 0.0,
 		"bar_frac": 1.0, "bar_ghost": 1.0, "bar_ghost_delay": 0.0, "bar_alpha": 0.0,
-		"boss": false}
+		"boss": false, "flight_offset": randf_range(8.5, 11.5),
+		"orbit_radius": randf_range(15.0, 19.0),
+		"orbit_dir": 1.0 if randf() < 0.5 else -1.0}
 	_build_enemy_bar(animal)
 	animal.bar_y = 2.0 * s + 0.4
 	animals.append(animal)
@@ -5316,18 +5841,53 @@ func _update_animals(delta: float) -> void:
 			node.queue_free()
 			continue
 		animal.pet_cooldown = maxf(0.0, animal.pet_cooldown - delta)
-		animal.timer -= delta
+		var tick_delta := PerfRef.throttle_delta(animal, delta, dist,
+			sim_distance, bool(data.get("bird", false))
+			or dist < 10.0 or (bool(data.hostile) and dist < 26.0))
+		if tick_delta <= 0.0:
+			continue
+		animal.timer -= tick_delta
 		var speed := 0.0
 		var move_dir := Vector3.ZERO
 		if data.get("bird", false):
-			animal.phase += delta * 0.55
-			node.position = node.position.lerp(
-				Vector3(player.position.x + cos(animal.phase) * 17.0, Terrain.height(player.position.x, player.position.z) + 9.5 + sin(elapsed * 1.7 + animal.phase) * 1.6,
-					player.position.z + sin(animal.phase) * 17.0), 1.0 - exp(-1.6 * delta))
-			node.rotation.y = -animal.phase
+			# Circling flight around the player. Altitude follows the
+			# heightfield under the BIRD (sampled at its orbit target and
+			# 7 m ahead along the orbit), never the player's ground and
+			# never a flat Y, so hillsides cannot swallow it.
+			var dir_sign := float(animal.get("orbit_dir", 1.0))
+			animal.phase += tick_delta * 0.55 * dir_sign
+			var orbit_r := float(animal.get("orbit_radius", 17.0))
+			var tx := player.position.x + cos(animal.phase) * orbit_r
+			var tz := player.position.z + sin(animal.phase) * orbit_r
+			var tangent := Vector2(-sin(animal.phase),
+				cos(animal.phase)) * dir_sign
+			var bob := sin(elapsed * 1.7 + animal.phase * 3.0) * 1.2
+			var target := Vector3(tx, _bird_flight_y(tx, tz,
+				float(animal.get("flight_offset", 9.5)) + bob,
+				tangent * 7.0), tz)
+			node.position = node.position.lerp(target,
+				1.0 - exp(-1.6 * tick_delta))
+			# Hard clearance floor while the lerp crosses rising ground:
+			# a flying bird is never at/below terrain + 6 m. Landing or
+			# perching would be an explicit state, never this fallthrough.
+			node.position.y = maxf(node.position.y, _bird_flight_y(
+				node.position.x, node.position.z, 6.0))
+			node.rotation.y = atan2(tangent.x, tangent.y)
+			node.rotation.z = -0.30 * dir_sign  # bank into the turn
+			# Flap/glide cycle: strong beats, then a near-flat glide.
+			var glide := 0.15 + 0.85 * maxf(0.0,
+				sin(elapsed * 0.9 + animal.phase * 5.0))
+			var flap := sin(elapsed * 12.0 + animal.phase * 5.0) \
+				* 0.80 * glide
 			for i in animal.wings.size():
-				animal.wings[i].rotation.z = sin(elapsed * 13.0) * 0.75 * (1.0 if i == 0 else -1.0)
-		elif data.hostile and dist < 21.0 and dist > 1.7:
+				animal.wings[i].rotation.z = flap * (1.0 if i == 0 else -1.0)
+			_update_enemy_bar(animal, tick_delta, dist)
+			# BIRDS STOP HERE. Falling through to the ground-animal code
+			# below (move_dir == ZERO) snapped node.position.y onto
+			# Terrain.ground_height every frame: birds flapping on the
+			# ground. That was the bug.
+			continue
+		if data.hostile and dist < 21.0 and dist > 1.7:
 			move_dir = to_player.normalized()
 			speed = data.speed
 			animal.state = "hunt"
@@ -5344,7 +5904,7 @@ func _update_animals(delta: float) -> void:
 			move_dir = -to_player.normalized()
 			speed = data.speed
 			animal.state = "flee"
-		elif dist < 4.2 and randf() < delta * 0.35:
+		elif dist < 4.2 and randf() < tick_delta * 0.35:
 			animal.state = "flee"
 		else:
 			if animal.timer <= 0.0:
@@ -5359,32 +5919,37 @@ func _update_animals(delta: float) -> void:
 					move_dir = to_target.normalized()
 					speed = data.speed * 0.38
 		if move_dir.length() > 0.01:
-			node.position += move_dir * speed * delta
+			node.position += move_dir * speed * tick_delta
 			node.rotation.y = lerp_angle(node.rotation.y, atan2(move_dir.x, move_dir.z),
-				1.0 - exp(-6.0 * delta))
-			animal.phase += delta * speed * 2.6
+				1.0 - exp(-6.0 * tick_delta))
+			animal.phase += tick_delta * speed * 2.6
 			for i in animal.legs.size():
 				animal.legs[i].rotation.x = sin(animal.phase + (i % 2) * PI) * 0.65
 			node.position.y = Terrain.ground_height(node.position.x, node.position.z, node.position.y) + absf(sin(animal.phase * 2.0)) * 0.09
 		else:
 			for leg in animal.legs:
-				leg.rotation.x = lerpf(leg.rotation.x, 0.0, 1.0 - exp(-8.0 * delta))
+				leg.rotation.x = lerpf(leg.rotation.x, 0.0, 1.0 - exp(-8.0 * tick_delta))
 			node.position.y = Terrain.ground_height(node.position.x, node.position.z, node.position.y)
 			var head := node.find_child("Head", true, false)
 			if head:
 				head.position.y = 1.35 * data.scale \
 					- (0.34 * data.scale if animal.state == "graze" else 0.0) \
 					+ sin(elapsed * 1.8 + animal.phase) * 0.04
-		_update_enemy_bar(animal, delta, dist)
+		_update_enemy_bar(animal, tick_delta, dist)
 
 
 func _damage_animal(animal: Dictionary, damage: float) -> void:
+	if animal.get("dead", false):
+		return  # B1: one hunt, one loot/XP payout
 	animal.hp -= damage
 	animal.bar_ghost_delay = 0.45
 	animal.state = "flee"
 	_damage_number(animal.node.position + Vector3(0, 2.2, 0), damage, Color(1.0, 0.9, 0.45))
 	if animal.hp <= 0.0:
+		animal["dead"] = true
+		animal.hp = 0.0
 		var pos: Vector3 = animal.node.position
+		_death_shards(pos + Vector3(0, 0.8, 0), Color(0.8, 0.95, 0.85))
 		animals.erase(animal)
 		if animal.has("bar_root"):
 			animal.bar_root.queue_free()
@@ -5412,7 +5977,7 @@ var _mp_sync_timer := 0.0
 const CHAT_W := 340.0
 const CHAT_H := 118.0
 const CHAT_IDLE_FADE := 6.0  # s without a message before dimming
-const CHAT_IDLE_ALPHA := 0.6  # panel modulate; kit also dims bg
+const CHAT_IDLE_ALPHA := 1.0  # kit bg_alpha carries idle fade; double-dim washed chat white over bright ground  # panel modulate; kit also dims bg
 const HOTBAR_PX := 54.0
 const PLAYER_FRAME_SIZE := Vector2(280, 112)
 const PARTY_W := 208.0
@@ -5662,6 +6227,14 @@ func _rpc_hello(remote_name: String, remote_level: int, character_index: int) ->
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
+func _rpc_sync_packet(data: PackedByteArray) -> void:
+	var decoded := PerfRef.PacketBatcher.decode(data)
+	if decoded.is_empty():
+		return
+	_rpc_sync(decoded.pos, decoded.rot_y, decoded.anim)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
 func _rpc_sync(pos: Vector3, rot_y: float, anim_name: String) -> void:
 	var peer_id := multiplayer.get_remote_sender_id()
 	if not remote_players.has(peer_id):
@@ -5682,10 +6255,12 @@ func _update_mp(delta: float) -> void:
 			remote.target_rot, 1.0 - exp(-10.0 * delta))
 	if not mp_active:
 		return
-	_mp_sync_timer -= delta
-	if _mp_sync_timer <= 0.0:
-		_mp_sync_timer = 0.1
-		_rpc_sync.rpc(player.position, player.rotation.y, player_anim_name)
+	# B3 packet batching: quantised single packet, anim only on
+	# change, idle heartbeat 1 Hz instead of 10 Hz sync spam.
+	var packet := _mp_batcher.offer(delta, player.position,
+		player.rotation.y, player_anim_name)
+	if not packet.is_empty():
+		_rpc_sync_packet.rpc(packet)
 
 
 # NPC adventurers: named "other players" so the world feels alive offline.
@@ -5754,8 +6329,13 @@ func _update_adventurers(delta: float) -> void:
 			adv.hp = minf(float(adv.max_hp), float(adv.hp) + 4.0 * delta)
 		if node.position.distance_to(player.position) > 160.0:
 			continue
-		adv.wait -= delta
-		adv.attack_cd -= delta
+		var tick_delta := PerfRef.throttle_delta(adv, delta,
+			node.position.distance_to(player.position), sim_distance,
+			node.position.distance_to(player.position) < 42.0)
+		if tick_delta <= 0.0:
+			continue
+		adv.wait -= tick_delta
+		adv.attack_cd -= tick_delta
 		# Fight the nearest monster within 26 m of home, else wander town.
 		var prey: Dictionary = {}
 		var prey_dist := 26.0
@@ -5769,9 +6349,9 @@ func _update_adventurers(delta: float) -> void:
 			var to_prey: Vector3 = prey.node.position - node.position
 			to_prey.y = 0
 			node.rotation.y = lerp_angle(node.rotation.y, atan2(to_prey.x, to_prey.z),
-				1.0 - exp(-8.0 * delta))
+				1.0 - exp(-8.0 * tick_delta))
 			if prey_dist > 2.4:
-				node.position += to_prey.normalized() * 4.6 * delta
+				node.position += to_prey.normalized() * 4.6 * tick_delta
 				_play_anim(adv.anim, "Running_A", 0.95)
 			elif adv.attack_cd <= 0.0:
 				adv.attack_cd = 1.15
@@ -5787,9 +6367,9 @@ func _update_adventurers(delta: float) -> void:
 					adv.wait = randf_range(1.5, 5.0)
 				_play_anim(adv.anim, "Idle")
 			else:
-				node.position += to_target.normalized() * 2.6 * delta
+				node.position += to_target.normalized() * 2.6 * tick_delta
 				node.rotation.y = lerp_angle(node.rotation.y,
-					atan2(to_target.x, to_target.z), 1.0 - exp(-6.0 * delta))
+					atan2(to_target.x, to_target.z), 1.0 - exp(-6.0 * tick_delta))
 				_play_anim(adv.anim, "Walking_A", 0.95)
 
 
@@ -5877,7 +6457,7 @@ func _build_town_landmarks() -> void:
 		_box(root, Vector3(0, 3.52, 0), Vector3(1.0, 0.24, 1.0),
 			Color(0.55, 0.34, 0.20))
 		var orb := _sphere(root, Vector3(0, 3.95, 0), 0.30, Color.WHITE)
-		orb.mesh.material = _emissive(Color(0.55, 0.85, 1.0), 1.7)
+		orb.material_override = _emissive(Color(0.55, 0.85, 1.0), 1.7)
 		# Hanging banner facing the plaza + vine blobs up one side.
 		var banner := _box(root, Vector3(0, 2.55, 0.5),
 			Vector3(0.5, 1.1, 0.05), banner_cols[i % 3])
@@ -5922,7 +6502,7 @@ func _build_town_landmarks() -> void:
 	top_basin.position = Vector3(0, 3.1, 16)
 	add_child(top_basin)
 	var spout := _sphere(self, Vector3(0, 3.75, 16), 0.3, Color.WHITE)
-	spout.mesh.material = _emissive(Color(0.6, 0.85, 1.0), 1.6)
+	spout.material_override = _emissive(Color(0.6, 0.85, 1.0), 1.6)
 	colliders.append({"pos": Vector3(0, 0, 16), "radius": 3.9})
 	# Clock tower behind plaza.
 	var tower_pos := Vector3(-26, 0, -18)
@@ -6034,7 +6614,12 @@ func _toggle_inventory() -> void:
 				BBEconomyDepthRef.summary_lines(economy_state)))
 			+ ("\n" + "\n".join(PackedStringArray(
 				survival.summary_lines(inventory))) if survival else "")
-			+ "\n[6] eat · [7] cure · [8]/[9] crystals · [P] status"]
+			+ "\n[6] eat · [7] cure · [8]/[9] crystals · [P] status"
+			+ "\n⚔ %s\n◈ %s\n%s\n[F6] Armoury · throw MMB tap/[F7]" % [
+				BBWeaponsArmourRef.moveset_line(str(
+					WEAPON_REGISTRY[appearance.weapon].kind)),
+				BBWeaponsArmourRef.shield_line(_shield_key()),
+				BBWeaponsArmourRef.summary_line(w2_state)]]
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if open else Input.MOUSE_MODE_CAPTURED
 	_refresh_panel_hud()
 
@@ -6637,12 +7222,12 @@ func _update_horse(delta: float) -> void:
 
 func _trav_common(delta: float) -> void:
 	# Shared per-frame upkeep for branch modes (vehicle/climb/grapple).
-	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * float(slot_mods.get("mana_regen_mult", 1.0)) * (survival.mana_regen_mult() if survival else 1.0) * delta)
+	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * float(slot_mods.get("mana_regen_mult", 1.0)) * float(w2_mods.get("mana_regen_mult", 1.0)) * (survival.mana_regen_mult() if survival else 1.0) * delta)
 	for key in cooldowns:
 		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
 	attack_timer = maxf(0.0, attack_timer - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
-	if player_hp < player_max_hp:
+	if player_hp < player_max_hp and not dead:
 		player_hp = minf(player_max_hp, player_hp + delta * (1.2 + float(slot_mods.get("hp_regen_per_sec", 0.0)))) if not survival or survival.hp_regen_allowed() else player_hp
 	_update_bars(delta)
 
@@ -7119,11 +7704,11 @@ func _build_landmarks() -> void:
 		var a := i * TAU / 7.0
 		var canopy := _sphere(self, tree_pos + Vector3(cos(a) * 9.0,
 			36.0 + sin(i * 2.3) * 3.5, sin(a) * 9.0), randf_range(7.5, 10.5), Color.WHITE)
-		canopy.mesh.material = _emissive(Color(0.98, 0.78, 0.3), 0.85)
-		glow_mats.append(canopy.mesh.material)
+		canopy.material_override = _emissive(Color(0.98, 0.78, 0.3), 0.85)
+		glow_mats.append(canopy.material_override)
 	var crown := _sphere(self, tree_pos + Vector3(0, 43, 0), 11.0, Color.WHITE)
-	crown.mesh.material = _emissive(Color(1.0, 0.85, 0.38), 1.0)
-	glow_mats.append(crown.mesh.material)
+	crown.material_override = _emissive(Color(1.0, 0.85, 0.38), 1.0)
+	glow_mats.append(crown.material_override)
 	for i in 6:
 		var a := i * TAU / 6.0
 		_box(self, tree_pos + Vector3(cos(a) * 15.0, 1.8, sin(a) * 15.0),
@@ -7148,8 +7733,8 @@ func _build_landmarks() -> void:
 	_box(self, temple + Vector3(0, 10.4, -8), Vector3(24, 1.2, 2.2), Color(0.6, 0.58, 0.54))
 	_box(self, temple + Vector3(0, 3.2, 0), Vector3(4.5, 3.4, 3.5), Color(0.58, 0.55, 0.5))
 	var idol := _sphere(self, temple + Vector3(0, 6.2, 0), 1.15, Color.WHITE)
-	idol.mesh.material = _emissive(Color(0.45, 0.95, 0.6), 1.5)
-	glow_mats.append(idol.mesh.material)
+	idol.material_override = _emissive(Color(0.45, 0.95, 0.6), 1.5)
+	glow_mats.append(idol.material_override)
 	_build_plaque(temple + Vector3(7, 0, 12),
 		{"name": "Temple of the Verdant Idol",
 		"lore": "Older than Aurelion, the temple was built for a forest god whose name the vines have eaten. The idol still glows on moonless nights."})
@@ -7200,7 +7785,7 @@ func _build_landmarks() -> void:
 		fall_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		fall_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		fall_mat.albedo_color = Color(0.55, 0.8, 1.0, 0.4)
-		fall.mesh.material = fall_mat
+		fall.material_override = fall_mat
 	# Ruined city with giant planted swords at (620,-300).
 	var ruin := Vector3(620, 0, -300)
 	for i in 9:
@@ -7394,43 +7979,20 @@ func _build_player() -> void:
 				player_anim.get_animation(loop_name).loop_mode = Animation.LOOP_LINEAR
 		player_anim.play("Idle")
 	player_anim_name = "Idle"
-	cape_node = player_model.find_child("Knight_Cape", true, false)
-	if not cape_node:
-		cape_node = player_model.find_child("Rogue_Cape", true, false)
+	cape_node = null
+	for cape_name in ["Knight_Cape", "Rogue_Cape", "Barbarian_Cape",
+			"Mage_Cape", "Ranger_Cape"]:
+		cape_node = player_model.find_child(cape_name, true, false)
+		if cape_node:
+			break
 	if cape_node:
 		# Sit the cape behind the shoulder blades, clear of the torso.
 		cape_node.position.z -= 0.1
 		cape_node.rotation.x = 0.3
 	_apply_gear()
+	_w2_refresh()  # Lane W2 armour shell + set-bonus stats
 	_apply_character_stats()
 
-
-func _apply_weapon_visibility() -> void:
-	if not player_model:
-		return
-	var knight: bool = appearance.character == 0
-	var show_set := {}
-	if knight:
-		match appearance.weapon:
-			0: show_set = {"1H_Sword": true}
-			1: show_set = {"2H_Sword": true}
-			2: show_set = {"1H_Sword": true, "Round_Shield": true}
-	else:
-		match appearance.weapon:
-			0: show_set = {"Knife": true}
-			1: show_set = {"Knife": true, "Knife_Offhand": true}
-			2: show_set = {"1H_Crossbow": true}
-	var attachments := ["1H_Sword", "1H_Sword_Offhand", "2H_Sword", "Round_Shield",
-		"Badge_Shield", "Rectangle_Shield", "Spike_Shield", "Knife", "Knife_Offhand",
-		"1H_Crossbow", "2H_Crossbow", "Throwable"]
-	for node_name in attachments:
-		var node := player_model.find_child(node_name, true, false)
-		if node:
-			node.visible = show_set.has(node_name)
-	for cape_name in ["Knight_Cape", "Rogue_Cape"]:
-		var cape := player_model.find_child(cape_name, true, false)
-		if cape:
-			cape.visible = appearance.cape == 1
 
 
 func _spawn_enemy(boss: bool, at_pos := Vector3.INF, stat_mult := 1.0,
@@ -7505,7 +8067,7 @@ func _build_enemy_bar(enemy: Dictionary) -> void:
 		mat.albedo_color = layer[3]
 		mat.no_depth_test = true
 		mat.render_priority = layer[4]
-		quad.material = mat
+		mi.material_override = mat
 		mi.mesh = quad
 		mi.position = Vector3(0, 0.045 if layer[0] == "shine" else 0.0, layer[5])
 		root.add_child(mi)
@@ -7521,7 +8083,7 @@ func _build_enemy_bar(enemy: Dictionary) -> void:
 		tm.albedo_color = Color(0.05, 0.04, 0.07, 0.8)
 		tm.no_depth_test = true
 		tm.render_priority = 15
-		tq.material = tm
+		tick.material_override = tm
 		tick.mesh = tq
 		tick.position = Vector3(-width / 4.0 + i * width / 4.0, 0, 0.06)
 		root.add_child(tick)
@@ -7558,13 +8120,13 @@ func _update_enemy_bar(enemy: Dictionary, delta: float, dist: float) -> void:
 		mi.scale.x = maxf(f, 0.001)
 		mi.position.x = -(1.0 - f) * w * 0.5
 	for part_name in enemy.bar_parts:
-		var mat := (enemy.bar_parts[part_name].mesh.material as StandardMaterial3D)
+		var mat := (enemy.bar_parts[part_name].material_override as StandardMaterial3D)
 		mat.albedo_color.a = enemy.bar_alpha * (0.92 if part_name in ["frame", "bg"] else 0.98)
-	var fill_mat := (enemy.bar_parts.fill.mesh.material as StandardMaterial3D)
+	var fill_mat := (enemy.bar_parts.fill.material_override as StandardMaterial3D)
 	var pulse := 0.75 + sin(elapsed * 9.0) * 0.25 if frac < 0.25 else 1.0
 	fill_mat.albedo_color = Color(0.95, 0.3, 0.2).lerp(Color(0.78, 0.14, 0.17), frac)
 	fill_mat.albedo_color.a = enemy.bar_alpha * pulse
-	var frame_mat := (enemy.bar_parts.frame.mesh.material as StandardMaterial3D)
+	var frame_mat := (enemy.bar_parts.frame.material_override as StandardMaterial3D)
 	frame_mat.albedo_color = Color(0.85, 0.65, 0.25, enemy.bar_alpha) if is_locked \
 		else Color(0.05, 0.04, 0.07, enemy.bar_alpha * 0.92)
 
@@ -7823,8 +8385,7 @@ func _build_creator() -> void:
 	creator_layer.add_child(dive_overlay)
 	respawn_button = UiKitRef.button("RESPAWN", Vector2(300, 54), true, 22)
 	respawn_button.visible = false
-	respawn_button.pressed.connect(
-		func() -> void: get_tree().reload_current_scene())
+	respawn_button.pressed.connect(func() -> void: _respawn_player())
 	creator_layer.add_child(respawn_button)
 	dive_label = _label(creator_layer, Vector2(240, 300), 54)
 	dive_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -7959,10 +8520,12 @@ func _refresh_creator_info() -> void:
 		for i in mini(gear_names.size(), creator_buttons.size()):
 			(creator_buttons[i] as Button).text = "%s\n%s" % [
 				gear_titles[i], gear_names[i]]
-	creator_info.text = "◆ SWORD SKILLS\n⚔ Ember Blade · ❄ Glacial Arc\n⚡ Storm Edge · ➤ Dash Slash\nHold RMB: aim sword skill\n◆ GEAR\n⚔ %s\n◈ %s · ▲ %s\nCape %s · Pauldrons %s" % [
+	creator_info.text = "◆ SWORD SKILLS\n⚔ Ember Blade · ❄ Glacial Arc\n⚡ Storm Edge · ➤ Dash Slash\nHold RMB: aim sword skill\n◆ GEAR\n⚔ %s\n%s\n◈ %s · ▲ %s\n%s\nCape %s · Pauldrons %s" % [
 		WEAPON_REGISTRY[appearance.weapon].name,
+		BBWeaponsArmourRef.moveset_line(str(WEAPON_REGISTRY[appearance.weapon].kind)),
 		SHIELD_REGISTRY[appearance.shield].name,
 		HELMET_REGISTRY[appearance.helmet].name,
+		BBWeaponsArmourRef.shield_line(_shield_key()),
 		"On" if appearance.cape == 1 else "Off",
 		"On" if appearance.pauldrons == 1 else "Off"]
 
@@ -8219,6 +8782,13 @@ func _build_hud() -> void:
 	level_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_style_banner(level_banner)
 	level_banner.visible = false
+	# Lane W2 pouch/set chip, bottom-right (placed by _layout_hud).
+	w2_hud_panel = _panel(layer, Vector2(760, 668), Vector2(504, 36),
+		Color(0.10, 0.08, 0.05, 0.85))
+	w2_hud_label = _label(layer, Vector2(772, 676), 13)
+	w2_hud_label.size = Vector2(480, 22)
+	w2_hud_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	w2_hud_label.text = BBWeaponsArmourRef.summary_line(w2_state)
 	lock_marker = MeshInstance3D.new()
 	var marker_mesh := SphereMesh.new()
 	marker_mesh.radius = 0.22
@@ -8294,6 +8864,12 @@ func _layout_hud() -> void:
 	var v := get_viewport().get_visible_rect().size
 	# Lane U2 zones: cursor chip under the player frame, haven/duel
 	# banners top-centre below the boss bar, panels centred.
+	if w2_hud_panel:
+		w2_hud_panel.position = Vector2(v.x - 520.0, v.y - 52.0)
+		w2_hud_panel.size = Vector2(504, 36)
+	if w2_hud_label:
+		w2_hud_label.position = Vector2(v.x - 508.0, v.y - 44.0)
+		w2_hud_label.size = Vector2(480, 22)
 	if _party_hud:
 		_party_hud.position = Vector2(16, 16.0 + PLAYER_FRAME_SIZE.y + 52.0)
 	if _party_panel:
@@ -8728,7 +9304,14 @@ func _update_crosshair() -> void:
 	crosshair_node.power = charge_power
 	crosshair_node.selected_name = _power_display_name()
 	crosshair_node.expand = crosshair_pulse
-	crosshair_node.queue_redraw()
+	var key := "%s|%s|%s|%.2f|%s|%.2f" % [crosshair_node.visible,
+		crosshair_node.locked, crosshair_node.fpp,
+		snappedf(crosshair_node.power, 0.05),
+		crosshair_node.selected_name,
+		snappedf(crosshair_node.expand, 0.05)]
+	if key != _crosshair_key:
+		_crosshair_key = key
+		crosshair_node.queue_redraw()
 
 
 func _update_hud() -> void:
@@ -8792,7 +9375,7 @@ func _process(delta: float) -> void:
 	_update_swarm(delta)
 	_update_survival(delta)
 	if Input.is_key_pressed(KEY_R) and dead:
-		get_tree().reload_current_scene()
+		_respawn_player()
 		return
 	if game_state in ["creator", "dive_intro"]:
 		cam_yaw += delta * 0.35
@@ -8823,6 +9406,7 @@ func _process(delta: float) -> void:
 		_update_gates(delta)
 		_update_enemy_projectiles(delta)
 		_update_player_projectiles(delta)
+		_w2_update(delta)  # Lane W2 throwables/bleed/regen
 		_update_horse(delta)
 		_update_aim()
 		_update_houses(delta)
@@ -8852,7 +9436,7 @@ func _process(delta: float) -> void:
 		_update_full_map()
 	if waypoint_marker:
 		waypoint_marker.rotation.y += delta * 1.6
-		waypoint_marker.position.y = 2.2 + sin(elapsed * 2.4) * 0.35
+		waypoint_marker.position.y = waypoint_pos.y + 2.2 + sin(elapsed * 2.4) * 0.35
 	snare_timer = maxf(0.0, snare_timer - delta)
 	if _message_timer > 0.0:
 		_message_timer -= delta
@@ -8891,8 +9475,11 @@ func _process(delta: float) -> void:
 			cloud.position.x = player.position.x - 150.0
 			cloud.position.z = player.position.z + randf_range(-130, 130)
 	crosshair_pulse = maxf(0.0, crosshair_pulse - delta * 26.0)
-	_update_nameplates()
-	_update_blob_shadows()
+	_hud_slow_timer -= delta
+	if _hud_slow_timer <= 0.0:
+		_hud_slow_timer = 0.1
+		_update_nameplates()
+		_update_blob_shadows()
 	_update_trajectory()
 	_update_crosshair()
 	_update_traversal_frame(delta)
@@ -8904,9 +9491,18 @@ func _update_swarm(delta: float) -> void:
 		var q: Dictionary = auto_quality.settings()
 		auto_quality.apply_to_viewport(get_viewport())
 		if sun_light:
-			sun_light.shadow_enabled = bool(q.get("shadow_enabled", true))
-			sun_light.directional_shadow_max_distance = minf(float(q.get("view_distance", 140.0)), 125.0)
+			sun_light.shadow_enabled = bool(q.get("shadow_enabled", true)) \
+				and sin((time_of_day - 0.25) * TAU) > 0.09
+			# Cap at 64 m: stretching the 2-split map to 125 m doubles
+			# texel size and brings back the dusk moire striping.
+			sun_light.directional_shadow_max_distance = minf(float(q.get("view_distance", 140.0)), 64.0)
 		CombatFXRef.quality_scale = float(q.get("particle_scale", 1.0))
+		if not _perf_manual:
+			render_chunks = clampi(int(q.get("chunk_radius",
+				render_chunks)), 2, 5)
+			sim_distance = float(q.get("sim_distance", sim_distance))
+			WV.set_leaves_fast(bool(q.get("leaves_fast", false)))
+			particle_density = float(q.get("particle_scale", 1.0))
 	if dodge_timer > 0.0:
 		dodge_timer = maxf(0.0, dodge_timer - delta)
 		if player and game_state == "playing":
@@ -8942,7 +9538,10 @@ func _update_swarm(delta: float) -> void:
 				0.0035 + float(wp.get("fog_density_add", 0.0))
 				+ _env_fog_add, 0.4)
 		if rain_particles:
-			weather.configure_rain(rain_particles, wp, player.position)
+			weather.configure_rain(rain_particles, wp, player.position,
+				particle_density,
+				not inside_house.is_empty()
+				or (dungeon != null and dungeon.active))
 		if audio:
 			var day_f := clampf(sin((time_of_day - 0.25) * TAU) * 2.2 + 0.25, 0.0, 1.0)
 			# Habitat + audio cues (E1 APIs) shape the ambience mix:
@@ -9037,12 +9636,17 @@ func _update_swarm(delta: float) -> void:
 
 
 func _nearby_colliders(pos: Vector3) -> Array:
-	var result: Array = []
+	# B3 spatial hash: authored colliders indexed in a 20 m grid,
+	# rebuilt only when the authored set grows (village stream-in).
+	# Result buffer is reused (callers consume it immediately).
+	var result := _nearby_buf
+	result.clear()
 	if dungeon and dungeon.active:
 		result.append_array(dungeon.colliders_for_current())
-	for collider in colliders:
-		if collider.pos.distance_squared_to(pos) < 1600.0:
-			result.append(collider)
+	if _collider_hash_count != colliders.size():
+		_collider_hash_count = colliders.size()
+		_collider_hash.build(colliders)
+	_collider_hash.query_radius(pos, 40.0, result)
 	var centre := _chunk_of(pos)
 	for dx in range(-1, 2):
 		for dz in range(-1, 2):
@@ -9174,10 +9778,10 @@ func _update_player(delta: float) -> void:
 	elif not sprinting:
 		stamina_regen_delay = maxf(0.0, stamina_regen_delay - delta)
 		if stamina_regen_delay <= 0.0 and not gliding:
-			stamina = minf(stamina_max, stamina + 16.0 * _mod("stamina_regen_mult") * float(slot_mods.get("stamina_regen_mult", 1.0)) * (survival.stamina_regen_mult() if survival else 1.0) * delta)
+			stamina = minf(stamina_max, stamina + 16.0 * _mod("stamina_regen_mult") * float(slot_mods.get("stamina_regen_mult", 1.0)) * float(w2_mods.get("stamina_regen_mult", 1.0)) * (survival.stamina_regen_mult() if survival else 1.0) * delta)
 		if exhausted and stamina > 30.0:
 			exhausted = false
-	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * float(slot_mods.get("mana_regen_mult", 1.0)) * (survival.mana_regen_mult() if survival else 1.0) * delta)
+	mana = minf(mana_max, mana + 9.0 * _mod("mana_regen_mult") * float(slot_mods.get("mana_regen_mult", 1.0)) * float(w2_mods.get("mana_regen_mult", 1.0)) * (survival.mana_regen_mult() if survival else 1.0) * delta)
 	for key in cooldowns:
 		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
 	cast_timer = maxf(0.0, cast_timer - delta)
@@ -9202,7 +9806,9 @@ func _update_player(delta: float) -> void:
 		move = move.normalized()
 		var speed := (SC.SPRINT_SPEED if sprinting else SC.RUN_SPEED) * action_slow * speed_mult \
 			* BBMenuEquipmentRef.speed_factor_for(inventory, level) \
-			* (0.3 if snare_timer > 0.0 else 1.0) * (0.45 if blocking else 1.0) \
+			* (0.3 if snare_timer > 0.0 else 1.0) \
+			* (0.45 if blocking and _shield_key() != "tower_shield"
+				else (0.3 if blocking else 1.0)) \
 			* ((1.85 if horse_energy > 0.0 else 1.3) if mounted else 1.0) \
 			* TraversalRef.swim_speed_factor(swim_depth_now, sprinting) \
 			* float(survival.speed_mult() if survival and not mounted else 1.0)
@@ -9412,7 +10018,7 @@ func _update_player(delta: float) -> void:
 			vertical_vel, delta, mounted)
 	attack_timer = maxf(0.0, attack_timer - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
-	if player_hp < player_max_hp:
+	if player_hp < player_max_hp and not dead:
 		player_hp = minf(player_max_hp, player_hp + delta * (1.2 + float(slot_mods.get("hp_regen_per_sec", 0.0)))) if not survival or survival.hp_regen_allowed() else player_hp
 	_update_bars(delta)
 	# Cape: flare BACKWARD (positive rotation.x swings the hem behind the
@@ -9486,6 +10092,8 @@ func _update_combat_feel(delta: float) -> void:
 
 func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 		burst_color: Color, by_player := true, attacker_name := "") -> void:
+	if enemy.get("dead", false):
+		return  # B1: corpse hits never re-kill
 	# Lane 6 idle-XP fix: only player-caused damage credits rewards.
 	# NPC adventurers pass by_player=false; a kill is credited to the
 	# player only on a player killing blow or if the player damaged the
@@ -9498,7 +10106,10 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 		elif attacker_name != "":
 			party.add_threat(_enemy_key(enemy), attacker_name, damage,
 				BBPartyRef.role_of(attacker_name))
-	var crit := randf() < 0.12
+	if elapsed < float(enemy.get("w2_sunder_until", -1.0)):
+		damage *= 1.25  # W2 sundered armour
+	var crit := randf() < 0.12 + float(w2_mods.get("crit_chance", 0.0)) \
+		+ float(enemy.get("w2_crit_bonus", 0.0))
 	if crit:
 		damage *= 1.6
 	if by_player and elapsed <= _riposte_until:
@@ -9564,6 +10175,323 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 	_update_hud()
 
 
+# ---- Lane W2: movesets, throwables, shield bash, armoury -------------------
+## Rules/data in scripts/weapons_armour.gd; this is the world side.
+
+func _w2_apply_status(enemy: Dictionary, effect: String,
+		base_damage: float) -> void:
+	if effect == "" or not enemies.has(enemy):
+		return
+	var def: Dictionary = BBWeaponsArmourRef.FINISHERS.get(effect, {})
+	match effect:
+		"bleed":
+			enemy["w2_bleed_until"] = elapsed + float(def.seconds)
+			enemy["w2_bleed_dps"] = maxf(2.0,
+				base_damage * float(def.dps_frac))
+			enemy["w2_bleed_tick"] = 0.5
+		"stagger", "launch":
+			enemy["stagger_timer"] = maxf(
+				float(enemy.get("stagger_timer", 0.0)), float(def.seconds))
+			enemy["windup_timer"] = 0.0
+			if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+				enemy.telegraph.finish()
+				enemy.erase("telegraph")
+		"sunder":
+			enemy["w2_sunder_until"] = elapsed + float(def.seconds)
+
+
+func _shield_bash() -> void:
+	var stats: Dictionary = BBWeaponsArmourRef.shield_stats(_shield_key())
+	if float(stats.bash) <= 0.0:
+		_show_message("No shield to bash with — equip one in the Armoury [F6].")
+		return
+	if _bash_cd > 0.0 or stamina < 10.0:
+		return
+	_bash_cd = 0.9
+	stamina -= 10.0
+	stamina_regen_delay = 0.8
+	_face_aim()
+	_play_anim(player_anim, "Blocking", 1.6)
+	_play_sfx("hit_metal", 0.8)
+	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	var hit_any := false
+	for enemy in enemies.duplicate():
+		var to_enemy: Vector3 = enemy.node.position - player.position
+		to_enemy.y = 0
+		if to_enemy.length() < 2.9 and facing.dot(to_enemy.normalized()) > 0.2:
+			hit_any = true
+			_damage_enemy(enemy,
+				(float(stats.bash) + level * 2.0)
+					* float(w2_mods.get("damage_mult", 1.0)),
+				to_enemy.normalized() * 2.2, Color(0.95, 0.85, 0.5))
+			_w2_apply_status(enemy, "stagger", 0.0)
+			_show_message("SHIELD BASH!")
+	if hit_any:
+		_train_skill("block")  # Shield Guard trains on bash too
+		shake_rig.add(0.25, facing)
+	_update_hud()
+
+
+func _cycle_throwable() -> void:
+	var id := BBWeaponsArmourRef.cycle_throwable(w2_state)
+	var def := BBWeaponsArmourRef.throwable_def(id)
+	var ammo := BBWeaponsArmourRef.ammo_of(w2_state, id)
+	_show_message("Pouch: %s %s" % [str(def.name),
+		"(returns to hand)" if ammo < 0 else "x%d" % ammo])
+	_play_sfx("ui_click", 1.2)
+	_w2_refresh_hud()
+
+
+func _throw_weapon() -> void:
+	if game_state != "playing" or dead or won or _menu_open():
+		return
+	if survival and survival.is_paralyzed():
+		_show_message("Paralysed — you cannot throw!")
+		return
+	if not active_vehicle.is_empty() or not climbing.is_empty() \
+			or not grappling.is_empty():
+		return
+	if _throw_cd > 0.0:
+		return
+	var id := str(w2_state.throwable)
+	var def := BBWeaponsArmourRef.throwable_def(id)
+	if id == "boomerang":
+		for proj in throwables_in_flight:
+			if str(proj.id) == "boomerang":
+				_show_message("The boomerang is still out — catch it first!")
+				return
+	if stamina < float(def.stamina):
+		_show_message("Not enough stamina to throw!")
+		return
+	var consumed: Dictionary = BBWeaponsArmourRef.consume_throw(w2_state)
+	if not bool(consumed.ok):
+		_show_message(str(consumed.msg))
+		_play_sfx("ui_click", 0.7)
+		return
+	stamina -= float(def.stamina)
+	stamina_regen_delay = 0.8
+	_throw_cd = float(def.cooldown)
+	_face_aim()
+	_play_anim(player_anim, "Spellcast_Shoot", 1.7)
+	_play_sfx("dash_slash", 1.5)
+	var origin := player.position + Vector3(0, 1.55, 0)
+	var target: Vector3 = aim_point + Vector3(0, 1.2, 0)
+	var base_dir := (target - origin).normalized()
+	if base_dir.length() < 0.1:
+		base_dir = Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	var count := int(def.count)
+	for i in count:
+		var fan := 0.0
+		if count > 1:
+			fan = deg_to_rad(float(def.fan_deg)) \
+				* (float(i) / float(count - 1) - 0.5) * 2.0
+		var dir := base_dir.rotated(Vector3.UP, fan)
+		var node := BBWeaponsArmourRef.build_throwable(id)
+		node.position = origin + dir * 0.5
+		add_child(node)
+		if id == "knife":
+			node.look_at(origin + dir * 10.0)
+		var damage: float = (14.0 + level * 3.5) * float(def.dmg) \
+			* float(w2_mods.get("throw_mult", 1.0)) \
+			* float(w2_mods.get("damage_mult", 1.0)) \
+			* (survival.damage_mult() if survival else 1.0)
+		throwables_in_flight.append({"node": node, "id": id,
+			"vel": dir * float(def.speed), "damage": damage,
+			"phase": "out", "age": 0.0, "ttl": 2.2, "hit_keys": {},
+			"trail": 0.0})
+	_train_skill("ranged_hit")  # pouch work trains Bow & Crossbow style
+	_w2_refresh_hud()
+	_update_hud()
+
+
+func _w2_update(delta: float) -> void:
+	_throw_cd = maxf(0.0, _throw_cd - delta)
+	_bash_cd = maxf(0.0, _bash_cd - delta)
+	if float(w2_mods.get("hp_regen", 0.0)) > 0.0 and not dead \
+			and game_state == "playing":
+		player_hp = minf(player_max_hp,
+			player_hp + float(w2_mods.hp_regen) * delta)
+	# Bleed ticks (direct HP, no hitstop spam; kill still credits).
+	for enemy in enemies.duplicate():
+		if enemy.get("dead", false):
+			continue
+		if elapsed < float(enemy.get("w2_bleed_until", -1.0)):
+			enemy["w2_bleed_tick"] = float(enemy.get("w2_bleed_tick", 0.5)) \
+				- delta
+			if float(enemy.w2_bleed_tick) <= 0.0:
+				enemy["w2_bleed_tick"] = 0.5
+				var tick_dmg := float(enemy.get("w2_bleed_dps", 2.0)) * 0.5
+				enemy.hp -= tick_dmg
+				enemy["last_player_hit"] = elapsed
+				_damage_number(enemy.node.position + Vector3(0, 2.4, 0),
+					tick_dmg, Color(0.95, 0.3, 0.25))
+				_burst(enemy.node.position + Vector3(0, 1.2, 0),
+					Color(0.85, 0.2, 0.18))
+				if enemy.hp <= 0.0:
+					_kill_enemy(enemy, true)
+	# Throwables in flight (boomerang curves home and is caught).
+	for proj in throwables_in_flight.duplicate():
+		if not is_instance_valid(proj.node):
+			throwables_in_flight.erase(proj)
+			continue
+		proj.age = float(proj.age) + delta
+		proj.ttl = float(proj.ttl) - delta
+		var def := BBWeaponsArmourRef.throwable_def(str(proj.id))
+		if str(proj.id) == "boomerang":
+			if str(proj.phase) == "out" and (float(proj.age) > 0.85
+					or proj.node.position.distance_to(player.position) > 21.0):
+				proj.phase = "return"
+				proj.hit_keys = {}  # may hit again on the way back
+			if str(proj.phase) == "return":
+				var home: Vector3 = player.position + Vector3(0, 1.45, 0)
+				var to_home: Vector3 = home - proj.node.position
+				if to_home.length() < 1.25:
+					_burst(home, Color(1.0, 0.75, 0.35))
+					_play_sfx("ui_click", 1.4)
+					proj.ttl = 0.0
+				else:
+					proj.vel = to_home.normalized() * 27.0
+			proj.node.rotation.y += delta * 16.0
+		elif str(proj.id) == "shuriken":
+			proj.node.rotation.y += delta * 22.0
+		proj.node.position += proj.vel * delta
+		proj.trail = float(proj.trail) - delta
+		if float(proj.trail) <= 0.0 and float(proj.ttl) > 0.0:
+			proj.trail = 0.06
+			var ghost := _sphere(self, proj.node.position, 0.07,
+				Color(def.color))
+			ghost.material_override = _emissive(Color(def.color), 1.2)
+			effects.append({"node": ghost, "ttl": 0.28, "max_ttl": 0.28,
+				"grow": 0.0})
+		# Hits: enemies (once per leg), then NPCs for consumables.
+		for enemy in enemies.duplicate():
+			var key := str(enemy.node.get_instance_id())
+			if proj.hit_keys.has(key):
+				continue
+			if proj.node.position.distance_to(
+					enemy.node.position + Vector3(0, 1.35, 0)) < 1.2:
+				proj.hit_keys[key] = true
+				enemy["w2_crit_bonus"] = float(def.crit)
+				_damage_enemy(enemy, float(proj.damage),
+					proj.vel.normalized() * 0.6, Color(def.color))
+				enemy.erase("w2_crit_bonus")
+				if enemies.has(enemy):
+					_w2_apply_status(enemy, str(def.effect),
+						float(proj.damage))
+				if str(proj.id) != "boomerang":
+					proj.ttl = 0.0
+				break
+		if float(proj.ttl) > 0.0 and str(proj.id) != "boomerang":
+			for npc in _all_npcs():
+				if float(npc.get("respawn", 0.0)) > 0.0:
+					continue
+				if proj.node.position.distance_to(
+						npc.node.position + Vector3(0, 1.35, 0)) < 1.15:
+					_hit_npc(npc, float(proj.damage))
+					proj.ttl = 0.0
+					break
+			if not (dungeon and dungeon.active) \
+					and proj.node.position.y < Terrain.height(
+						proj.node.position.x, proj.node.position.z) + 0.08:
+				proj.ttl = 0.0
+		if float(proj.ttl) <= 0.0:
+			throwables_in_flight.erase(proj)
+			proj.node.queue_free()
+
+
+func _toggle_armoury() -> void:
+	if w2_panel and w2_panel.visible:
+		_close_armoury()
+		return
+	if game_state != "playing" or dead:
+		return
+	_open_armoury()
+
+
+func _close_armoury() -> void:
+	if w2_panel:
+		w2_panel.visible = false
+	if game_state == "playing":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_refresh_panel_hud()
+
+
+func _open_armoury() -> void:
+	if w2_panel:
+		w2_panel.queue_free()
+	var weapons: Array = []
+	for w in WEAPON_REGISTRY:
+		weapons.append({"name": str(w.name), "kind": str(w.kind)})
+	var shields: Array = []
+	for sh in SHIELD_REGISTRY:
+		var key := "none"
+		if sh.get("kind", "") == "code":
+			key = str(sh.code)
+		elif sh.get("kind", "") == "node":
+			key = str(sh.node)
+		shields.append({"name": str(sh.name), "key": key})
+	w2_panel = BBWeaponsArmourRef.make_panel(
+		{"gold": gold, "level": level, "weapons": weapons,
+			"weapon_idx": appearance.weapon, "shields": shields,
+			"shield_idx": appearance.shield, "state": w2_state},
+		{"close": func() -> void: _close_armoury(),
+			"equip_weapon": func(i: int) -> void:
+				appearance.weapon = i
+				_apply_gear()
+				_w2_refresh()
+				_show_message("Equipped %s — %s" % [
+					str(WEAPON_REGISTRY[i].name),
+					BBWeaponsArmourRef.moveset_line(
+						str(WEAPON_REGISTRY[i].kind))])
+				_open_armoury(),
+			"equip_shield": func(i: int) -> void:
+				appearance.shield = i
+				_apply_gear()
+				_w2_refresh()
+				_show_message("Equipped %s — %s" % [
+					str(SHIELD_REGISTRY[i].name),
+					BBWeaponsArmourRef.shield_line(_shield_key())])
+				_open_armoury(),
+			"select_throwable": func(id: String) -> void:
+				w2_state.throwable = id
+				_w2_refresh_hud()
+				_open_armoury(),
+			"buy_ammo": func(id: String) -> void:
+				var res: Dictionary = BBWeaponsArmourRef.buy_ammo(
+					w2_state, id, gold)
+				gold = int(res.gold)
+				_show_message(str(res.msg))
+				_play_sfx("loot_coin" if bool(res.ok) else "ui_click")
+				_w2_refresh_hud()
+				_update_hud()
+				_open_armoury(),
+			"buy_piece": func(pid: String) -> void:
+				var res: Dictionary = BBWeaponsArmourRef.buy_piece(
+					w2_state, pid, gold)
+				gold = int(res.gold)
+				_show_message(str(res.msg))
+				_play_sfx("loot_coin" if bool(res.ok) else "ui_click")
+				_update_hud()
+				_open_armoury(),
+			"equip_piece": func(pid: String) -> void:
+				var res: Dictionary = BBWeaponsArmourRef.equip_piece(
+					w2_state, pid)
+				_show_message(str(res.msg))
+				if bool(res.ok):
+					_w2_refresh()
+					var lines := BBWeaponsArmourRef.set_bonus_lines(w2_state)
+					if not lines.is_empty():
+						_chat_system("Armour: " + " · ".join(
+							PackedStringArray(lines)))
+				_open_armoury()})
+	ui_layer.add_child(w2_panel)
+	w2_panel.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_refresh_panel_hud()
+	if audio:
+		audio.play_ui("open")
+
+
 func _attack() -> void:
 	if game_state != "playing" or attack_timer > 0.08 or dead or won:
 		return
@@ -9573,79 +10501,121 @@ func _attack() -> void:
 	if not active_vehicle.is_empty() or not climbing.is_empty() \
 			or not grappling.is_empty():
 		return  # hands busy: steering / climbing / grappling
-	if stamina < 8.0:
+	if blocking:
+		_shield_bash()  # Lane W2: block + click = shield bash
+		return
+	var weapon: Dictionary = WEAPON_REGISTRY[clampi(appearance.weapon, 0, WEAPON_REGISTRY.size() - 1)]
+	var kind := str(weapon.kind)
+	var ms: Dictionary = BBWeaponsArmourRef.moveset(kind)  # Lane W2
+	if stamina < float(ms.stamina):
 		_show_message("Not enough stamina to attack!")
 		return
-	stamina -= 8.0
+	stamina -= float(ms.stamina)
 	stamina_regen_delay = 0.8
-	var weapon: Dictionary = WEAPON_REGISTRY[clampi(appearance.weapon, 0, WEAPON_REGISTRY.size() - 1)]
-	attack_timer = float({"dagger": 0.24, "katana": 0.3, "axe": 0.52,
-		"greatsword": 0.5, "spear": 0.42}.get(weapon.kind, 0.38)) \
+	attack_timer = float(ms.swing) \
 		* (survival.swing_time_mult() if survival else 1.0)
 	_face_aim()
 	var swing := combo
 	combo = (combo + 1) % 3
-	var anim_speed: float = {"dagger": 1.9, "katana": 1.65, "axe": 1.0,
-		"greatsword": 1.05, "spear": 1.25}.get(weapon.kind, 1.35)
-	_play_anim(player_anim, ATTACK_ANIMS[swing], anim_speed)
+	_play_anim(player_anim, ATTACK_ANIMS[swing], float(ms.anim_speed))
 	var swing_facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 	_vfx_particles(player.position + Vector3(0, 1.4, 0) + swing_facing * 1.2,
 		Color(0.75, 0.9, 1.0, 0.85), "res://assets/vfx/circle_05.png",
 		14, 3.0, 0.32, 55.0, swing_facing, Vector3.ZERO, 0.75)
 	if audio:
-		audio.play_swing(0.3 + float(anim_speed) * 0.3)
+		audio.play_swing(0.3 + float(ms.anim_speed) * 0.3)
 	else:
 		_play_sfx("sword_swing" if swing < 2 else "melee_swing")
 	var facing := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
-	if weapon.kind == "bow":
+	if bool(ms.get("ranged", false)):
+		# Bow + crossbow (crossbow was melee before Lane W2).
 		var arrow := Node3D.new()
 		arrow.position = player.position + Vector3(0, 1.55, 0)
 		add_child(arrow)
-		_box(arrow, Vector3.ZERO, Vector3(0.06, 0.06, 1.15), Color(0.55, 0.4, 0.24))
+		_box(arrow, Vector3.ZERO,
+			Vector3(0.07, 0.07, 0.8) if kind == "crossbow"
+				else Vector3(0.06, 0.06, 1.15),
+			Color(0.4, 0.42, 0.48) if kind == "crossbow"
+				else Color(0.55, 0.4, 0.24))
 		var target_point: Vector3 = aim_point + Vector3(0, 1.2, 0)
 		arrow.look_at(target_point)
+		var ranged_damage: float = (16.0 + level * 4.0) * float(ms.dmg) \
+			* BBWeaponsArmourRef.combo_mult(kind, swing) \
+			* (skill_slots.damage_mult_for_kind(kind) if skill_slots else 1.0) \
+			* float(w2_mods.get("damage_mult", 1.0)) \
+			* (survival.damage_mult() if survival else 1.0)
+		if swing == 2 and str(ms.finisher) == "pierce":
+			ranged_damage *= 1.45
 		player_projectiles.append({"node": arrow,
-			"vel": (target_point - arrow.position).normalized() * 34.0,
-			"damage": (20.0 + level * 4.0) * (skill_slots.damage_mult_for_kind("bow") if skill_slots else 1.0) * (survival.damage_mult() if survival else 1.0), "ttl": 1.6})
-		_train_skill("ranged_hit")  # V1: bow trains by use
-		BBEconomyDepthRef.wear_gear(economy_state, "weapon", 0.25)  # U1: bow wear
-		_play_sfx("dash_slash", 1.6)
+			"vel": (target_point - arrow.position).normalized()
+				* float(ms.proj_speed),
+			"damage": ranged_damage, "ttl": 1.8,
+			"w2_effect": str(ms.finisher) if swing == 2 else ""})
+		if swing == 2:
+			_show_message("%s!" % BBWeaponsArmourRef.combo_name(kind, swing))
+		_train_skill("ranged_hit")  # V1: bow/crossbow train by use
+		BBEconomyDepthRef.wear_gear(economy_state, "weapon", 0.25)
+		_play_sfx("dash_slash", 1.6 if kind == "bow" else 1.1)
 		_update_hud()
 		return
 	var hit_any := false
 	if not locked_target.is_empty() and is_instance_valid(locked_target.node):
 		player.position = EnemyAIRef.melee_lunge(player.position,
-			locked_target.node.position, 3.4 if locked_target.boss else 2.7)
+			locked_target.node.position,
+			maxf(float(ms.lunge), 3.4 if locked_target.boss else 0.0))
 	for enemy in enemies.duplicate():
 		var to_enemy: Vector3 = enemy.node.position - player.position
 		to_enemy.y = 0
-		var reach := 3.4 if enemy.boss else 2.7
-		if to_enemy.length() < reach and facing.dot(to_enemy.normalized()) > 0.25:
+		var reach := maxf(float(ms.reach), 3.4 if enemy.boss else 0.0)
+		if to_enemy.length() < reach \
+				and facing.dot(to_enemy.normalized()) > float(ms.arc_dot):
 			hit_any = true
-			var damage: float = (16.0 + level * 4.0 + (10.0 if swing == 2 else 0.0)) * (skill_slots.damage_mult_for_kind(str(weapon.kind)) if skill_slots else 1.0) * float(BBEconomyRef.UPGRADE_TIERS[clampi(weapon_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].damage_mult) * BBEconomyDepthRef.gear_effectiveness(economy_state, "weapon") * float(survival.damage_mult() if survival else 1.0)
+			var damage: float = (16.0 + level * 4.0) * float(ms.dmg) \
+				* BBWeaponsArmourRef.combo_mult(kind, swing) \
+				* (skill_slots.damage_mult_for_kind(kind) if skill_slots else 1.0) \
+				* float(BBEconomyRef.UPGRADE_TIERS[clampi(weapon_tier, 0, BBEconomyRef.UPGRADE_TIERS.size() - 1)].damage_mult) \
+				* BBEconomyDepthRef.gear_effectiveness(economy_state, "weapon") \
+				* float(w2_mods.get("damage_mult", 1.0)) \
+				* float(survival.damage_mult() if survival else 1.0)
+			if swing == 2 and str(ms.finisher) == "pierce":
+				damage *= 1.45
 			var _ench: Dictionary = BBEconomyDepthRef.enchant_effect(economy_state, "weapon")
 			if str(_ench.stat) in ["burn_dps", "chain_damage"]:
 				damage += float(_ench.value)
 			elif str(_ench.stat) == "lifesteal_pct":
 				player_hp = minf(player_max_hp, player_hp + damage * float(_ench.value))
-			_damage_enemy(enemy, damage, to_enemy.normalized() * 0.8,
+			enemy["w2_crit_bonus"] = float(ms.crit)
+			var kb := float(ms.kb) * (1.9 if swing == 2
+				and str(ms.finisher) == "launch" else 1.0)
+			_damage_enemy(enemy, damage, to_enemy.normalized() * kb,
 				Color(0.95, 0.8, 0.35))
+			enemy.erase("w2_crit_bonus")
+			if swing == 2 and enemies.has(enemy):
+				_w2_apply_status(enemy, str(ms.finisher), damage)
 	for animal in animals.duplicate():
 		var to_animal: Vector3 = animal.node.position - player.position
 		to_animal.y = 0
-		if to_animal.length() < 3.0 and facing.dot(to_animal.normalized()) > 0.2:
+		if to_animal.length() < float(ms.reach) + 0.3 \
+				and facing.dot(to_animal.normalized()) > float(ms.arc_dot):
 			hit_any = true
-			_damage_animal(animal, 16.0 + level * 4.0)
+			_damage_animal(animal, (16.0 + level * 4.0) * float(ms.dmg))
 	for npc in _all_npcs():
 		if float(npc.get("respawn", 0.0)) > 0.0:
 			continue
 		var to_npc: Vector3 = npc.node.position - player.position
 		to_npc.y = 0
-		if to_npc.length() < 2.9 and facing.dot(to_npc.normalized()) > 0.2:
+		if to_npc.length() < float(ms.reach) + 0.2 \
+				and facing.dot(to_npc.normalized()) > float(ms.arc_dot):
 			hit_any = true
-			_hit_npc(npc, 16.0 + level * 4.0)
+			_hit_npc(npc, (16.0 + level * 4.0) * float(ms.dmg))
 	if hit_any:
-		_train_skill("melee_hit", {"kind": str(weapon.kind)})  # V1 mastery
+		if swing == 2:
+			_show_message("%s — %s!" % [
+				BBWeaponsArmourRef.combo_name(kind, swing),
+				str(BBWeaponsArmourRef.FINISHERS[str(ms.finisher)].label)])
+			if str(ms.finisher) == "focus":
+				stamina = minf(stamina_max, stamina + 14.0)
+		_train_skill("melee_hit", {"kind": kind})  # V1 mastery
 		var _dur_before := float(BBEconomyDepthRef.gear(economy_state, "weapon").durability)
 		var _dur_after := BBEconomyDepthRef.wear_gear(economy_state, "weapon", 0.35)
 		if _dur_before >= 25.0 and _dur_after < 25.0:
@@ -9658,6 +10628,10 @@ func _attack() -> void:
 
 
 func _kill_enemy(enemy: Dictionary, credited := true) -> void:
+	if enemy.get("dead", false):
+		return  # B1: loot/XP/stats/respawn happen exactly once
+	enemy["dead"] = true
+	enemy.hp = 0.0
 	if party:
 		party.clear_enemy(_enemy_key(enemy))  # Lane V2 aggro table
 	# credited=false: NPC-only kill. Enemy still dies/respawns, but no
@@ -9672,13 +10646,15 @@ func _kill_enemy(enemy: Dictionary, credited := true) -> void:
 			stats.villain_kills = int(stats.villain_kills) + 1
 	elif enemy.boss:
 		kill_id = "floor_boss"
-		if credited:
-			stats.boss_kills = int(stats.boss_kills) + 1
+	if enemy.boss and credited and (enemy.get("floor_boss", false)
+			or not enemy.has("villain")):
+		stats.boss_kills = int(stats.boss_kills) + 1
 	if credited and kill_id == "skeleton":
 		_onboard_kill()
 	if credited and quests:
 		_quest_events(quests.on_kill(kill_id))
 	_burst(death_pos + Vector3(0, 1.2, 0), Color(0.6, 0.9, 1.0))
+	_death_shards(death_pos + Vector3(0, 1.1, 0), Color(0.6, 0.9, 1.0))
 	enemies.erase(enemy)
 	if locked_target == enemy:
 		locked_target = {}
@@ -9702,7 +10678,7 @@ func _kill_enemy(enemy: Dictionary, credited := true) -> void:
 		battle_tracker.record_loot(elapsed, int(loot_res.gold), loot_res.items)
 		if enemy.has("villain") or enemy.boss:
 			_show_battle_results(kill_name)
-	if credited and enemy.has("villain"):
+	if credited and enemy.has("villain") and not enemy.get("floor_boss", false):
 		_play_sfx("victory")
 		_show_message("%s defeated! +%d XP — the villages will sing of this." % [
 			enemy.villain.name, enemy.xp])
@@ -9721,7 +10697,12 @@ func _kill_enemy(enemy: Dictionary, credited := true) -> void:
 			_set_portal_visual(floor_zones[floor_num].portal_node, true)
 		_update_objective()
 		_play_sfx("victory")
-		_show_message("FLOOR %d BOSS DEFEATED! The gate is open — walk to the portal and press E to go to Floor %d." % [floor_num, floor_num + 1])
+		_show_message("%s DEFEATED! The gate is open — walk to the portal and press E to go to Floor %d." % [
+			str(enemy.villain.name).to_upper() if enemy.has("villain")
+			else "FLOOR %d BOSS" % floor_num, floor_num + 1])
+		_chat_system("Floor %d cleared by %s — the gate to Floor %d stands open." % [
+			floor_num, player_name, floor_num + 1])
+		_update_objective()
 	elif not enemy.get("wild", false):
 		# Town-field enemies respawn; wild ones come from chunk streaming.
 		get_tree().create_timer(5.0).timeout.connect(
@@ -9784,6 +10765,15 @@ func _update_enemies(delta: float) -> void:
 			continue
 		if minf(dist, player_dist) > 75.0 and not enemy.boss:
 			continue
+		# B3 entity activation: full rate near/aggro/boss, 10 Hz to
+		# sim_distance, 4 Hz beyond, asleep past 3x sim distance.
+		var tick_delta := PerfRef.throttle_delta(enemy, delta,
+			minf(dist, player_dist), sim_distance,
+			bool(enemy.boss) or dist < aggro
+			or not aggro_comp.is_empty()
+			or (float(enemy.hp) < float(enemy.max_hp) and dist < 42.0))
+		if tick_delta <= 0.0:
+			continue
 		var eff_speed: float = enemy.speed * (0.35 if enemy.slow_timer > 0.0 else 1.0)
 		var phase_data: Dictionary = EnemyAIRef.boss_phase(
 			enemy.hp / maxf(enemy.max_hp, 1.0)) if enemy.boss else {}
@@ -9807,10 +10797,10 @@ func _update_enemies(delta: float) -> void:
 				enemy.damage *= 1.3
 				_show_message("%s is ENRAGED!" % enemy.villain.name)
 				_burst(node.position + Vector3(0, 2.0, 0), Color(1.0, 0.4, 0.25))
-			enemy.ability_cd -= delta
+			enemy.ability_cd -= tick_delta
 			# Telegraph first, ability on release (dodgeable/parryable).
 			if float(enemy.get("ability_windup", 0.0)) > 0.0:
-				enemy["ability_windup"] = float(enemy.ability_windup) - delta
+				enemy["ability_windup"] = float(enemy.ability_windup) - tick_delta
 				if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
 					enemy.telegraph.position = node.position
 					enemy.telegraph.set_progress(1.0
@@ -9850,9 +10840,9 @@ func _update_enemies(delta: float) -> void:
 		if float(enemy.stagger_timer) > 0.0:
 			pass  # parried: rooted, Hit anim already playing
 		elif winding:
-			enemy["windup_timer"] = float(enemy.windup_timer) - delta
+			enemy["windup_timer"] = float(enemy.windup_timer) - tick_delta
 			node.rotation.y = lerp_angle(node.rotation.y,
-				atan2(to_player.x, to_player.z), 1.0 - exp(-3.2 * delta))
+				atan2(to_player.x, to_player.z), 1.0 - exp(-3.2 * tick_delta))
 			if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
 				enemy.telegraph.position = node.position
 				enemy.telegraph.set_progress(1.0
@@ -9877,9 +10867,9 @@ func _update_enemies(delta: float) -> void:
 		elif fleeing and dist < aggro * 1.6:
 			var flee_dir := EnemyAIRef.flee_direction(node.position,
 				target_pos, enemy.home)
-			node.position += flee_dir * eff_speed * 1.38 * delta
+			node.position += flee_dir * eff_speed * 1.38 * tick_delta
 			node.rotation.y = lerp_angle(node.rotation.y,
-				atan2(flee_dir.x, flee_dir.z), 1.0 - exp(-7.0 * delta))
+				atan2(flee_dir.x, flee_dir.z), 1.0 - exp(-7.0 * tick_delta))
 			_play_anim(enemy.anim, "Running_A", 1.25)
 		elif dist < aggro or (not aggro_comp.is_empty() and dist < aggro * 1.8):
 			var has_token: bool = bool(tokens.get(enemy_index, enemy.boss))
@@ -9898,18 +10888,18 @@ func _update_enemies(delta: float) -> void:
 				var hold := radial.normalized() * clampf(
 					(3.1 - dist) * 1.4, -1.0, 1.0) if dist > 0.01 else Vector3.ZERO
 				node.position += (strafe + hold).normalized() \
-					* eff_speed * 0.72 * delta
+					* eff_speed * 0.72 * tick_delta
 				node.rotation.y = lerp_angle(node.rotation.y,
-					atan2(to_player.x, to_player.z), 1.0 - exp(-6.0 * delta))
+					atan2(to_player.x, to_player.z), 1.0 - exp(-6.0 * tick_delta))
 				_play_anim(enemy.anim, "Walking_A", 1.1)
 			elif dist > (2.6 if enemy.boss else 1.45):
 				var to_target: Vector3 = move_target - node.position
 				to_target.y = 0.0
 				if to_target.length() > 0.35:
 					node.position += to_target.normalized() \
-						* eff_speed * speed_mult * delta
+						* eff_speed * speed_mult * tick_delta
 				node.rotation.y = lerp_angle(node.rotation.y,
-					atan2(to_player.x, to_player.z), 1.0 - exp(-6.0 * delta))
+					atan2(to_player.x, to_player.z), 1.0 - exp(-6.0 * tick_delta))
 				if enemy.attack_cd < 0.75:
 					_play_anim(enemy.anim, "Running_A",
 						clampf(enemy.speed / 3.2, 0.7, 1.3))
@@ -10021,11 +11011,27 @@ func _input(event: InputEvent) -> void:
 			_close_main_menu()
 			get_viewport().set_input_as_handled()
 			return
+		if event.keycode in [KEY_ESCAPE, KEY_F6] and w2_panel \
+				and w2_panel.visible:
+			_close_armoury()
+			get_viewport().set_input_as_handled()
+			return
 	# Opening gesture: hold middle-mouse and swipe down (mouse captured).
 	if game_state == "playing" and not _menu_open() and not _chat_active:
 		if event is InputEventMouseButton \
 				and event.button_index == MOUSE_BUTTON_MIDDLE:
-			_mmb_swipe_y = 0.0 if event.pressed else -1.0
+			if event.pressed:
+				_mmb_swipe_y = 0.0
+				_mmb_press_time = elapsed
+			else:
+				# Lane W2: a tap (not a swipe) throws / cycles the pouch.
+				if _mmb_swipe_y >= 0.0 and _mmb_swipe_y < 40.0 \
+						and elapsed - _mmb_press_time < 0.45:
+					if event.shift_pressed:
+						_cycle_throwable()
+					else:
+						_throw_weapon()
+				_mmb_swipe_y = -1.0
 		elif event is InputEventMouseMotion and _mmb_swipe_y >= 0.0:
 			_mmb_swipe_y += event.relative.y
 			if _mmb_swipe_y > 140.0:
@@ -10189,6 +11195,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				if fps_widget:
 					fps_widget.visible = not fps_widget.visible
 			KEY_F5: _save_game()
+			KEY_F6: _toggle_armoury()  # Lane W2
+			KEY_F7:  # Lane W2 throw / cycle pouch
+				if event.shift_pressed: _cycle_throwable()
+				else: _throw_weapon()
 			KEY_F9: _load_game()
 			KEY_ALT: _dodge_roll()
 			KEY_ENTER, KEY_KP_ENTER:
@@ -10240,7 +11250,8 @@ func _menu_open() -> bool:
 		or (_law_panel and _law_panel.visible) \
 		or (story and story.is_open()) \
 		or (traversal and traversal.travel_panel_open()) \
-		or (survival and survival.panel_open())
+		or (survival and survival.panel_open()) \
+		or (w2_panel and w2_panel.visible)
 
 
 func _focus_first_button(root: Node) -> void:
@@ -10294,6 +11305,10 @@ func _open_settings() -> void:
 		# Lane N3: seed rows with live values (a11y cfg + audio buses),
 		# not defaults; a11y persists its own keys on every change.
 		var values: Dictionary = a11y.to_dict() if a11y else {}
+		values["render_chunks"] = render_chunks
+		values["sim_distance"] = sim_distance
+		values["leaves"] = "Fast" if WV.leaves_fast else "Fancy"
+		values["particle_density"] = particle_density
 		if audio:
 			for k in audio.volumes_dict():
 				values[k] = audio.volumes_dict()[k]
@@ -10329,6 +11344,31 @@ func _on_setting_changed(id: String, value: Variant) -> void:
 		"audio_preset": audio.set_mixer_preset(
 			str(value).to_lower().replace(" ", "_"))
 		"quality": auto_quality.set_preset(str(value).to_lower())
+		# B3 perf settings: applied live + persisted to user://perf.cfg.
+		"render_chunks":
+			render_chunks = clampi(int(round(float(value))), 2, 5)
+			_perf_manual = true
+			_chunk_timer = 0.0
+			_persist_perf()
+		"sim_distance":
+			sim_distance = clampf(float(value), 35.0, 140.0)
+			_perf_manual = true
+			_persist_perf()
+		"leaves":
+			WV.set_leaves_fast(str(value).to_lower() == "fast")
+			_perf_manual = true
+			_persist_perf()
+		"particle_density":
+			particle_density = clampf(float(value), 0.0, 1.0)
+			_perf_manual = true
+			_persist_perf()
+
+
+func _persist_perf() -> void:
+	perf_settings = {"render_chunks": render_chunks,
+		"sim_distance": sim_distance, "leaves_fast": WV.leaves_fast,
+		"particle_density": particle_density}
+	PerfRef.save_settings(perf_settings)
 
 
 func _toggle_quest_log() -> void:
@@ -10387,7 +11427,8 @@ func _toggle_help() -> void:
 
 func _save_game() -> void:
 	var state := {"character": appearance.character, "level": level, "xp": xp,
-		"gold": gold, "floor": floor_num, "hp": player_hp,
+		"gold": gold, "floor": floor_num, "floor_num": floor_num,
+		"hp": player_hp,
 		"position": [player.position.x, player.position.y, player.position.z],
 		"inventory": inventory, "stats": stats,
 		"quests": quests.to_dict() if quests else {},
@@ -10405,15 +11446,44 @@ func _save_game() -> void:
 		"social": social.to_dict() if social else {},
 		"traversal": traversal.to_dict() if traversal else {},
 		"horse_energy": horse_energy, "pvp": pvp.to_dict() if pvp else {},
+		"bosses_defeated": _bosses_defeated_saved(),
 		"rested_xp_mult": rested_xp_mult,
 		"rested_left_sec": maxf(0.0, rested_until - elapsed),
 		"survival": survival.to_dict() if survival else {},
+		"w2_state": w2_state,
 		"party": party.to_dict() if party else {}}
-	var save_res: Dictionary = BBSaveSystemRef.save_game(1, state)
-	var ok: bool = bool(save_res.get("ok", false))
+	# B3 async IO: gzip compression + write on WorkerThreadPool,
+	# F5 never hitches a frame. State snapshot is taken synchronously.
+	var task_id := BBSaveSystemRef.save_game_async(1, state)
+	var ok := task_id >= 0
 	_show_message("Game saved (slot 1)." if ok else "Save failed.")
 	if audio:
 		audio.play_ui("quest_complete" if ok else "error")
+
+
+func _bosses_defeated_saved() -> Dictionary:
+	var out := {}
+	for f in bosses_defeated:
+		out[str(f)] = bool(bosses_defeated[f])
+	return out
+
+
+## Restore floor/portal state after load without teleporting: build the
+## zone if needed, point portal_pos at its gate, honour defeated bosses.
+## (Save position is restored separately by _load_game.)
+func _restore_floor_state(n: int) -> void:
+	floor_num = maxi(1, n)
+	if floor_num > 1:
+		var zone := _build_floor_zone(floor_num)
+		portal_pos = zone.portal_pos
+		portal_open = bool(bosses_defeated.get(floor_num, false))
+		_set_portal_visual(zone.portal_node, portal_open)
+	else:
+		portal_pos = Vector3(0, 0, -66)
+		portal_open = bool(bosses_defeated.get(1, false))
+		if portal_node:
+			_set_portal_visual(portal_node, portal_open)
+	_update_objective()
 
 
 func _load_game() -> void:
@@ -10427,8 +11497,19 @@ func _load_game() -> void:
 		return
 	level = int(state.get("level", level))
 	xp = int(state.get("xp", xp))
+	# Lane W1: floor + defeated bosses must survive save/load, or a
+	# Floor 2/3 save reloads as Floor 1 with a sealed/wrong portal.
+	bosses_defeated = {}
+	var saved_bosses: Dictionary = state.get("bosses_defeated", {})
+	for f in saved_bosses:
+		bosses_defeated[int(f)] = bool(saved_bosses[f])
+	_restore_floor_state(int(state.get("floor_num",
+		state.get("floor", 1))))
 	gold = int(state.get("gold", gold))
-	player_hp = float(state.get("hp", player_hp))
+	# B1: a save written at 0 HP must not load as a walking corpse.
+	player_hp = maxf(1.0, float(state.get("hp", player_hp)))
+	dead = false
+	_respawning = false
 	var pos: Array = state.get("position", [])
 	if pos.size() == 3:
 		player.position = Vector3(float(pos[0]), float(pos[1]), float(pos[2]))
@@ -10482,6 +11563,10 @@ func _load_game() -> void:
 	rested_until = elapsed + float(state.get("rested_left_sec", 0.0))
 	if survival and state.get("survival") is Dictionary:
 		survival.from_dict(state.survival)
+	if state.get("w2_state") is Dictionary:
+		w2_state = BBWeaponsArmourRef.ensure_state(
+			(state.w2_state as Dictionary).duplicate(true))
+		_w2_refresh()
 	if party and state.get("party") is Dictionary:
 		party.from_dict(state.party)
 		for adv in adventurers:
@@ -10531,9 +11616,43 @@ func _dodge_roll() -> void:
 		audio.play_sfx("dash_slash", 1.3, -14.0)
 
 
+## B1: SAO-style death shatter — flat glowing shards bursting outward
+## and falling. Used for player/enemy/NPC/animal/companion deaths.
+func _death_shards(pos: Vector3, color: Color) -> void:
+	var particles := CPUParticles3D.new()
+	particles.position = pos
+	particles.amount = 42
+	particles.lifetime = 0.95
+	particles.one_shot = true
+	particles.explosiveness = 0.92
+	particles.direction = Vector3.UP
+	particles.spread = 180.0
+	particles.initial_velocity_min = 1.6
+	particles.initial_velocity_max = 4.2
+	particles.gravity = Vector3(0, -5.5, 0)
+	particles.angular_velocity_min = -540.0
+	particles.angular_velocity_max = 540.0
+	particles.color = color
+	particles.visibility_aabb = AABB(Vector3(-4, -3, -4), Vector3(8, 8, 8))
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(0.16, 0.03, 0.1)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.emission_enabled = true
+	mat.emission = color
+	mat.emission_energy_multiplier = 1.6
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mesh.material = mat
+	particles.mesh = mesh
+	add_child(particles)
+	particles.emitting = true
+	get_tree().create_timer(1.4).timeout.connect(particles.queue_free)
+
+
 func _burst(pos: Vector3, color: Color) -> void:
 	var particles := CPUParticles3D.new()
 	particles.position = pos
+	particles.visibility_aabb = AABB(Vector3(-4, -3, -4), Vector3(8, 8, 8))
 	particles.amount = 22
 	particles.lifetime = 0.55
 	particles.one_shot = true
@@ -10672,14 +11791,19 @@ func _update_day_night(delta: float) -> void:
 	_env_lightning_flash = maxf(0.0, _env_lightning_flash - delta * 3.2)
 	if sun_light:
 		sun_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle), -35.0, 0)
-		sun_light.light_energy = elev01 * 1.08 \
+		# White-glitch fix: fade sun energy with elevation; below ~5 deg
+		# the 2-split shadow map degenerates into white moire stripes
+		# (acne texels lit white-hot against dark dusk ambient).
+		var sun_fade := smoothstep(0.015, 0.22, elevation)
+		sun_light.light_energy = elev01 * 1.08 * sun_fade \
 			* (1.0 - 0.38 * _env_storm_dark)
 		var noon_col := Color(1.0, 0.91, 0.76)
 		var morning_col := Color(1.0, 0.78, 0.55)
 		var dusk_col := Color(1.0, 0.58, 0.34)
 		sun_light.light_color = noon_col.lerp(morning_col, morning_f * 0.8) \
 			.lerp(dusk_col, dusk_f * 0.85)
-		sun_light.shadow_enabled = elevation > 0.02
+		sun_light.shadow_enabled = elevation > 0.09
+		sun_light.shadow_opacity = 0.85 * smoothstep(0.09, 0.32, elevation)  # fade acne-prone grazing shadows
 	if moon_light:
 		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
 		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.42 \
@@ -10996,7 +12120,7 @@ func _spawn_arc_projectile(kind: String, power: float) -> void:
 	var core_col := Color(1.0, 0.5, 0.12) if kind == "fire" \
 		else Color(0.55, 0.85, 1.0)
 	var core := _sphere(node, Vector3.ZERO, 0.34, core_col)
-	core.mesh.material = _emissive(core_col, 3.5)
+	core.material_override = _emissive(core_col, 3.5)
 	_glow_sprite(node, Vector3.ZERO,
 		Color(1.0, 0.6, 0.2, 0.95) if kind == "fire"
 		else Color(0.6, 0.85, 1.0, 0.95),
@@ -11023,7 +12147,7 @@ func _cast_fireball() -> void:
 	node.position = player.position + Vector3(0, 1.5, 0) + facing * 0.9
 	add_child(node)
 	var core := _sphere(node, Vector3.ZERO, 0.34, Color(1.0, 0.45, 0.1))
-	core.mesh.material = _emissive(Color(1.0, 0.5, 0.12), 3.5)
+	core.material_override = _emissive(Color(1.0, 0.5, 0.12), 3.5)
 	_glow_sprite(node, Vector3.ZERO, Color(1.0, 0.6, 0.2, 0.95),
 		"res://assets/vfx/flame_01.png", 2.4)
 	_glow_sprite(node, Vector3.ZERO, Color(1.0, 0.85, 0.4, 0.8),
@@ -11278,16 +12402,16 @@ func _update_effects(delta: float) -> void:
 func _make_cursor_diamond(parent: Node, y: float) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var mesh := SphereMesh.new()
-	mesh.radius = 0.19
-	mesh.height = 0.38
+	mesh.radius = 0.10
+	mesh.height = 0.20
 	mesh.radial_segments = 8
 	mesh.rings = 4
 	mi.mesh = mesh
-	mi.scale = Vector3(0.72, 1.45, 0.72)  # floating ◆ over the head
+	mi.scale = Vector3(0.75, 1.40, 0.75)  # floating ◆ over the head (0.28 m tall; was 0.55 m green blob)
 	mi.position = Vector3(0, y, 0)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.visibility_range_end = 70.0
-	mi.material_override = _emissive(BBPvpRef.cursor_color("green"), 1.7)
+	mi.material_override = _emissive(BBPvpRef.cursor_color("green"), 1.15)
 	mi.set_meta("cursor", "green")
 	mi.set_meta("wv_no_batch", true)  # dynamic colour; never merge/free
 	parent.add_child(mi)
@@ -11301,7 +12425,7 @@ func _set_diamond(diamond, cursor_name: String) -> void:
 		return
 	diamond.set_meta("cursor", cursor_name)
 	diamond.material_override = _emissive(
-		BBPvpRef.cursor_color(cursor_name), 1.7)
+		BBPvpRef.cursor_color(cursor_name), 1.15)
 
 
 func _set_npc_cursor(npc: Dictionary, cursor_name: String) -> void:
@@ -11652,7 +12776,7 @@ func _hit_npc(npc: Dictionary, damage: float) -> void:
 		_refresh_cursor_visuals()
 		return
 	var hp_before := float(npc.hp)
-	var hp_after := hp_before - damage
+	var hp_after := maxf(0.0, hp_before - damage)  # B1: HP never negative
 	if is_duel_opp:
 		hp_after = BBPvpRef.clamp_duel_hp(str(pvp.duel.mode), hp_after,
 			float(npc.max_hp), pvp.in_safe)
@@ -11685,10 +12809,24 @@ func _hit_npc(npc: Dictionary, damage: float) -> void:
 
 
 func _kill_npc(npc: Dictionary, consented: bool) -> void:
+	if float(npc.get("respawn", 0.0)) > 0.0:
+		return  # B1: already dead; crime/shards/chat happen once
 	npc.hp = 0.0
 	npc.respawn = 60.0
 	_play_anim(npc.anim, "Death_A")
-	npc.node.visible = false
+	_death_shards(npc.node.position + Vector3(0, 1.1, 0),
+		Color(0.75, 0.9, 1.0))
+	if npc.has("label") and is_instance_valid(npc.label):
+		npc.label.visible = false
+	if npc.has("diamond") and is_instance_valid(npc.diamond):
+		npc.diamond.visible = false
+	# B1: the body used to vanish the same frame Death_A started, so
+	# NPCs simply blinked out. Let the fall play, then hide until the
+	# 60 s respawn revives them at home.
+	var corpse: Node3D = npc.node
+	get_tree().create_timer(1.6).timeout.connect(func() -> void:
+		if is_instance_valid(corpse) and float(npc.get("respawn", 0.0)) > 0.0:
+			corpse.visible = false)
 	if not consented:
 		_chat_system("%s has slain %s!" % [player_name, npc.name])
 
@@ -11698,6 +12836,11 @@ func _revive_npc(npc: Dictionary) -> void:
 	npc.respawn = 0.0
 	npc.node.position = npc.home
 	npc.node.visible = true
+	if npc.has("label") and is_instance_valid(npc.label):
+		npc.label.visible = true
+	if npc.has("diamond") and is_instance_valid(npc.diamond):
+		npc.diamond.visible = true
+	_death_shards(npc.home + Vector3(0, 1.1, 0), Color(0.7, 1.0, 0.8))
 	_set_npc_cursor(npc, "green")
 	_play_anim(npc.anim, "Idle")
 
@@ -11737,14 +12880,18 @@ func _update_guards(delta: float) -> void:
 		var dist: float = node.position.distance_to(player.position)
 		var hunting: bool = pvp.crime != "" and not pvp.jailed \
 			and game_state == "playing" and dist < 48.0
+		var tick_delta := PerfRef.throttle_delta(guard, delta, dist,
+			sim_distance, hunting or dist < 30.0)
+		if tick_delta <= 0.0:
+			continue
 		if hunting:
 			_set_npc_cursor(guard, "yellow")
 			var to_player: Vector3 = player.position - node.position
 			to_player.y = 0
 			node.rotation.y = lerp_angle(node.rotation.y,
-				atan2(to_player.x, to_player.z), 1.0 - exp(-8.0 * delta))
+				atan2(to_player.x, to_player.z), 1.0 - exp(-8.0 * tick_delta))
 			if dist > 2.1:
-				node.position += to_player.normalized() * 5.0 * delta
+				node.position += to_player.normalized() * 5.0 * tick_delta
 				node.position.y = Terrain.ground_height(node.position.x,
 					node.position.z, node.position.y)
 				_play_anim(guard.anim, "Running_A", 0.95)
@@ -11768,12 +12915,12 @@ func _update_guards(delta: float) -> void:
 				guard.wp = int(guard.wp) + 1
 				_play_anim(guard.anim, "Idle")
 			else:
-				node.position += to_target.normalized() * 2.2 * delta
+				node.position += to_target.normalized() * 2.2 * tick_delta
 				node.position.y = Terrain.ground_height(node.position.x,
 					node.position.z, node.position.y)
 				node.rotation.y = lerp_angle(node.rotation.y,
 					atan2(to_target.x, to_target.z),
-					1.0 - exp(-6.0 * delta))
+					1.0 - exp(-6.0 * tick_delta))
 				_play_anim(guard.anim, "Walking_A", 0.9)
 
 
@@ -11940,20 +13087,20 @@ func _refresh_cursor_visuals() -> void:
 
 func _init_party() -> void:
 	party = BBPartyRef.new()
-	_party_hud = _panel(hud_layer, Vector2(16, 180), Vector2(228, 40),
+	_party_hud = _panel(hud_layer, Vector2(16, 180), Vector2(252, 40),
 		Color(0.07, 0.06, 0.05, 0.78))
-	_party_hud_title = _label(_party_hud, Vector2(8, 2), 12)
-	_party_hud_title.size = Vector2(212, 18)
+	_party_hud_title = _label(_party_hud, Vector2(10, 5), 12)
+	_party_hud_title.size = Vector2(236, 18)
 	_party_hud_title.clip_text = true
 	_party_hud_title.add_theme_color_override("font_color",
 		Color(1.0, 0.88, 0.45))
 	_party_hud_rows = Control.new()
-	_party_hud_rows.position = Vector2(0, 22)
+	_party_hud_rows.position = Vector2(0, 26)
 	_party_hud_rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_party_hud.add_child(_party_hud_rows)
 	_party_hud.visible = false
-	_raid_strip = _label(_party_hud, Vector2(8, 30), 11)
-	_raid_strip.size = Vector2(212, 18)
+	_raid_strip = _label(_party_hud, Vector2(10, 30), 11)
+	_raid_strip.size = Vector2(236, 18)
 	_raid_strip.clip_text = true
 	_raid_strip.add_theme_color_override("font_color",
 		Color(0.75, 0.90, 1.0))
@@ -12090,13 +13237,13 @@ func _refresh_party_hud(force := false) -> void:
 	for m in members:
 		var role := str(m.role)
 		var name_lbl := _label(_party_hud_rows, Vector2(8, y), 12)
-		name_lbl.size = Vector2(148, 15)
+		name_lbl.size = Vector2(160, 15)
 		name_lbl.clip_text = true
 		name_lbl.text = "%s %s Lv%d" % [BBPartyRef.role_glyph(role),
 			m.name, int(m.level)]
 		name_lbl.add_theme_color_override("font_color",
 			BBPartyRef.role_color(role))
-		var state_lbl := _label(_party_hud_rows, Vector2(158, y), 11)
+		var state_lbl := _label(_party_hud_rows, Vector2(172, y), 11)
 		state_lbl.size = Vector2(64, 15)
 		if bool(m.downed):
 			state_lbl.text = "DOWN %.0fs" % ceilf(float(m.get("down_left", 0.0)))
@@ -12112,28 +13259,28 @@ func _refresh_party_hud(force := false) -> void:
 				Color(0.85, 0.88, 0.80))
 		var hp_bg := ColorRect.new()
 		hp_bg.position = Vector2(8, y + 16)
-		hp_bg.size = Vector2(150, 6)
+		hp_bg.size = Vector2(162, 6)
 		hp_bg.color = Color(0.10, 0.10, 0.12, 0.9)
 		hp_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_party_hud_rows.add_child(hp_bg)
 		var hp_fill2 := ColorRect.new()
 		hp_fill2.position = hp_bg.position
-		hp_fill2.size = Vector2(150.0 * clampf(float(m.hp_frac), 0.0, 1.0), 6)
+		hp_fill2.size = Vector2(162.0 * clampf(float(m.hp_frac), 0.0, 1.0), 6)
 		hp_fill2.color = Color(0.90, 0.25, 0.20).lerp(
 			Color(0.35, 0.85, 0.40), clampf(float(m.hp_frac), 0.0, 1.0))
 		hp_fill2.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_party_hud_rows.add_child(hp_fill2)
 		var mp_fill2 := ColorRect.new()
-		mp_fill2.position = Vector2(162, y + 17)
+		mp_fill2.position = Vector2(176, y + 17)
 		mp_fill2.size = Vector2(52.0 * clampf(float(m.mp_frac), 0.0, 1.0), 5)
 		mp_fill2.color = Color(0.30, 0.55, 1.0)
 		mp_fill2.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_party_hud_rows.add_child(mp_fill2)
 		y += 28.0
-	_party_hud.size = Vector2(228, 26.0 + y
-		+ (20.0 if party.raid_active else 0.0))
+	_party_hud.size = Vector2(252, 34.0 + y
+		+ (22.0 if party.raid_active else 0.0))
 	if _raid_strip:
-		_raid_strip.position = Vector2(8, 24.0 + y)
+		_raid_strip.position = Vector2(10, 30.0 + y)
 	if _raid_strip:
 		_raid_strip.visible = party.raid_active
 		if party.raid_active:
@@ -12143,9 +13290,8 @@ func _refresh_party_hud(force := false) -> void:
 				for fm in frame.members:
 					if not bool(fm.downed):
 						alive += 1
-				parts.append("%s%d/%d" % [frame.letter, alive,
-					(frame.members as Array).size()])
-			_raid_strip.text = "RAID %s · [F2]" % " ".join(parts)
+				parts.append("%s%d" % [frame.letter, alive])
+			_raid_strip.text = "RAID %s · [F2]" % "·".join(parts)
 	_layout_hud()
 
 
@@ -12451,6 +13597,8 @@ func _hurt_companion(adv: Dictionary, amount: float,
 		adv.hp = 0.0
 		adv["down_timer"] = 18.0
 		_play_anim(adv.anim, "Death_A")
+		_death_shards(adv.node.position + Vector3(0, 1.1, 0),
+			Color(0.95, 0.75, 0.6))
 		if party:
 			for key in party.threat:
 				(party.threat[key] as Dictionary).erase(str(adv.name))
@@ -12657,11 +13805,11 @@ func _build_moon() -> void:
 	moon_node = Node3D.new()
 	add_child(moon_node)
 	var disc := _sphere(moon_node, Vector3.ZERO, 13.0, Color(0.92, 0.95, 1.0))
-	disc.mesh.material = _emissive(Color(0.9, 0.94, 1.0), 1.6)
+	disc.material_override = _emissive(Color(0.9, 0.94, 1.0), 1.6)
 	# Craters: a few darker patches on the face.
 	for crater in [Vector3(-5, 4, 15.5), Vector3(6, -3, 15.8), Vector3(1, 8, 15.2),
 			Vector3(-8, -6, 14.8)]:
 		var patch := _sphere(moon_node, crater, 3.2, Color(0.72, 0.78, 0.88))
-		patch.mesh.material = _emissive(Color(0.7, 0.76, 0.87), 1.1)
+		patch.material_override = _emissive(Color(0.7, 0.76, 0.87), 1.1)
 	_glow_sprite(moon_node, Vector3.ZERO, Color(0.75, 0.85, 1.0, 0.55),
 		"res://assets/vfx/light_01.png", 52.0)

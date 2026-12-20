@@ -174,12 +174,11 @@ class AppearancePreview:
 	extends Control
 	## Real 3D character preview: the selected roster model (GLB from
 	## assets/characters, same paths main.gd's CHARACTER_REGISTRY uses) in
-	## its own SubViewport world — lit, idling, slowly rotating (drag to
-	## turn), standing before a 2.15 m door frame with a height ruler so
-	## the height slider reads against a real reference. Hair is built on
-	## the head bone in the chosen colour/style (same technique main.gd
-	## uses for its styled roster entries); eye colour shows as emissive
-	## eyes. If the model fails to load, an honest fallback label shows
+	## its own SubViewport world — lit, idling, swaying front
+	## three-quarter (drag to turn, clamped), on a pedestal before a
+	## halo backdrop; the height slider scales the figure in a fixed
+	## frame. Hair is a fitted shell mesh per style on the head bone,
+	## coloured on hair meshes only; eye colour shows as iris discs. If the model fails to load, an honest fallback label shows
 	## instead of a fake figure.
 	const NATIVE_H: Dictionary = {"Knight": 2.31, "Barbarian": 2.19,
 		"Mage": 2.20, "Rogue": 2.19, "Rogue_Hooded": 2.25, "Ranger": 2.20}
@@ -188,7 +187,9 @@ class AppearancePreview:
 		"Knife", "Knife_Offhand", "1H_Crossbow", "2H_Crossbow",
 		"Throwable", "Knight_Helmet", "Knight_Cape", "Rogue_Cape",
 		"Barbarian_Cape", "Mage_Cape", "Ranger_Cape", "Staff", "Wand",
-		"Bow", "1H_Axe", "2H_Axe"]
+		"Bow", "1H_Axe", "2H_Axe", "1H_Axe_Offhand", "Mug", "Mage_Hat",
+		"Barbarian_Hat", "Spellbook", "Spellbook_open", "1H_Wand",
+		"2H_Staff", "Barbarian_Round_Shield"]
 	const DEFAULT_MODEL := "res://assets/characters/Knight.glb"
 
 	var model_path: String = DEFAULT_MODEL
@@ -199,12 +200,15 @@ class AppearancePreview:
 	var _hair: Node3D
 	var _fallback: Label
 	var _height_label: Label
-	var _yaw: float = 0.15
+	var _yaw: float = 0.48
+	var _sway_t: float = 1.85
 	var _dragging: bool = false
 	var _resume_at: float = 0.0
 
 	func _init() -> void:
-		custom_minimum_size = Vector2(272, 348)
+		custom_minimum_size = Vector2(392, 412)
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		size_flags_vertical = Control.SIZE_EXPAND_FILL
 		mouse_filter = MOUSE_FILTER_STOP
 		var container := SubViewportContainer.new()
 		container.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -212,7 +216,7 @@ class AppearancePreview:
 		container.mouse_filter = MOUSE_FILTER_IGNORE
 		add_child(container)
 		var viewport := SubViewport.new()
-		viewport.size = Vector2i(544, 696)
+		viewport.size = Vector2i(712, 824)
 		viewport.own_world_3d = true
 		viewport.transparent_bg = true
 		viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
@@ -230,11 +234,11 @@ class AppearancePreview:
 		_fallback.visible = false
 		add_child(_fallback)
 		_height_label = UiKitRef.label("1.80 m", 16, UiKitRef.GOLD_BRIGHT,
-			{"title": true, "align": HORIZONTAL_ALIGNMENT_CENTER,
+			{"title": true, "align": HORIZONTAL_ALIGNMENT_LEFT,
 			"outline": 6})
-		_height_label.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-		_height_label.offset_left = -80
-		_height_label.offset_right = 80
+		_height_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+		_height_label.offset_left = 12
+		_height_label.offset_right = 112
 		_height_label.offset_top = -30
 		_height_label.offset_bottom = -4
 		add_child(_height_label)
@@ -246,57 +250,67 @@ class AppearancePreview:
 		env.background_color = Color(0.05, 0.045, 0.05, 0.0)
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 		env.ambient_light_color = Color(0.82, 0.80, 0.88)
-		env.ambient_light_energy = 0.32
+		env.ambient_light_energy = 0.42
 		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-		env.tonemap_exposure = 0.72
+		env.tonemap_exposure = 0.92
 		env_node.environment = env
 		viewport.add_child(env_node)
 		var sun := DirectionalLight3D.new()
 		sun.rotation_degrees = Vector3(-42, -32, 0)
 		sun.light_color = Color(1.0, 0.92, 0.80)
-		sun.light_energy = 0.85
+		sun.light_energy = 1.0
 		sun.shadow_enabled = true
 		viewport.add_child(sun)
 		var fill := OmniLight3D.new()
-		fill.position = Vector3(-1.6, 1.8, 2.4)
+		fill.position = Vector3(-1.4, 1.7, 2.8)
 		fill.light_color = Color(0.65, 0.75, 1.0)
-		fill.light_energy = 0.35
+		fill.light_energy = 0.65
 		fill.omni_range = 7.0
 		viewport.add_child(fill)
 		var rim := OmniLight3D.new()
 		rim.position = Vector3(1.4, 2.2, -1.8)
 		rim.light_color = Color(1.0, 0.72, 0.42)
-		rim.light_energy = 0.45
+		rim.light_energy = 0.6
 		rim.omni_range = 7.0
 		viewport.add_child(rim)
-		# Pedestal + door frame (2.15 m) + ruler, fixed while model turns.
+		# Pedestal + halo backdrop only — no door frame / stray ruler
+		# ticks competing with the figure. Height reads from the model
+		# scaling on the pedestal plus the height chip below.
 		var stage := Node3D.new()
 		viewport.add_child(stage)
-		_disc(stage, Vector3(0, -0.06, 0), 1.05, Color(0.22, 0.19, 0.16))
-		_disc(stage, Vector3(0, -0.015, 0), 0.88, Color(0.33, 0.28, 0.22))
-		var frame_mat := _flat(Color(0.38, 0.27, 0.16))
-		_box3(stage, Vector3(-0.60, 1.075, -0.48), Vector3(0.14, 2.15, 0.14),
-			frame_mat)
-		_box3(stage, Vector3(0.60, 1.075, -0.48), Vector3(0.14, 2.15, 0.14),
-			frame_mat)
-		_box3(stage, Vector3(0, 2.22, -0.48), Vector3(1.34, 0.16, 0.16),
-			frame_mat)
-		_box3(stage, Vector3(0, 2.38, -0.48), Vector3(1.02, 0.10, 0.12),
-			_flat(Color(0.55, 0.40, 0.20)))
-		for i in 9:
-			var tick_y := 0.25 * float(i + 1)
-			var tick_w := 0.20 if i % 2 == 1 else 0.12
-			_box3(stage, Vector3(0.82, tick_y, -0.48),
-				Vector3(tick_w, 0.025, 0.05),
-				_flat(UiKitRef.GOLD if absf(tick_y - 1.75) < 0.01
-					else UiKitRef.GOLD_DIM))
+		_disc(stage, Vector3(0, -0.07, 0), 0.72, Color(0.20, 0.16, 0.13))
+		_disc(stage, Vector3(0, -0.02, 0), 0.60, Color(0.36, 0.29, 0.21))
+		var halo := MeshInstance3D.new()
+		var torus := TorusMesh.new()
+		torus.inner_radius = 0.86
+		torus.outer_radius = 0.915
+		torus.rings = 48
+		torus.ring_segments = 10
+		torus.material = _flat(Color(0.55, 0.42, 0.22))
+		halo.mesh = torus
+		halo.position = Vector3(0, 1.04, -0.62)
+		halo.rotation_degrees.x = 90.0
+		stage.add_child(halo)
+		var backdrop := MeshInstance3D.new()
+		var disc := CylinderMesh.new()
+		disc.top_radius = 0.86
+		disc.bottom_radius = 0.86
+		disc.height = 0.04
+		disc.radial_segments = 48
+		disc.material = _flat(Color(0.13, 0.10, 0.09))
+		backdrop.mesh = disc
+		backdrop.position = Vector3(0, 1.04, -0.68)
+		backdrop.rotation_degrees.x = 90.0
+		stage.add_child(backdrop)
 		_turntable = Node3D.new()
 		viewport.add_child(_turntable)
 		var cam := Camera3D.new()
-		cam.fov = 37.0
+		cam.fov = 35.0
 		viewport.add_child(cam)
-		cam.look_at_from_position(Vector3(0, 1.38, 3.85),
-			Vector3(0, 0.96, 0), Vector3.UP)
+		# Framed for the tallest figure (1.95 m + hair) so the height
+		# slider visibly scales the model inside a fixed frame.
+		cam.look_at_from_position(Vector3(0, 1.24, 3.35),
+			Vector3(0, 0.99, 0), Vector3.UP)
 		cam.current = true
 
 	static func _flat(color: Color) -> StandardMaterial3D:
@@ -399,13 +413,76 @@ class AppearancePreview:
 		_model.scale = Vector3.ONE * factor
 		_rebuild_hair_and_eyes()
 
+	## Parametric hair shell: a smooth dome whose hairline is high at
+	## the forehead, lower at the sides and lowest at the nape — one
+	## continuous mesh fitted to the KayKit head (centre y+0.50 rel.
+	## head bone, half-extents ~0.54/0.55/0.51), never floating blobs.
+	func _hair_shell(parent: Node3D, mat: Material, radii: Vector3,
+			front_deg: float, side_deg: float, back_deg: float) -> void:
+		var centre := Vector3(0, 0.51, 0.015)
+		var around := 36
+		var down := 14
+		var verts := PackedVector3Array()
+		var normals := PackedVector3Array()
+		var uvs := PackedVector2Array()
+		var indices := PackedInt32Array()
+		for j in down + 1:
+			for i in around + 1:
+				var az := TAU * float(i) / float(around)  # 0 = +Z (face)
+				# Hairline polar angle by azimuth: front->side->back.
+				var facing := cos(az)  # 1 front, 0 side, -1 back
+				var limit := side_deg
+				if facing > 0.0:
+					limit = lerpf(side_deg, front_deg, facing)
+				else:
+					limit = lerpf(side_deg, back_deg, -facing)
+				var polar := deg_to_rad(limit) * float(j) / float(down)
+				var dir := Vector3(sin(polar) * sin(az), cos(polar),
+					sin(polar) * cos(az))
+				verts.append(centre + Vector3(dir.x * radii.x,
+					dir.y * radii.y, dir.z * radii.z))
+				normals.append(dir.normalized())
+				uvs.append(Vector2(float(i) / around, float(j) / down))
+		for j in down:
+			for i in around:
+				var a := j * (around + 1) + i
+				var b := a + around + 1
+				indices.append_array([a, b, a + 1, a + 1, b, b + 1])
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = verts
+		arrays[Mesh.ARRAY_NORMAL] = normals
+		arrays[Mesh.ARRAY_TEX_UV] = uvs
+		arrays[Mesh.ARRAY_INDEX] = indices
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		var mi := MeshInstance3D.new()
+		mi.name = "HairShell"
+		mi.mesh = mesh
+		mi.material_override = mat
+		parent.add_child(mi)
+
+	func _tapered(parent: Node3D, pos: Vector3, top_r: float,
+			bottom_r: float, height: float, mat: Material,
+			rot := Vector3.ZERO) -> MeshInstance3D:
+		var mi := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = top_r
+		cyl.bottom_radius = bottom_r
+		cyl.height = height
+		cyl.radial_segments = 12
+		cyl.material = mat
+		mi.mesh = cyl
+		mi.position = pos
+		mi.rotation = rot
+		parent.add_child(mi)
+		return mi
+
 	func _rebuild_hair_and_eyes() -> void:
 		if _hair:
 			_hair.get_parent().remove_child(_hair)
 			_hair.queue_free()
 			_hair = null
-		# The GLBs expose bones, not a "head" node: attach to the head
-		# bone properly (find_child("head") returns null on these rigs).
 		var head := _model.find_child("DiveHeadAttach", true, false) \
 			as Node3D
 		if head == null:
@@ -420,100 +497,126 @@ class AppearancePreview:
 			else:
 				head = Node3D.new()
 				head.name = "DiveHeadAttach"
-				head.position = Vector3(0, _native_height() * 0.72, 0)
+				head.position = Vector3(0, _native_height() * 0.54, 0)
 				_model.add_child(head)
 		var hair_color: Color = _appearance.get("hair_colour",
 			Color(0.35, 0.20, 0.11))
 		var eye_color: Color = _appearance.get("eye_colour",
 			Color(0.30, 0.18, 0.10))
 		var style := str(_appearance.get("hair_style", "Swept"))
+		# Colour applies to hair meshes ONLY — body/head materials are
+		# never touched here.
 		var hair_mat := _flat(hair_color)
-		hair_mat.roughness = 0.65
+		hair_mat.roughness = 0.88
+		hair_mat.metallic_specular = 0.05
+		hair_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		var hair_dark := _flat(hair_color.darkened(0.28))
+		hair_dark.roughness = 0.9
+		hair_dark.metallic_specular = 0.05
+		hair_dark.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_hair = Node3D.new()
 		_hair.name = "DiveHair"
+		_hair.set_meta("style", style)
+		_hair.set_meta("hair_colour", hair_color)
 		head.add_child(_hair)
-		# Cap (main.gd's proven head-bone placement), shaped per style.
-		var cap := _sphere3(_hair, Vector3(0, 0.72, -0.05), 0.45, hair_mat)
-		cap.scale = Vector3(1.04, 0.96, 1.04)
-		# Forehead panel covers the model's baked-in fringe so the chosen
-		# colour is what reads from the front.
-		if style != "Crop":
-			var front := _box3(_hair, Vector3(0, 0.80, 0.29),
-				Vector3(0.74, 0.44, 0.24), hair_mat)
-			front.rotation.x = -0.10
 		match style:
 			"Crop":
-				cap.scale = Vector3(0.98, 0.82, 0.98)
-				cap.position.y = 0.78
+				_hair_shell(_hair, hair_mat, Vector3(0.622, 0.657, 0.592),
+					54.0, 84.0, 98.0)
 			"Wild":
-				cap.scale = Vector3(1.06, 1.10, 1.06)
-				for i in 7:
-					var a := -1.1 + float(i) * 0.37
-					var spike := MeshInstance3D.new()
-					var cone := CylinderMesh.new()
-					cone.top_radius = 0.015
-					cone.bottom_radius = 0.10
-					cone.height = 0.42
-					cone.radial_segments = 7
-					cone.material = hair_mat
-					spike.mesh = cone
-					spike.position = Vector3(sin(a) * 0.30,
-						0.95 - absf(a) * 0.10, -0.07 + cos(a) * 0.05)
-					spike.rotation.z = -a * 0.75
-					_hair.add_child(spike)
+				_hair_shell(_hair, hair_mat, Vector3(0.647, 0.692, 0.617),
+					66.0, 108.0, 122.0)
+				for i in 9:
+					var a := -1.25 + float(i) * 0.3125
+					var spike := _tapered(_hair, Vector3(sin(a) * 0.38,
+						1.04 - absf(a) * 0.16, -0.10 + cos(a) * 0.16),
+						0.012, 0.12, 0.60, hair_mat,
+						Vector3(-0.28, 0, -a * 0.8))
+					spike.scale.z = 0.55
+				for side in [-1.0, 1.0]:
+					var side_spike := _tapered(_hair,
+						Vector3(side * 0.52, 0.72, -0.02), 0.01, 0.09,
+						0.38, hair_mat, Vector3(0, 0, side * -1.15))
+					side_spike.scale.z = 0.55
 			"Topknot":
-				cap.scale = Vector3(0.99, 0.92, 0.99)
-				_sphere3(_hair, Vector3(0, 1.10, -0.10), 0.18, hair_mat)
-				var tail := MeshInstance3D.new()
-				var tail_mesh := CylinderMesh.new()
-				tail_mesh.top_radius = 0.09
-				tail_mesh.bottom_radius = 0.035
-				tail_mesh.height = 0.62
-				tail_mesh.radial_segments = 8
-				tail_mesh.material = hair_mat
-				tail.mesh = tail_mesh
-				tail.position = Vector3(0, 0.66, -0.42)
-				tail.rotation.x = 0.35
-				_hair.add_child(tail)
-			"Long", "Braided":
-				cap.scale = Vector3(1.06, 1.02, 1.06)
-				var fringe2 := _box3(_hair, Vector3(0.05, 0.80, 0.34),
-					Vector3(0.64, 0.26, 0.18), hair_mat)
-				fringe2.rotation.z = -0.12
-				if style == "Long":
-					var fall := _box3(_hair, Vector3(0, -0.18, -0.43),
-						Vector3(0.68, 1.10, 0.22), hair_mat)
-					fall.rotation.x = 0.08
-					for side in [-1.0, 1.0]:
-						_box3(_hair, Vector3(side * 0.40, 0.02, -0.08),
-							Vector3(0.18, 0.82, 0.34), hair_mat)
-				else:
-					for i in 6:
-						_sphere3(_hair, Vector3(
-							0.09 if i % 2 == 0 else -0.09,
-							0.18 - float(i) * 0.20, -0.46),
-							0.145 - float(i) * 0.012, hair_mat)
-			_:  # Swept fringe
-				cap.scale = Vector3(1.02, 1.0, 1.02)
-				var fringe := _box3(_hair, Vector3(0.06, 0.72, 0.35),
-					Vector3(0.62, 0.24, 0.18), hair_mat)
-				fringe.rotation.z = -0.16
-		# Eyes in the chosen colour.
+				_hair_shell(_hair, hair_mat, Vector3(0.627, 0.662, 0.597),
+					58.0, 92.0, 108.0)
+				var knot := _sphere3(_hair, Vector3(0, 1.26, -0.14),
+					0.17, hair_mat)
+				knot.name = "HairKnot"
+				knot.scale = Vector3(1.0, 0.88, 1.0)
+				_tapered(_hair, Vector3(0, 0.72, -0.50), 0.085, 0.03,
+					0.78, hair_dark, Vector3(0.22, 0, 0))
+			"Long":
+				_hair_shell(_hair, hair_mat, Vector3(0.642, 0.682, 0.612),
+					62.0, 118.0, 138.0)
+				# Back curtain: one tapered fall to the shoulder blades.
+				var fall := _tapered(_hair, Vector3(0, -0.05, -0.47),
+					0.34, 0.26, 1.25, hair_mat, Vector3(0.06, 0, 0))
+				fall.name = "HairFall"
+				fall.scale = Vector3(1.45, 1.0, 0.42)
+				for side in [-1.0, 1.0]:
+					var lock := _tapered(_hair,
+						Vector3(side * 0.50, 0.05, 0.10), 0.11, 0.055,
+						0.95, hair_mat, Vector3(0.05, 0, side * 0.06))
+					lock.scale.z = 0.6
+			"Braided":
+				_hair_shell(_hair, hair_mat, Vector3(0.637, 0.672, 0.607),
+					60.0, 110.0, 126.0)
+				# Plait over one shoulder: overlapping angled segments.
+				for i in 7:
+					var seg := _sphere3(_hair, Vector3(
+						0.34 + (0.045 if i % 2 == 0 else -0.045),
+						0.28 - float(i) * 0.17, 0.30 - float(i) * 0.015),
+						0.125 - float(i) * 0.009,
+						hair_mat if i % 2 == 0 else hair_dark)
+					seg.name = "BraidSegment"
+					seg.scale = Vector3(1.15, 0.78, 0.72)
+					seg.rotation.z = 0.55 if i % 2 == 0 else -0.55
+				_tapered(_hair, Vector3(0.34, -0.82, 0.20), 0.045,
+					0.012, 0.22, hair_dark)
+			_:  # Swept: shell + flattened fringe swept across forehead.
+				_hair_shell(_hair, hair_mat, Vector3(0.637, 0.677, 0.607),
+					64.0, 106.0, 124.0)
+				var fringe := _sphere3(_hair, Vector3(0.12, 0.82, 0.37),
+					0.30, hair_mat)
+				fringe.name = "HairFringe"
+				fringe.scale = Vector3(1.25, 0.40, 0.52)
+				fringe.rotation.z = -0.22
+				fringe.rotation.y = 0.18
+		# Eyes: white + coloured iris proud of the face surface
+		# (baked eyes sit at x±0.24, face front z≈0.45 at that height),
+		# so the chosen eye colour actually reads from the front.
+		var white_mat := _flat(Color(0.97, 0.96, 0.94))
 		var eye_mat := StandardMaterial3D.new()
 		eye_mat.albedo_color = eye_color
 		eye_mat.emission_enabled = true
 		eye_mat.emission = eye_color
-		eye_mat.emission_energy_multiplier = 0.85
-		eye_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		eye_mat.emission_energy_multiplier = 0.55
+		eye_mat.roughness = 0.25
 		for side in [-1.0, 1.0]:
-			_sphere3(_hair, Vector3(side * 0.145, 0.42, 0.375), 0.060,
-				eye_mat)
+			var white := _sphere3(_hair, Vector3(side * 0.225, 0.30,
+				0.425), 0.072, white_mat)
+			white.name = "EyeWhite"
+			white.scale = Vector3(0.88, 1.12, 0.38)
+			var iris := _sphere3(_hair, Vector3(side * 0.225, 0.30,
+				0.452), 0.050, eye_mat)
+			iris.name = "EyeIris"
+			iris.set_meta("eye_colour", eye_color)
+			iris.scale = Vector3(0.85, 1.15, 0.35)
+			var pupil := _sphere3(_hair, Vector3(side * 0.225, 0.30,
+				0.472), 0.022, _flat(Color(0.04, 0.03, 0.03)))
+			pupil.name = "EyePupil"
+			pupil.scale = Vector3(0.85, 1.2, 0.3)
 
 	func _process(delta: float) -> void:
 		if _turntable == null:
 			return
+		# Front three-quarter sway (±30°) — face, hair and eyes stay
+		# visible; never a full spin that parks the model side-on.
 		if not _dragging and Time.get_ticks_msec() > _resume_at:
-			_yaw += delta * 0.38
+			_sway_t += delta
+			_yaw = 0.52 * sin(_sway_t * 0.55)
 		_turntable.rotation.y = _yaw
 
 	func _gui_input(event: InputEvent) -> void:
@@ -523,9 +626,10 @@ class AppearancePreview:
 				_dragging = mb.pressed
 				if not mb.pressed:
 					_resume_at = Time.get_ticks_msec() + 2500
+				_sway_t = asin(clampf(_yaw / 0.52, -1.0, 1.0)) / 0.55
 				accept_event()
 		elif event is InputEventMouseMotion and _dragging:
-			_yaw += (event as InputEventMouseMotion).relative.x * 0.012
+			_yaw = clampf(_yaw + (event as InputEventMouseMotion).relative.x * 0.012, -1.0, 1.0)
 			accept_event()
 
 
@@ -740,12 +844,30 @@ func _enter_state(next: String) -> void:
 			_subtitle.text = ""
 			_panel.visible = false
 			_set_hint("")
+	if state != "appearance":
+		_title.offset_top = 64
+		_title.offset_bottom = 120
+		_subtitle.offset_top = 122
+		_subtitle.offset_bottom = 154
+	# Appearance content sits well inside the carved border so the
+	# first heading is never struck through / clipped by the frame.
+	var pstyle := _panel.get_theme_stylebox("panel") as StyleBox
+	if pstyle:
+		var inset := 28.0 if state == "appearance" else 20.0
+		pstyle.content_margin_left = inset
+		pstyle.content_margin_right = inset
+		pstyle.content_margin_top = inset - 2.0
+		pstyle.content_margin_bottom = inset - 2.0
 	match state:
 		"appearance":
-			_panel.offset_left = -430
-			_panel.offset_right = 430
-			_panel.offset_top = -195
-			_panel.offset_bottom = 255
+			_panel.offset_left = -478
+			_panel.offset_right = 478
+			_panel.offset_top = -208
+			_panel.offset_bottom = 268
+			_title.offset_top = 34
+			_title.offset_bottom = 90
+			_subtitle.offset_top = 92
+			_subtitle.offset_bottom = 122
 		"language":
 			_panel.offset_left = -300
 			_panel.offset_right = 300
@@ -936,7 +1058,7 @@ func build_appearance_panel(initial: Dictionary,
 	var current := default_appearance()
 	current.merge(initial, true)
 	var root := HBoxContainer.new()
-	root.add_theme_constant_override("separation", 18)
+	root.add_theme_constant_override("separation", 24)
 	root.set_meta("appearance", current.duplicate())
 	_preview = AppearancePreview.new()
 	_preview.set_model_path(model_path if model_path != ""
@@ -944,7 +1066,8 @@ func build_appearance_panel(initial: Dictionary,
 	_preview.set_appearance(current)
 	root.add_child(_preview)
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 8)
+	col.add_theme_constant_override("separation", 9)
+	col.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	root.add_child(col)
 
@@ -958,17 +1081,20 @@ func build_appearance_panel(initial: Dictionary,
 		if on_change.is_valid():
 			on_change.call(current.duplicate())
 
-	col.add_child(UiKitRef.label("HAIR COLOUR", 13, UiKitRef.GOLD,
-		{"title": true, "spacing": 1.5}))
+	var hair_label := UiKitRef.label(
+		"HAIR COLOUR — %s" % str(current.hair_colour_name).to_upper(),
+		14, UiKitRef.GOLD, {"title": true, "spacing": 1.5})
+	col.add_child(hair_label)
 	col.add_child(_swatch_row(HAIR_COLOURS, current.hair_colour_name,
 		func(entry: Dictionary) -> void:
 			current.hair_colour = entry.color
 			current.hair_colour_name = entry.name
+			hair_label.text = "HAIR COLOUR — %s" % entry.name.to_upper()
 			emit_change.call()))
-	col.add_child(UiKitRef.label("HAIR STYLE", 13, UiKitRef.GOLD,
+	col.add_child(UiKitRef.label("HAIR STYLE", 14, UiKitRef.GOLD,
 		{"title": true, "spacing": 1.5}))
 	var style_btn := UiKitRef.button("◂  %s  ▸" % current.hair_style,
-		Vector2(260, 42), false, 16)
+		Vector2(320, 46), false, 17)
 	style_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	style_btn.pressed.connect(func() -> void:
 		var i := HAIR_STYLES.find(current.hair_style)
@@ -976,15 +1102,18 @@ func build_appearance_panel(initial: Dictionary,
 		style_btn.text = "◂  %s  ▸" % current.hair_style
 		emit_change.call())
 	col.add_child(style_btn)
-	col.add_child(UiKitRef.label("EYE COLOUR", 13, UiKitRef.GOLD,
-		{"title": true, "spacing": 1.5}))
+	var eye_label := UiKitRef.label(
+		"EYE COLOUR — %s" % str(current.eye_colour_name).to_upper(),
+		14, UiKitRef.GOLD, {"title": true, "spacing": 1.5})
+	col.add_child(eye_label)
 	col.add_child(_swatch_row(EYE_COLOURS, current.eye_colour_name,
 		func(entry: Dictionary) -> void:
 			current.eye_colour = entry.color
 			current.eye_colour_name = entry.name
+			eye_label.text = "EYE COLOUR — %s" % entry.name.to_upper()
 			emit_change.call()))
 	var height_label := UiKitRef.label(
-		"HEIGHT  %.2f m" % float(current.height_m), 13, UiKitRef.GOLD,
+		"HEIGHT  %.2f m" % float(current.height_m), 14, UiKitRef.GOLD,
 		{"title": true, "spacing": 1.5})
 	col.add_child(height_label)
 	var slider := HSlider.new()
@@ -992,13 +1121,13 @@ func build_appearance_panel(initial: Dictionary,
 	slider.max_value = HEIGHT_RANGE.y
 	slider.step = 0.01
 	slider.value = float(current.height_m)
-	slider.custom_minimum_size = Vector2(300, 28)
+	slider.custom_minimum_size = Vector2(440, 30)
 	slider.value_changed.connect(func(v: float) -> void:
 		current.height_m = v
 		height_label.text = "HEIGHT  %.2f m" % v
 		emit_change.call())
 	col.add_child(slider)
-	var done_btn := UiKitRef.button("STEP THROUGH", Vector2(260, 50),
+	var done_btn := UiKitRef.button("STEP THROUGH", Vector2(320, 54),
 		true, 17)
 	done_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	done_btn.pressed.connect(func() -> void:
@@ -1011,10 +1140,10 @@ func build_appearance_panel(initial: Dictionary,
 func _swatch_row(entries: Array, selected_name: String,
 		on_pick: Callable) -> HBoxContainer:
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
+	row.add_theme_constant_override("separation", 7)
 	for entry in entries:
 		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(38, 38)
+		btn.custom_minimum_size = Vector2(48, 48)
 		btn.tooltip_text = entry.name
 		btn.focus_mode = Control.FOCUS_ALL
 		var style := StyleBoxFlat.new()

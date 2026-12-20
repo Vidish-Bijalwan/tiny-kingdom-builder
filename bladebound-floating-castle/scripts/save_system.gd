@@ -76,8 +76,14 @@ static func save_game(slot: int, state: Dictionary,
 	clean["version"] = SAVE_VERSION
 	clean["saved_at_unix"] = int(Time.get_unix_time_from_system())
 	var payload := JSON.stringify(clean)
+	# B3: gzip+b64 envelope (JSON saves compress ~4-6x; quests/story/
+	# economy dicts are highly repetitive). Loader still reads the old
+	# plain-payload envelope, so existing slots/.bak keep working.
+	var packed := payload.to_utf8_buffer().compress(
+		FileAccess.COMPRESSION_GZIP)
 	var envelope := {"version": SAVE_VERSION, "checksum": _checksum(payload),
-		"payload": payload}
+		"codec": "gzip+b64", "raw_bytes": payload.to_utf8_buffer().size(),
+		"payload_gz": Marshalls.raw_to_base64(packed)}
 	var path := slot_path(slot, base_dir)
 	var tmp_path := path + ".tmp"
 	var file := FileAccess.open(tmp_path, FileAccess.WRITE)
@@ -98,6 +104,8 @@ static func save_game(slot: int, state: Dictionary,
 	if dir == null or dir.rename(tmp_path.get_file(), path.get_file()) != OK:
 		return {"ok": false, "msg": "Cannot finalise save at %s." % path}
 	return {"ok": true, "path": path,
+		"raw_bytes": payload.to_utf8_buffer().size(),
+		"stored_bytes": JSON.stringify(envelope).length(),
 		"msg": "Saved to slot %d (%s, Lv%d, Floor %d)." % [slot,
 			clean.character.name, int(clean.level), int(clean.floor_num)]}
 
@@ -138,6 +146,19 @@ static func _parse_envelope(text: String) -> Dictionary:
 	var data: Variant = json.data
 	if not (data is Dictionary):
 		return {"ok": false, "msg": "not a save object"}
+	# B3 compressed envelope: decompress, then fall through to the
+	# same checksum + payload validation as plain envelopes.
+	if data.has("payload_gz"):
+		var raw := Marshalls.base64_to_raw(str(data.payload_gz))
+		var want := int(data.get("raw_bytes", 0))
+		if raw.is_empty() or want <= 0:
+			return {"ok": false, "msg": "corrupt compressed payload"}
+		var plain := raw.decompress(want, FileAccess.COMPRESSION_GZIP)
+		if plain.is_empty():
+			return {"ok": false, "msg": "decompression failed"}
+		data = {"version": data.get("version", SAVE_VERSION),
+			"checksum": data.get("checksum", -1),
+			"payload": plain.get_string_from_utf8()}
 	# v1 saves were the bare state dict (no envelope/checksum).
 	if not data.has("payload"):
 		if data.has("level") or data.has("character"):
@@ -313,3 +334,37 @@ static func position_from_array(arr: Array) -> Vector3:
 	if arr.size() != 3:
 		return Vector3(0, 0, 27)
 	return Vector3(float(arr[0]), float(arr[1]), float(arr[2]))
+
+
+# ------------------------------------------------------------ async IO (B3) --
+## Save on a worker thread so F5/autosave never hitches a frame.
+## Sanitise/stringify happen on the caller thread (state may reference
+## live game dicts); compression + file IO run on the pool. Poll with
+## async_done(task_id) or just fire-and-forget for autosave.
+## Returns WorkerThreadPool task id, or -1 on immediate validation error
+## (result then available synchronously via last_async_result).
+static var _async_results := {}
+static var _async_mutex := Mutex.new()
+
+static func save_game_async(slot: int, state: Dictionary,
+		base_dir: String = DEFAULT_DIR) -> int:
+	if slot < 1 or slot > MAX_SLOTS:
+		return -1
+	# Deep-copy on the main thread: the worker must never read dicts
+	# the game is still mutating.
+	var snapshot := sanitize(state.duplicate(true))
+	var task_id := WorkerThreadPool.add_task(func() -> void:
+		var res := save_game(slot, snapshot, base_dir)
+		_async_mutex.lock()
+		_async_results[slot] = res
+		_async_mutex.unlock())
+	return task_id
+
+static func async_done(task_id: int) -> bool:
+	return task_id < 0 or WorkerThreadPool.is_task_completed(task_id)
+
+static func async_result(slot: int) -> Dictionary:
+	_async_mutex.lock()
+	var res: Dictionary = _async_results.get(slot, {})
+	_async_mutex.unlock()
+	return res

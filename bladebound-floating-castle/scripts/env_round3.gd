@@ -192,9 +192,14 @@ func _mat(color: Color, rough: float = 0.92, emission: float = 0.0,
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = rough
+	# Default metallic_specular 0.5 = white sun sheen on flat ground
+	# discs/patches at grazing angles (B2). Glossy (low rough) keeps
+	# some sheen for water/ice.
+	m.metallic_specular = clampf(0.55 - rough * 0.5, 0.08, 0.5)
 	if color.a < 0.999:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		m.render_priority = 1
 	if vc:
 		m.vertex_color_use_as_albedo = true
 	if emission > 0.0:
@@ -324,6 +329,23 @@ func _mm(parent: Node3D, mesh: Mesh, xforms: Array, colors: Array,
 		mm.set_instance_color(i, colors[i % colors.size()])
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
+	# Instance colours with alpha < 1 (glow pools, shadow strips,
+	# foam, chalk) were rendered SOLID because the shared _vc
+	# material is opaque: pale discs/strips on the ground (B2).
+	# Swap in a transparent duplicate for those batches only.
+	if mat is StandardMaterial3D \
+			and (mat as StandardMaterial3D).transparency \
+				== BaseMaterial3D.TRANSPARENCY_DISABLED:
+		for c in colors:
+			if (c as Color).a < 0.999:
+				var dup := (mat as StandardMaterial3D).duplicate() \
+					as StandardMaterial3D
+				dup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				dup.depth_draw_mode = \
+					BaseMaterial3D.DEPTH_DRAW_DISABLED
+				dup.render_priority = 1
+				mat = dup
+				break
 	mmi.material_override = mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON \
 		if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -448,9 +470,13 @@ func _patch(register_no: int, site_name: String, xz: Vector2, count: int,
 		range_m: float = 180.0, alpha: float = 0.85) -> Node3D:
 	var s := _site_g(register_no, site_name, xz, range_m)
 	var xf := _scatter(s, count, radius, register_no, patch * 0.6,
-		patch * 1.5, 0.06, false, 0.07)
-	_mm(s, _disc(12), xf, _vary(base, count, register_no, 0.14),
-		_mat(Color(1, 1, 1, alpha), rough, 0.0, true))
+		patch * 1.5, 0.10, false, 0.07)
+	var pm := _mat(Color(1, 1, 1, alpha), rough, 0.0, true).duplicate() \
+		as StandardMaterial3D
+	# Depth-write: overlapping patches resolve by depth instead of
+	# flipping draw order as the camera moves (B2).
+	pm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_ALWAYS
+	_mm(s, _disc(12), xf, _vary(base, count, register_no, 0.14), pm)
 	return s
 
 
@@ -1673,8 +1699,14 @@ func _grove_perch(site: Node3D, seed_off: int) -> void:
 	var bird_cols: Array = []
 	for i in 7:
 		var a := rng.randf() * TAU
-		birds.append(_xf(Vector3(cos(a) * rng.randf_range(2, 9),
-			rng.randf_range(4.2, 6.8), sin(a) * rng.randf_range(2, 9)),
+		var bx := cos(a) * rng.randf_range(2, 9)
+		var bz := sin(a) * rng.randf_range(2, 9)
+		# Intentional perching, but on the branches: perch height is
+		# terrain-relative like the trees above. A flat local Y buried
+		# these birds in the hillside at the owl-woods site.
+		var by := _gy(site.position.x + bx, site.position.z + bz) \
+			- site.position.y + rng.randf_range(4.2, 6.8)
+		birds.append(_xf(Vector3(bx, by, bz),
 			Vector3(0.42, 0.36, 0.62), Vector3(-0.3, rng.randf() * TAU, 0)))
 		bird_cols.append(Color(0.35, 0.3, 0.34) if seed_off == 490
 			else Color(0.55, 0.42, 0.3).lerp(Color(0.4, 0.55, 0.75),
@@ -1812,7 +1844,7 @@ func _process(delta: float) -> void:
 		if not is_instance_valid(raw):
 			continue
 		var node := raw as Node3D
-		if _focus.distance_squared_to(node.global_position) > 240.0 * 240.0:
+		if _focus.distance_squared_to(node.global_position) > 160.0 * 160.0:
 			continue
 		var kind: String = e["kind"]
 		var phase := float(e["phase"])

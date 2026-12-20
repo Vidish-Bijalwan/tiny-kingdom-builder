@@ -2388,19 +2388,19 @@ static func set_chat_active(panel: PanelContainer,
 		active: bool) -> void:
 	panel.set_meta("active", active)
 	if panel is ChatPanel:
-		(panel as ChatPanel).bg_alpha = 1.0 if active else 0.45
+		(panel as ChatPanel).bg_alpha = 1.0 if active else 0.86  # 0.45 washed white over bright ground
 		panel.queue_redraw()
 	else:
-		panel.modulate.a = 1.0 if active else 0.45
+		panel.modulate.a = 1.0 if active else 0.92
 	var input := panel.get_meta("input", null) as LineEdit
 	if input:
 		input.visible = active
 	var rich := panel.get_meta("label", null) as RichTextLabel
 	if rich:
-		rich.modulate.a = 1.0 if active else 0.92
+		rich.modulate.a = 1.0
 	var tabs: Array = panel.get_meta("tabs", [])
 	for tb in tabs:
-		(tb as Button).modulate.a = 1.0 if active else 0.55
+		(tb as Button).modulate.a = 1.0 if active else 0.82
 
 class CurrencyPill:
 	extends PanelContainer
@@ -3055,6 +3055,15 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 	add_toggle.call("fullscreen", "Fullscreen")
 	add_choice.call("quality", "Quality preset",
 		["Auto", "Low", "Medium", "High"])
+	# B3 Minecraft-style split: render distance (visual chunks) vs
+	# simulation distance (entity ticking), leaves fancy/fast, particles.
+	add_slider.call("render_chunks", "Render distance (chunks)",
+		2.0, 5.0, 1.0, "%.0f", 3.0)
+	add_slider.call("sim_distance", "Simulation distance (m)",
+		35.0, 140.0, 5.0, "%.0f", 75.0)
+	add_choice.call("leaves", "Leaves", ["Fancy", "Fast"])
+	add_slider.call("particle_density", "Particle density",
+		0.0, 1.0, 0.1, "%0.1f", 1.0)
 	rows.add_child(label("ACCESSIBILITY & CONTROLS", 14, GOLD,
 		{"title": true, "spacing": 2.0}))
 	add_slider.call("ui_scale", "UI scale", 0.8, 1.4, 0.05, "%0.2f×", 1.0)
@@ -3688,7 +3697,7 @@ class AutoQuality:
 					"tree_density": 0.55, "prop_density": 0.6,
 					"particle_scale": 0.4, "shadow_enabled": false,
 					"shadow_size": 1024, "view_distance": 220.0,
-					"chunk_radius": 3, "msaa": 0, "fxaa": true,
+					"chunk_radius": 3, "sim_distance": 50.0, "leaves_fast": true, "msaa": 0, "fxaa": true,
 					"render_scale": 0.85, "fsr_sharpness": 0.15,
 					"mip_bias": 0.0, "aniso": 2, "glow": false}
 			1:
@@ -3696,7 +3705,7 @@ class AutoQuality:
 					"grass_density": 0.5, "tree_density": 0.75,
 					"prop_density": 0.8, "particle_scale": 0.65,
 					"shadow_enabled": true, "shadow_size": 2048,
-					"view_distance": 300.0, "chunk_radius": 4,
+					"view_distance": 300.0, "chunk_radius": 3, "sim_distance": 65.0, "leaves_fast": false,
 					"msaa": 0, "fxaa": true, "render_scale": 0.92,
 					"fsr_sharpness": 0.2, "mip_bias": -0.15,
 					"aniso": 4, "glow": true}
@@ -3705,7 +3714,7 @@ class AutoQuality:
 					"tree_density": 1.0, "prop_density": 1.0,
 					"particle_scale": 1.0, "shadow_enabled": true,
 					"shadow_size": 4096, "view_distance": 460.0,
-					"chunk_radius": 6, "msaa": 4, "fxaa": false,
+					"chunk_radius": 5, "sim_distance": 110.0, "leaves_fast": false, "msaa": 4, "fxaa": false,
 					"render_scale": 1.0, "fsr_sharpness": 0.2,
 					"mip_bias": -0.5, "aniso": 16, "glow": true}
 			_:
@@ -3713,7 +3722,7 @@ class AutoQuality:
 					"grass_density": 0.85, "tree_density": 0.9,
 					"prop_density": 0.95, "particle_scale": 0.85,
 					"shadow_enabled": true, "shadow_size": 2048,
-					"view_distance": 380.0, "chunk_radius": 5,
+					"view_distance": 380.0, "chunk_radius": 4, "sim_distance": 85.0, "leaves_fast": false,
 					"msaa": 2, "fxaa": false, "render_scale": 1.0,
 					"fsr_sharpness": 0.2, "mip_bias": -0.25,
 					"aniso": 8, "glow": true}

@@ -19,9 +19,9 @@ extends RefCounted
 ##   FT.apply_sunset(environment_ref, sun_light)      # vista / photo moments
 ##
 ## Floor 1 mirrors the live game (Verdant Town plains + forest, palette from
-## main._floor_palette). Floor 2 is a PREVIEW theme (savanna / canyon) for the
-## coordinator to dress the existing Amber Wilds zone with; it invents no
-## live content. All names are original to Bladebound.
+## main._floor_palette). Floor 2 Amber Wilds is LIVE (round 7 Lane W1:
+## full zone in scripts/floor_zones.gd). Floor 3 Frostreach is an authored
+## theme PREVIEW. All names are original to Bladebound.
 
 ## Top rail height. Player jump apex is 0.96 m (scale_config JUMP_VEL 6.5 at
 ## gravity 22), so 0.85 m reads as a real barrier yet stays jumpable — the
@@ -69,8 +69,8 @@ const THEMES: Dictionary = {
 		"ambience": "amb_birds_day / amb_crickets_night / amb_river",
 	},
 	2: {
-		"floor": 2, "name": "Amber Wilds", "status": "preview",
-		"epithet": "Savanna grass and red canyon country (preview theme)",
+		"floor": 2, "name": "Amber Wilds", "status": "live",
+		"epithet": "Savanna grass and red canyon country",
 		"biome": "savanna_canyon",
 		"palette": {
 			"ground": Color(0.55, 0.42, 0.20), "tree": Color(0.45, 0.42, 0.16),
@@ -100,27 +100,65 @@ const THEMES: Dictionary = {
 			"rainfall": "scarce, seasonal downpours",
 			"wind_ms": Vector2(2.0, 9.0),
 			"notes": "Hot days, cool nights; rain arrives in short bursts."},
-		"settlements": ["(preview) Canyon Rest", "(preview) Acacia Camp"],
+		"settlements": ["Canyon Rest", "Acacia Camp"],
 		"landmarks": ["Labyrinth Tower (canyon head)", "Split Mesa",
-			"Dry Falls"],
+			"Dry Falls", "The Waterhole", "Ambermaw's Arena"],
 		"hazards": ["world-edge fall", "canyon drops", "midday heat"],
 		"ambience": "amb_wind (dry) / distant kestrel",
+	},
+	3: {
+		"floor": 3, "name": "Frostreach", "status": "preview",
+		"epithet": "Frozen lake and snow pine under the aurora (theme preview)",
+		"biome": "snow_pine",
+		"palette": {
+			"ground": Color(0.88, 0.91, 0.96), "tree": Color(0.16, 0.34, 0.30),
+			"rock": Color(0.62, 0.68, 0.76), "water": Color(0.62, 0.82, 0.94),
+			"path": Color(0.72, 0.78, 0.86), "accent": Color(0.55, 0.85, 1.0),
+			"sky_horizon": Color(0.70, 0.82, 0.95),
+			"fog": Color(0.80, 0.88, 0.96)},
+		"flora": ["snow pine", "frost fern", "ice crystal", "snowdrift",
+			"winterberry"],
+		"fauna": [
+			{"name": "Frost Wolf", "kind": "beast",
+				"temperament": "hostile", "level_band": Vector2i(9, 13),
+				"habitat": "frozen lake shore"},
+			{"name": "Ice Stag", "kind": "beast",
+				"temperament": "passive", "level_band": Vector2i(8, 11),
+				"habitat": "snow pine edge"},
+			{"name": "Snow Hare", "kind": "beast",
+				"temperament": "passive", "level_band": Vector2i(7, 8),
+				"habitat": "drifts"},
+			{"name": "Frostback Tortoise", "kind": "beast",
+				"temperament": "neutral", "level_band": Vector2i(9, 12),
+				"habitat": "gate road"},
+			{"name": "Snow Owl", "kind": "bird",
+				"temperament": "passive", "level_band": Vector2i(8, 8),
+				"habitat": "aurora sky"}],
+		"climate": {"temp_c": Vector2(-14.0, 2.0), "humidity": 0.40,
+			"rainfall": "snow, frequent light falls",
+			"wind_ms": Vector2(3.0, 11.0),
+			"notes": "Preview floor: cold deepens with altitude; aurora most clear nights."},
+		"settlements": ["(preview) Frostreach Lookout Camp"],
+		"landmarks": ["Labyrinth Tower (snow head)", "Frozen Lake",
+			"Frozen Falls", "Sleetmother's Arena (preview)"],
+		"hazards": ["world-edge fall", "thin ice", "frost wolves", "whiteout"],
+		"ambience": "amb_wind (cold) / distant owl",
 	},
 }
 
 
-## Theme dict for a floor. Floors above 2 reuse the Floor 2 preview shape
+## Theme dict for a floor. Floors above 3 reuse the Floor 3 preview shape
 ## with a shifted palette so the coordinator never gets an empty dict; the
 ## "status" stays "preview" until a real theme is authored.
 static func theme_for_floor(floor_num: int) -> Dictionary:
 	var n := maxi(1, floor_num)
 	if THEMES.has(n):
 		return (THEMES[n] as Dictionary).duplicate(true)
-	var theme: Dictionary = (THEMES[2] as Dictionary).duplicate(true)
+	var theme: Dictionary = (THEMES[3] as Dictionary).duplicate(true)
 	theme.floor = n
 	theme.name = "Uncharted Floor %d" % n
 	theme.epithet = "Preview palette — theme not yet authored"
-	var shift := float(n - 2) * 0.07
+	var shift := float(n - 3) * 0.07
 	var palette: Dictionary = theme.palette
 	for key in palette:
 		var c: Color = palette[key]
@@ -175,6 +213,7 @@ static func _mat(color: Color, rough := 0.9) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = rough
+	m.metallic_specular = clampf(0.55 - rough * 0.5, 0.08, 0.5)
 	return m
 
 

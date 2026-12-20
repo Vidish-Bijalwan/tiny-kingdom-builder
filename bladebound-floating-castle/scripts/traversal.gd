@@ -314,6 +314,7 @@ func _mat(color: Color) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = 0.85
+	m.metallic_specular = 0.14
 	_mat_cache[key] = m
 	return m
 

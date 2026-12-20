@@ -175,6 +175,10 @@ var _firefly_nodes: Array = []
 var _mat_cache := {}
 var _amb_t := 0.0
 var _zone_seq := 0
+## Terrain heightfield sampler from populate() opts (x, z) -> ground Y.
+## Bird flight altitude is ground + offset along the flock path; without
+## a sampler (standalone vignettes) the populate centre Y is the ground.
+var _height_fn := Callable()
 
 
 func _ready() -> void:
@@ -216,6 +220,8 @@ func populate(centre: Vector3, radius: float, biome: String,
 		season_key: String = "summer", seed_v: int = 1,
 		opts: Dictionary = {}) -> Dictionary:
 	season = season_key
+	if opts.get("height_fn") is Callable:
+		_height_fn = opts["height_fn"]
 	var under: Dictionary = WV.biome_undergrowth(self, centre, radius,
 		biome, season_key, seed_v, opts)
 	for key in under["counts"]:
@@ -378,6 +384,7 @@ func _mat(color: Color, emission: float = 0.0,
 	var m := StandardMaterial3D.new()
 	m.albedo_color = Color(color.r, color.g, color.b, alpha)
 	m.roughness = 0.9
+	m.metallic_specular = 0.12
 	if alpha < 1.0:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
@@ -429,6 +436,13 @@ func _spawn_critters(biome: String, centre: Vector3, radius: float,
 		"mountain": {"butterfly": 3, "bird": 9},
 		"cave": {"firefly": 24}}
 	var kinds: Dictionary = plan.get(biome, {})
+	# One flock per populate: shared altitude offset, orbit radius and
+	# clock, so the V holds together. (Per-bird random centre heights
+	# scattered the formation vertically by up to 6 m.)
+	var flock := {"altitude": rng.randf_range(13.0, 17.0),
+		"radius": clampf(radius * 0.75, 18.0, 55.0),
+		"phase0": rng.randf() * TAU,
+		"dir": 1.0 if rng.randf() < 0.5 else -1.0}
 	for kind in kinds:
 		var n := int(round(float(kinds[kind]) * density))
 		for i in n:
@@ -441,7 +455,7 @@ func _spawn_critters(biome: String, centre: Vector3, radius: float,
 				"bee":
 					_spawn_bee(_anchor(anchors, "bee", centre, rng), rng)
 				"bird":
-					_spawn_bird(centre, radius, i, rng)
+					_spawn_bird(centre, i, rng, flock)
 				"frog":
 					_spawn_frog(_anchor(anchors, "frog", centre, rng),
 						centre, rng)
@@ -512,8 +526,8 @@ func _spawn_bee(anchor: Vector3, rng: RandomNumberGenerator) -> void:
 	_counts["bees"] = int(_counts.get("bees", 0)) + 1
 
 
-func _spawn_bird(centre: Vector3, radius: float, index: int,
-		rng: RandomNumberGenerator) -> void:
+func _spawn_bird(centre: Vector3, index: int,
+		rng: RandomNumberGenerator, flock: Dictionary) -> void:
 	var root := Node3D.new()
 	root.name = "Bird"
 	root.set_meta("wv_no_batch", true)  # batcher must not merge critters
@@ -539,10 +553,20 @@ func _spawn_bird(centre: Vector3, radius: float, index: int,
 	var slot := Vector3(side_sign * row * 1.5, row * 0.25, row * 1.7)
 	if index == 0:
 		slot = Vector3.ZERO
-	_critters.append({"kind": "bird", "root": root,
-		"centre": centre + Vector3(0, rng.randf_range(13.0, 19.0), 0),
-		"phase": rng.randf() * TAU, "radius": clampf(radius * 0.75, 18.0, 55.0),
-		"slot": slot, "wing_l": wings[0], "wing_r": wings[1]})
+	var bird := {"kind": "bird", "root": root,
+		# Centre XZ + fallback ground Y only: flight altitude is the
+		# heightfield under the bird + flock altitude, sampled per step.
+		# (A flat centre.y + 13..19 put the forest flock, centre terrain
+		# ~19 m and path max ~27 m, underground / inside the hillside.)
+		"centre": centre, "phase": rng.randf() * TAU,
+		"radius": float(flock["radius"]),
+		"altitude": float(flock["altitude"]),
+		"phase0": float(flock["phase0"]), "dir": float(flock["dir"]),
+		"slot": slot, "wing_l": wings[0], "wing_r": wings[1]}
+	_critters.append(bird)
+	# Airborne from birth: never sit at the origin (town ground) while
+	# the distance cull in advance_time() skips far flocks.
+	_step_bird(bird)
 	_counts["birds"] = int(_counts.get("birds", 0)) + 1
 
 
@@ -779,6 +803,11 @@ func advance_time(delta: float) -> void:
 				_set_node_visible(node, true)
 				harvest_ready.emit(node)
 	for c in _critters:
+		# B3: critters far from the listener do not tick (butterfly/bee
+		# wing math every frame for an invisible anchor is pure waste).
+		var anchor: Vector3 = c.get("anchor", c.get("centre", Vector3.ZERO))
+		if anchor.distance_squared_to(listener_pos) > 110.0 * 110.0:
+			continue
 		match str(c["kind"]):
 			"butterfly":
 				_step_butterfly(c)
@@ -861,20 +890,42 @@ func _step_bee(c: Dictionary) -> void:
 	(c["wing_r"] as Node3D).rotation.z = -0.35 - flap
 
 
+## Ground Y at (x, z) from the host heightfield sampler, or the
+## populate centre Y when no sampler was given (flat vignettes).
+func _ground_y_at(x: float, z: float, fallback: float) -> float:
+	if _height_fn.is_valid():
+		return float(_height_fn.call(x, z))
+	return fallback
+
+
 func _step_bird(c: Dictionary) -> void:
 	var root: Node3D = c["root"]
 	if not root.visible:
 		return
 	# Whole flock shares one circling clock; slots keep the V shape.
-	var a := _time * 0.14
+	var dir_sign := float(c.get("dir", 1.0))
+	var a := float(c.get("phase0", 0.0)) + _time * 0.14 * dir_sign
 	var centre: Vector3 = c["centre"]
 	var r := float(c["radius"])
-	var base := centre + Vector3(cos(a) * r,
-		sin(_time * 0.5 + float(c["phase"])) * 0.8, sin(a) * r)
-	var tangent := Vector3(-sin(a), 0, cos(a))
+	var tangent := Vector3(-sin(a), 0, cos(a)) * dir_sign
 	var basis := Basis.looking_at(tangent, Vector3.UP)
-	root.position = base + basis * (c["slot"] as Vector3)
+	var pos := centre + Vector3(cos(a) * r, 0, sin(a) * r) \
+		+ basis * (c["slot"] as Vector3)
+	# Altitude = heightfield under the bird + flock offset. Sample the
+	# path ahead too (two look-ahead points on the orbit) and take the
+	# max, so the flock climbs before a hillside instead of clipping
+	# through it; bob/slot stay far above the clearance floor.
+	var ground := _ground_y_at(pos.x, pos.z, centre.y)
+	for lead in [0.07, 0.14]:
+		var la: float = a + float(lead) * dir_sign
+		ground = maxf(ground, _ground_y_at(
+			centre.x + cos(la) * r, centre.z + sin(la) * r, centre.y))
+	pos.y = ground + float(c.get("altitude", 15.0)) \
+		+ (c["slot"] as Vector3).y \
+		+ sin(_time * 0.5 + float(c["phase"])) * 0.8
+	root.position = pos
 	_face(root, root.position + tangent)
+	root.rotate_object_local(Vector3.FORWARD, -0.28 * dir_sign)
 	var glide := 0.12 + 0.80 * maxf(0.0, sin(_time * 0.45
 		+ float(c["phase"])))
 	var flap := sin(_time * 7.0 + float(c["phase"])) * glide

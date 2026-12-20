@@ -38,6 +38,8 @@ signal bounty_board_refreshed(day: int, board_ids: Array)
 ## data. Its quests merge into all_quests() below, so they run through this
 ## same state machine; the coordinator hook is documented in that file.
 const ContentPack = preload("res://scripts/content_pack.gd")
+## Round 7 Lane W1: Floor 2 chain + Floor 3 preview quests merge the same way.
+const FloorZones = preload("res://scripts/floor_zones.gd")
 
 const STATE_LOCKED := "locked"
 const STATE_AVAILABLE := "available"
@@ -642,7 +644,8 @@ static var _all_quests_cache: Array = []
 static func all_quests() -> Array:
 	if _all_quests_cache.is_empty():
 		var seen: Dictionary = {}
-		for def in QUESTS_CORE + ContentPack.SIDE_QUESTS + ContentPack.BOUNTIES:
+		for def in QUESTS_CORE + ContentPack.SIDE_QUESTS + ContentPack.BOUNTIES \
+				+ FloorZones.QUESTS:
 			if seen.has(def.id):
 				continue
 			seen[def.id] = true
@@ -978,6 +981,18 @@ func objective_pos(quest_id: String) -> Vector3:
 				return _story.npc_pos(str(obj.target), _tod)
 			return obj.get("pos", giver_pos_live(def))
 	return giver_pos_live(def)
+
+
+## Label of the first unfinished objective ("" when none / unknown).
+func current_objective_label(quest_id: String) -> String:
+	var def := quest_def(quest_id)
+	if def.is_empty() or not _state.has(quest_id):
+		return ""
+	var entry: Dictionary = _state[quest_id]
+	for i in def.objectives.size():
+		if int(entry.progress[i]) < int(def.objectives[i].count):
+			return str(def.objectives[i].label)
+	return ""
 
 
 ## Tracker lines for the HUD quest panel (main quest first, then side/bounty).

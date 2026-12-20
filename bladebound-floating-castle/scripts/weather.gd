@@ -284,7 +284,10 @@ static func build_rain_particles(quality: float = 1.0,
 	particles.lifetime = 1.15
 	particles.local_coords = false
 	particles.amount_ratio = 0.0
-	particles.visibility_aabb = AABB(Vector3(-40, -25, -40), Vector3(80, 50, 80))
+	# B3: tight AABB (emission box is 60x60, fall height ~30) so frustum
+	# culling actually rejects rain when looking away/up; was 80x50x80.
+	particles.visibility_aabb = AABB(Vector3(-32, -32, -32), Vector3(64, 36, 64))
+	particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var material := ParticleProcessMaterial.new()
 	material.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
 	material.emission_box_extents = Vector3(30, 1, 30)
@@ -310,13 +313,17 @@ static func build_rain_particles(quality: float = 1.0,
 
 ## Apply params to a rain node built above (wind slant + ratio).
 static func configure_rain(particles: GPUParticles3D, weather_params: Dictionary,
-		player_pos: Vector3) -> void:
+		player_pos: Vector3, density: float = 1.0,
+		sheltered: bool = false) -> void:
 	if particles == null:
 		return
 	particles.position = player_pos + Vector3(0, 18, 0)
+	# B3 particle-density setting + sheltered (indoors/dungeon) culling:
+	# density 0 or sheltered stops emission entirely, not just alpha.
 	particles.amount_ratio = clampf(float(weather_params.get("rain_amount", 0.0)),
-		0.0, 1.0)
-	particles.emitting = particles.amount_ratio > 0.01
+		0.0, 1.0) * clampf(density, 0.0, 1.0)
+	particles.emitting = particles.amount_ratio > 0.01 and not sheltered
+	particles.visible = particles.emitting
 	var material := particles.process_material as ParticleProcessMaterial
 	if material:
 		var wind: Vector3 = weather_params.get("wind_vector", Vector3.ZERO)

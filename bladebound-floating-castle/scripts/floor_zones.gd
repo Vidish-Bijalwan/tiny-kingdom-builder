@@ -1,0 +1,841 @@
+class_name BBFloorZones
+extends RefCounted
+## Round 7 Lane W1: Floors 2-3 playable.
+##
+## Floor 2 "Amber Wilds" is now a full zone (was preview dressing on the
+## generic floor pad): Canyon Rest + Acacia Camp settlements with named
+## quest givers, a 6-quest chain, restockable fauna (content_pack plan),
+## Sahra the Dust-Crowned on the gate road, and a named Floor Boss —
+## Ambermaw, the Canyon King — whose death opens the gate to Floor 3.
+## Floor 3 "Frostreach" is an authored theme preview: frozen lake, snow
+## pines, preview camp + lookout, frost fauna, 2 preview quests and a
+## preview boss (Sleetmother) so the portal flow keeps working.
+##
+## Data-first like content_pack.gd: quests merge into BBQuests via
+## quests.gd; main.gd owns spawning/colliders/portal state and calls
+## build_dressing() from _build_floor_zone() for floors 2 and 3.
+## All names are original to Bladebound. Centres follow main's
+## FLOOR_OFFSET (700 m per floor on +X): Floor 2 = (700,0,0),
+## Floor 3 = (1400,0,0). Zone radius 62 = guard-rail ring.
+
+const ContentPack = preload("res://scripts/content_pack.gd")
+const SC = preload("res://scripts/scale_config.gd")
+
+const FLOOR2_CENTRE := Vector3(700, 0, 0)
+const FLOOR3_CENTRE := Vector3(1400, 0, 0)
+const ZONE_RADIUS := 62.0
+
+## Quest givers stand in the camps; giver_pos in QUESTS must match these
+## bodies exactly or the [E] prompt floats away from the NPC.
+const NPCS: Array = [
+	{"id": "tamsin", "name": "Warden Tamsin", "title": "Canyon Rest",
+		"floor": 2, "model": "Knight", "tint": Color(0.62, 0.40, 0.20),
+		"accent": Color(1.0, 0.62, 0.25), "pos": Vector3(680, 0, 18),
+		"yaw": 0.9},
+	{"id": "ilya", "name": "Scout Ilya", "title": "Acacia Camp",
+		"floor": 2, "model": "Rogue_Hooded", "tint": Color(0.45, 0.42, 0.22),
+		"accent": Color(0.85, 0.75, 0.35), "pos": Vector3(722, 0, 8),
+		"yaw": -0.8},
+	{"id": "pell", "name": "Pell the Lookout", "title": "Frostreach Preview Camp",
+		"floor": 3, "model": "Mage", "tint": Color(0.45, 0.62, 0.80),
+		"accent": Color(0.65, 0.92, 1.0), "pos": Vector3(1382, 0, 22),
+		"yaw": 0.7},
+]
+
+## Named floor bosses (villain-shaped for main._spawn_villain; main tags
+## the spawned enemy floor_boss so its death opens the portal — see
+## main._kill_enemy). Ability ids are armed in main._villain_ability.
+const BOSSES := {
+	2: {"id": "ambermaw_canyon_king", "name": "Ambermaw",
+		"title": "the Canyon King, Floor 2 Boss", "model": "Barbarian",
+		"scale": 1.62, "hp": 1280.0, "damage": 34.0, "xp": 650,
+		"tint": Color(0.58, 0.36, 0.16), "accent": Color(1.0, 0.55, 0.15),
+		"lore": "Ambermaw crowned himself with a lion's mane and a stolen gate-key. The canyon kneels; the gate does not."},
+	3: {"id": "sleetmother_warden", "name": "Sleetmother",
+		"title": "Warden of Frostreach, Floor 3 Boss (preview)",
+		"model": "Mage", "scale": 1.45, "hp": 1520.0, "damage": 36.0,
+		"xp": 780, "tint": Color(0.55, 0.72, 0.92),
+		"accent": Color(0.65, 0.95, 1.0),
+		"lore": "Sleetmother froze the lake with one lullaby and has been singing the climbers to sleep ever since."},
+}
+
+## Floor 3 fauna (animal-shaped for main._spawn_animal, stable ids for
+## quest kills). Floor 2 fauna stays in content_pack.FLOOR2_FAUNA.
+const FLOOR3_FAUNA: Array = [
+	{"id": "frost_wolf", "species": "Frost Wolf", "hp": 115.0, "xp": 52,
+		"hostile": true, "speed": 5.8, "body": Color(0.78, 0.84, 0.92),
+		"scale": 0.60, "temperament": "hostile", "level_band": Vector2i(9, 13),
+		"offsets": [Vector3(-34, 0, -18), Vector3(-18, 0, -22),
+			Vector3(28, 0, -16), Vector3(36, 0, 14)]},
+	{"id": "ice_stag", "species": "Ice Stag", "hp": 90.0, "xp": 44,
+		"hostile": false, "speed": 6.6, "body": Color(0.72, 0.80, 0.90),
+		"scale": 0.85, "temperament": "passive", "level_band": Vector2i(8, 11),
+		"offsets": [Vector3(-14, 0, 30), Vector3(16, 0, 28),
+			Vector3(-40, 0, 6)]},
+	{"id": "snow_hare", "species": "Snow Hare", "hp": 22.0, "xp": 18,
+		"hostile": false, "speed": 6.2, "body": Color(0.94, 0.95, 0.97),
+		"scale": 0.24, "temperament": "passive", "level_band": Vector2i(7, 8),
+		"offsets": [Vector3(-10, 0, 14), Vector3(12, 0, 18),
+			Vector3(30, 0, 30), Vector3(-30, 0, 32)]},
+	{"id": "frostback_tortoise", "species": "Frostback Tortoise",
+		"hp": 150.0, "xp": 40, "hostile": false, "speed": 1.3,
+		"body": Color(0.55, 0.66, 0.78), "scale": 0.70,
+		"temperament": "neutral", "level_band": Vector2i(9, 12),
+		"offsets": [Vector3(10, 0, -30), Vector3(-12, 0, -36)]},
+	{"id": "snow_owl", "species": "Snow Owl", "hp": 30.0, "xp": 34,
+		"hostile": false, "speed": 7.2, "body": Color(0.90, 0.92, 0.96),
+		"scale": 0.38, "temperament": "passive", "level_band": Vector2i(8, 8),
+		"bird": true, "offsets": [Vector3(-22, 0, -38), Vector3(24, 0, -34)]},
+]
+
+## Floor 2 chain (6) + Floor 3 preview (2). Kill/visit only — every
+## objective is fed by systems main already runs (animal/villain/boss
+## kills, check_visit). First quest has no prereq: a climber who rushed
+## the Floor 1 boss without the main chain must not soft-lock here; the
+## giver stands on Floor 2, so it cannot be taken early in practice.
+const QUESTS: Array = [
+	{"id": "f2_water_for_canyon_rest", "kind": "side", "village": "aurelion",
+		"category": "floor2", "floor": 2,
+		"title": "Water for Canyon Rest", "giver": "Warden Tamsin",
+		"giver_pos": Vector3(680, 0, 18), "prereq": "",
+		"story": "Canyon Rest lives on what the Dry Falls still gives. Tamsin wants the falls checked and the hyenas on the east track taught to keep their distance.",
+		"objectives": [
+			{"type": "visit", "target": "dry_falls", "count": 1, "radius": 16.0,
+				"label": "Check the Dry Falls east of the gate road",
+				"pos": Vector3(742, 0, 8)},
+			{"type": "kill", "target": "canyon_hyena", "count": 2,
+				"label": "Drive off canyon hyenas on the east track",
+				"pos": Vector3(724, 0, -9)}],
+		"rewards": {"gold": 260, "xp": 380, "items": {"hp_potion": 2},
+			"reputation": {"aurelion": 15}},
+		"dialogue": {"offer": ["You climbed. Good — Canyon Rest needs hands, not heroes. Falls first, hyenas second."],
+			"progress": ["East track, red stone, thin water. You will smell the hyenas before you see them."],
+			"complete": ["Water still runs and the track is quiet. Canyon Rest eats tonight because of you."]}},
+	{"id": "f2_lions_at_the_waterhole", "kind": "side", "village": "aurelion",
+		"category": "floor2", "floor": 2,
+		"title": "Lions at the Waterhole", "giver": "Warden Tamsin",
+		"giver_pos": Vector3(680, 0, 18), "prereq": "f2_water_for_canyon_rest",
+		"story": "A dustmane lion has claimed the west waterhole and every gazelle on the floor knows it. Tamsin wants the water shared again.",
+		"objectives": [
+			{"type": "visit", "target": "amber_waterhole", "count": 1,
+				"radius": 16.0, "label": "Reach the west waterhole",
+				"pos": Vector3(668, 0, -6)},
+			{"type": "kill", "target": "dustmane_lion", "count": 1,
+				"label": "Defeat the dustmane lion at the waterhole",
+				"pos": Vector3(662, 0, -26)}],
+		"rewards": {"gold": 340, "xp": 460, "items": {"elixir_might": 1},
+			"reputation": {"aurelion": 20}},
+		"dialogue": {"offer": ["One lion, one waterhole, thirty thirsty gazelles. Fix the arithmetic."],
+			"progress": ["West, past the bones. He will be watching the water, not you. Use that."],
+			"complete": ["The gazelles came back before you did. That is the review that matters."]}},
+	{"id": "f2_dust_crowned_road", "kind": "side", "village": "aurelion",
+		"category": "floor2", "floor": 2,
+		"title": "The Dust-Crowned Road", "giver": "Scout Ilya",
+		"giver_pos": Vector3(722, 0, 8), "prereq": "f2_water_for_canyon_rest",
+		"story": "Sahra, the Dust-Crowned, taxes the gate road in water and blood. Ilya has mapped her camp west of the road and wants the tax ended.",
+		"objectives": [
+			{"type": "kill", "target": "sahra_dust_crowned", "count": 1,
+				"label": "Defeat Sahra, the Dust-Crowned, west of the gate road",
+				"pos": Vector3(672, 0, -18)}],
+		"rewards": {"gold": 420, "xp": 520, "items": {"rune_crystal": 1},
+			"reputation": {"aurelion": 25}},
+		"dialogue": {"offer": ["Sahra calls herself queen of this road. Floor 2 already has one queen, and it is not her."],
+			"progress": ["West of the road, watch the dust. She fights like the wind owes her money."],
+			"complete": ["Road is free. Acacia Camp drinks without paying her toll tonight."]}},
+	{"id": "f2_split_mesa_survey", "kind": "side", "village": "aurelion",
+		"category": "floor2", "floor": 2,
+		"title": "Survey of the Split Mesa", "giver": "Scout Ilya",
+		"giver_pos": Vector3(722, 0, 8), "prereq": "f2_dust_crowned_road",
+		"story": "The Split Mesa is the floor's best lookout and its worst neighbourhood — canyon skeletons drill in its shadow. Ilya wants a survey and a clearing.",
+		"objectives": [
+			{"type": "visit", "target": "split_mesa", "count": 1, "radius": 18.0,
+				"label": "Survey the Split Mesa in the north-west",
+				"pos": Vector3(656, 0, -30)},
+			{"type": "kill", "target": "skeleton", "count": 4,
+				"label": "Clear canyon skeletons from the mesa shadow",
+				"pos": Vector3(664, 0, -22)}],
+		"rewards": {"gold": 380, "xp": 500, "items": {"mp_potion": 2},
+			"reputation": {"aurelion": 20}},
+		"dialogue": {"offer": ["Mesa, north-west. Look at everything, write down nothing — I will read your face when you return."],
+			"progress": ["If the skeletons are drilling, they have already seen you."],
+			"complete": ["Clear shadow, clear view. The map of Floor 2 grows teeth."]}},
+	{"id": "f2_gate_road_patrol", "kind": "side", "village": "aurelion",
+		"category": "floor2", "floor": 2,
+		"title": "Gate Road Patrol", "giver": "Warden Tamsin",
+		"giver_pos": Vector3(680, 0, 18), "prereq": "f2_lions_at_the_waterhole",
+		"story": "Before anyone faces Ambermaw, the gate road itself must hold. Tamsin orders a full patrol: skeletons and hyenas both.",
+		"objectives": [
+			{"type": "kill", "target": "skeleton", "count": 5,
+				"label": "Patrol: defeat canyon skeletons on the gate road",
+				"pos": Vector3(700, 0, -20)},
+			{"type": "kill", "target": "canyon_hyena", "count": 3,
+				"label": "Patrol: drive off canyon hyenas",
+				"pos": Vector3(676, 0, 10)}],
+		"rewards": {"gold": 460, "xp": 600, "items": {"hp_potion": 2,
+				"elixir_might": 1}, "reputation": {"aurelion": 30}},
+		"dialogue": {"offer": ["Ambermaw can wait one patrol. Roads first — roads are how climbers come home."],
+			"progress": ["North road, both sides. Count your potions before he counts them for you."],
+			"complete": ["Road held. Now the canyon king has nowhere to hide behind."]}},
+	{"id": "f2_ambermaw_canyon_king", "kind": "side", "village": "aurelion",
+		"category": "floor2", "floor": 2,
+		"title": "Ambermaw, the Canyon King", "giver": "Warden Tamsin",
+		"giver_pos": Vector3(680, 0, 18), "prereq": "f2_gate_road_patrol",
+		"story": "Ambermaw holds the Floor 2 gate arena and the key to Floor 3. Tamsin has buried three patrols that tried. She is done burying.",
+		"objectives": [
+			{"type": "kill", "target": "ambermaw_canyon_king", "count": 1,
+				"label": "Defeat Ambermaw, the Canyon King, at the gate arena",
+				"pos": Vector3(700, 0, -42)},
+			{"type": "visit", "target": "floor2_gate", "count": 1, "radius": 14.0,
+				"label": "Stand at the open gate to Floor 3",
+				"pos": Vector3(700, 0, -50)}],
+		"rewards": {"gold": 800, "xp": 1000, "items": {"rune_crystal": 2,
+				"elixir_might": 1}, "reputation": {"aurelion": 50}},
+		"dialogue": {"offer": ["North, at the gate. Kill the king, open the road to the snow. Come back breathing — that part is an order."],
+			"progress": ["When he roars, the dust moves first. Dodge the dust."],
+			"complete": ["Floor 3. Frostreach. The Queen's footprints go up into the snow — and now, so do yours."]}},
+	{"id": "f3_first_frost", "kind": "side", "village": "aurelion",
+		"category": "floor3", "floor": 3,
+		"title": "First Frost (Preview)", "giver": "Pell the Lookout",
+		"giver_pos": Vector3(1382, 0, 22), "prereq": "",
+		"story": "Frostreach is a preview floor — Pell keeps the lookout camp and wants the frozen lake checked and its frost wolves thinned before the real climb opens.",
+		"objectives": [
+			{"type": "visit", "target": "frozen_lake", "count": 1, "radius": 18.0,
+				"label": "Cross to the frozen lake (preview)",
+				"pos": Vector3(1374, 0, -8)},
+			{"type": "kill", "target": "frost_wolf", "count": 2,
+				"label": "Thin the frost wolves around the lake",
+				"pos": Vector3(1366, 0, -18)}],
+		"rewards": {"gold": 400, "xp": 560, "items": {"hp_potion": 2},
+			"reputation": {"aurelion": 20}},
+		"dialogue": {"offer": ["Welcome to the preview, climber. Mind the lake — it minds you back."],
+			"progress": ["Wolves first, sightseeing second. The aurora will wait; it is patient."],
+			"complete": ["Lake checked, wolves thinned. Frostreach approves of you. Provisionally."]}},
+	{"id": "f3_sleetmother_preview", "kind": "side", "village": "aurelion",
+		"category": "floor3", "floor": 3,
+		"title": "Sleetmother (Preview Boss)", "giver": "Pell the Lookout",
+		"giver_pos": Vector3(1382, 0, 22), "prereq": "f3_first_frost",
+		"story": "Sleetmother sings at the Floor 3 gate arena. In this preview she guards the way onward — beat her and the gate opens like any floor's.",
+		"objectives": [
+			{"type": "kill", "target": "sleetmother_warden", "count": 1,
+				"label": "Defeat Sleetmother at the gate arena (preview)",
+				"pos": Vector3(1400, 0, -42)}],
+		"rewards": {"gold": 900, "xp": 1150, "items": {"rune_crystal": 2},
+			"reputation": {"aurelion": 50}},
+		"dialogue": {"offer": ["If you hear singing, plug your ears with courage and keep walking north."],
+			"progress": ["Her lullaby slows feet before it stops hearts. Keep moving."],
+			"complete": ["The singing stopped. Whatever floor is next, it just heard about you."]}},
+]
+
+
+static func centre_for_floor(floor_num: int) -> Vector3:
+	return Vector3(700.0 * float(maxi(1, floor_num) - 1), 0, 0)
+
+
+static func boss_def(floor_num: int) -> Dictionary:
+	return (BOSSES.get(floor_num, {}) as Dictionary).duplicate(true)
+
+
+static func quest_ids_for_floor(floor_num: int) -> Array:
+	var out: Array = []
+	for def in QUESTS:
+		if int(def.floor) == floor_num:
+			out.append(def.id)
+	return out
+
+
+## Fauna spawn plan [{data, pos}] for a floor, resolved against centre.
+## Floor 2 delegates to the content-pack plan (single source); Floor 3
+## uses FLOOR3_FAUNA. Other floors: no authored fauna.
+static func fauna_plan(floor_num: int, centre: Vector3) -> Array:
+	if floor_num == 2:
+		return ContentPack.fauna_spawn_plan(centre)
+	if floor_num != 3:
+		return []
+	var plan: Array = []
+	for fauna in FLOOR3_FAUNA:
+		for offset in fauna.offsets:
+			var data: Dictionary = (fauna as Dictionary).duplicate(true)
+			data.erase("offsets")
+			plan.append({"data": data, "pos": centre + offset})
+	return plan
+
+
+## Species counts a full fauna restock should reach: {species_id: count}.
+static func fauna_targets(floor_num: int) -> Dictionary:
+	var out: Dictionary = {}
+	for spec in fauna_plan(floor_num, centre_for_floor(floor_num)):
+		var sid := str(spec.data.id)
+		out[sid] = int(out.get(sid, 0)) + 1
+	return out
+
+
+# ---------------------------------------------------------------- builders
+
+static func _mat(color: Color, rough := 0.92) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = rough
+	m.metallic_specular = clampf(0.55 - rough * 0.5, 0.08, 0.5)
+	return m
+
+
+static func _emissive(color: Color, energy := 2.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.emission_enabled = true
+	m.emission = color
+	m.emission_energy_multiplier = energy
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	return m
+
+
+static func _alpha(color: Color) -> StandardMaterial3D:
+	var m := _mat(color)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	return m
+
+
+static func _box(parent: Node3D, pos: Vector3, size: Vector3,
+		color: Color, yaw := 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	mesh.material = _mat(color)
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation.y = yaw
+	mi.visibility_range_end = 220.0
+	parent.add_child(mi)
+	return mi
+
+
+static func _cyl(parent: Node3D, pos: Vector3, r_top: float,
+		r_bottom: float, height: float, color: Color,
+		segments := 18) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = r_top
+	mesh.bottom_radius = r_bottom
+	mesh.height = height
+	mesh.radial_segments = segments
+	mesh.material = _mat(color)
+	mi.mesh = mesh
+	mi.position = pos
+	mi.visibility_range_end = 220.0
+	parent.add_child(mi)
+	return mi
+
+
+static func _sphere(parent: Node3D, pos: Vector3, radius: float,
+		color: Color, squash := Vector3.ONE) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := SphereMesh.new()
+	mesh.radius = radius
+	mesh.height = radius * 2.0
+	mesh.radial_segments = 12
+	mesh.rings = 6
+	mesh.material = _mat(color)
+	mi.mesh = mesh
+	mi.position = pos
+	mi.scale = squash
+	mi.visibility_range_end = 200.0
+	parent.add_child(mi)
+	return mi
+
+
+static func _label(parent: Node3D, text: String, pos: Vector3,
+		color := Color(1.0, 0.93, 0.76), pixel := 0.011) -> Label3D:
+	var l := Label3D.new()
+	l.text = text
+	l.font_size = 64
+	l.pixel_size = pixel
+	l.modulate = color
+	l.outline_size = 10
+	l.outline_modulate = Color(0.05, 0.04, 0.03, 0.9)
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.position = pos
+	parent.add_child(l)
+	return l
+
+
+static func _multimesh(parent: Node3D, mesh: Mesh,
+		transforms: Array[Transform3D]) -> void:
+	if transforms.is_empty():
+		return
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = transforms.size()
+	for i in transforms.size():
+		mm.set_instance_transform(i, transforms[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mmi)
+
+
+## Strata rock: stacked, shrinking, colour-banded boxes — canyon/mesa
+## silhouette without a model. Returns top height.
+static func _strata(parent: Node3D, pos: Vector3, width: float,
+		height: float, yaw: float, bands: Array) -> float:
+	var layers := 4
+	var y := 0.0
+	for i in layers:
+		var frac := float(i) / float(layers)
+		var lh := height / float(layers) * (1.15 - frac * 0.3)
+		var w := width * (1.0 - frac * 0.34)
+		_box(parent, pos + Vector3(sin(float(i) * 2.3) * 0.5, y + lh * 0.5, 0),
+			Vector3(w, lh, w * 0.62), bands[i % bands.size()],
+			yaw + float(i) * 0.05)
+		y += lh
+	return y
+
+
+static func _tent(parent: Node3D, pos: Vector3, yaw: float,
+		canvas: Color) -> void:
+	var root := Node3D.new()
+	root.position = pos
+	root.rotation.y = yaw
+	parent.add_child(root)
+	for side in [-1.0, 1.0]:
+		var panel := _box(root, Vector3(side * 0.95, 1.05, 0),
+			Vector3(2.5, 0.12, 3.4), canvas)
+		panel.rotation.z = side * 0.72
+	_box(root, Vector3(0, 0.75, -1.68), Vector3(2.6, 1.5, 0.1),
+		canvas.darkened(0.18))
+	_box(root, Vector3(0, 0.62, 1.68), Vector3(2.2, 1.25, 0.1),
+		canvas.darkened(0.30))
+	_box(root, Vector3(0, 2.0, 0), Vector3(0.14, 0.14, 3.7),
+		Color(0.32, 0.22, 0.14))
+	for sx in [-1.3, 1.3]:
+		for sz in [-1.7, 1.7]:
+			_cyl(root, Vector3(sx, 0.5, sz), 0.05, 0.05, 1.0,
+				Color(0.32, 0.22, 0.14), 6)
+
+
+static func _campfire(parent: Node3D, pos: Vector3) -> void:
+	for i in 7:
+		var a := TAU * float(i) / 7.0
+		_sphere(parent, pos + Vector3(cos(a) * 0.85, 0.18, sin(a) * 0.85),
+			0.30, Color(0.45, 0.43, 0.40), Vector3(1, 0.65, 1))
+	for i in 3:
+		var log := _cyl(parent, pos + Vector3(0, 0.22, 0), 0.11, 0.11, 1.3,
+			Color(0.30, 0.20, 0.12), 7)
+		log.rotation = Vector3(PI * 0.5, 0, float(i) * PI / 3.0)
+	var flame := _sphere(parent, pos + Vector3(0, 0.75, 0), 0.42,
+		Color.WHITE, Vector3(0.8, 1.5, 0.8))
+	flame.mesh.material = _emissive(Color(1.0, 0.58, 0.18), 2.8)
+	var core := _sphere(parent, pos + Vector3(0, 0.62, 0), 0.24,
+		Color.WHITE, Vector3(0.8, 1.4, 0.8))
+	core.mesh.material = _emissive(Color(1.0, 0.88, 0.5), 3.2)
+	var light := OmniLight3D.new()
+	light.position = pos + Vector3(0, 1.4, 0)
+	light.light_color = Color(1.0, 0.66, 0.34)
+	light.light_energy = 1.3
+	light.omni_range = 13.0
+	parent.add_child(light)
+	for i in 3:
+		var a := 0.7 + float(i) * 2.1
+		var seat := _cyl(parent,
+			pos + Vector3(cos(a) * 1.9, 0.28, sin(a) * 1.9),
+			0.28, 0.28, 1.9, Color(0.38, 0.27, 0.17), 8)
+		seat.rotation = Vector3(PI * 0.5, 0, -a)
+
+
+static func _npc_figure(parent: Node3D, def: Dictionary,
+		centre: Vector3) -> Node3D:
+	var root := Node3D.new()
+	root.name = "NPC_" + str(def.id)
+	root.position = (def.pos as Vector3) - centre
+	root.rotation.y = float(def.yaw)
+	parent.add_child(root)
+	var path := "res://assets/characters/%s.glb" % str(def.model)
+	if ResourceLoader.exists(path):
+		var model: Node3D = (load(path) as PackedScene).instantiate()
+		model.scale = Vector3.ONE * SC.scale_for(path, SC.NPC_H)
+		root.add_child(model)
+		for child in model.find_children("*", "MeshInstance3D", true, false):
+			(child as MeshInstance3D).material_override = _mat(def.tint)
+		var anims := model.find_children("*", "AnimationPlayer", true, false)
+		if not anims.is_empty():
+			var anim := anims[0] as AnimationPlayer
+			if anim.has_animation("Idle"):
+				anim.get_animation("Idle").loop_mode = Animation.LOOP_LINEAR
+				anim.play("Idle")
+	var gem := _sphere(root, Vector3(0, 1.45, 0.30), 0.11, Color.WHITE)
+	gem.mesh.material = _emissive(def.accent, 2.2)
+	_label(root, "◆ %s\n%s" % [def.name, def.title], Vector3(0, 2.45, 0),
+		Color(1.0, 0.90, 0.66), 0.0095)
+	return root
+
+
+static func _signpost(parent: Node3D, pos: Vector3, lines: Array) -> void:
+	_cyl(parent, pos + Vector3(0, 1.3, 0), 0.09, 0.11, 2.6,
+		Color(0.34, 0.24, 0.15), 7)
+	for i in lines.size():
+		_box(parent, pos + Vector3(0, 2.35 - float(i) * 0.52, 0),
+			Vector3(2.3, 0.44, 0.08), Color(0.48, 0.36, 0.22),
+			0.12 * float(i % 2) - 0.06)
+	_label(parent, "\n".join(lines), pos + Vector3(0, 3.55, 0),
+		Color(1.0, 0.93, 0.76), 0.0085)
+
+
+## Build the authored dressing for floors 2/3 under `parent` (main's zone
+## root, already at centre; all positions here are zone-local).
+## Returns {root, colliders} with main-format circle colliders in world
+## space. Floors other than 2/3 return an empty root (generic pad).
+static func build_dressing(parent: Node3D, floor_num: int,
+		centre: Vector3) -> Dictionary:
+	var root := Node3D.new()
+	root.name = "Floor%dDressing" % floor_num
+	parent.add_child(root)
+	var colliders: Array = []
+	if floor_num == 2:
+		_build_amber_wilds(root, centre, colliders)
+	elif floor_num == 3:
+		_build_frostreach(root, centre, colliders)
+	for def in NPCS:
+		if int(def.floor) == floor_num:
+			_npc_figure(root, def, centre)
+			colliders.append({"pos": def.pos, "radius": 0.55})
+	return {"root": root, "colliders": colliders}
+
+
+static func _build_amber_wilds(root: Node3D, centre: Vector3,
+		colliders: Array) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 2077
+	# Savanna ground disc over the green chunk terrain + gate road.
+	var disc := _cyl(root, Vector3(0, 0.0, 0), ZONE_RADIUS + 3.0,
+		ZONE_RADIUS + 4.0, 0.10, Color(0.58, 0.43, 0.21), 48)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(0, 0.07, -8), Vector3(5.4, 0.06, 96),
+		Color(0.58, 0.44, 0.28)).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(-12, 0.06, 20), Vector3(24, 0.05, 3.4),
+		Color(0.58, 0.44, 0.28), 0.1).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(12, 0.06, 12), Vector3(24, 0.05, 3.2),
+		Color(0.58, 0.44, 0.28), -0.32).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Canyon rim: strata walls on the west/east/north arc, framing the
+	# gate and tower; south stays open around spawn/return.
+	var bands := [Color(0.55, 0.29, 0.17), Color(0.65, 0.38, 0.20),
+		Color(0.47, 0.25, 0.15), Color(0.72, 0.47, 0.27)]
+	for i in 26:
+		var a := -PI * 0.92 + PI * 1.84 * float(i) / 25.0
+		# a measured from north (-Z): skip the south opening.
+		var dir := Vector3(sin(a), 0, -cos(a))
+		if dir.z > 0.55:
+			continue
+		var pos := dir * rng.randf_range(56.0, 60.0)
+		var h := rng.randf_range(6.0, 11.0)
+		_strata(root, pos, rng.randf_range(9.0, 13.0), h, -a, bands)
+		colliders.append({"pos": centre + pos, "radius": 4.6})
+	# Split Mesa (NW landmark) + Dry Falls cliff (E).
+	_strata(root, Vector3(-46, 0, -32), 17.0, 13.0, 0.5, bands)
+	_strata(root, Vector3(-38, 0, -38), 11.0, 8.0, 1.1, bands)
+	colliders.append({"pos": centre + Vector3(-46, 0, -32), "radius": 7.5})
+	_label(root, "SPLIT MESA", Vector3(-44, 15.5, -30),
+		Color(1.0, 0.85, 0.6), 0.013)
+	_strata(root, Vector3(48, 0, 2), 15.0, 11.0, -0.4, bands)
+	colliders.append({"pos": centre + Vector3(48, 0, 2), "radius": 6.5})
+	var falls_pool := _cyl(root, Vector3(41, 0.10, 8), 4.6, 5.0, 0.16,
+		Color(0.25, 0.50, 0.55), 24)
+	falls_pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(44.5, 3.4, 6), Vector3(1.1, 6.8, 2.2),
+		Color(0.45, 0.38, 0.30), -0.4)  # dry fall streak
+	_label(root, "DRY FALLS", Vector3(42, 8.5, 8), Color(0.85, 0.95, 1.0),
+		0.012)
+	# West waterhole: mud ring, pool, reeds, bones.
+	_cyl(root, Vector3(-32, 0.06, -6), 8.6, 9.2, 0.12,
+		Color(0.48, 0.36, 0.22), 28).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_cyl(root, Vector3(-32, 0.13, -6), 6.8, 7.2, 0.14,
+		Color(0.20, 0.44, 0.48), 28).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_label(root, "THE WATERHOLE", Vector3(-32, 5.2, -6),
+		Color(0.85, 0.95, 1.0), 0.011)
+	for i in 16:
+		var a := rng.randf() * TAU
+		var rp := Vector3(-32, 0, -6) + Vector3(cos(a), 0, sin(a)) \
+			* rng.randf_range(7.2, 8.6)
+		_cyl(root, rp + Vector3(0, 0.8, 0), 0.03, 0.06, 1.6,
+			Color(0.45, 0.48, 0.22), 5)
+	for i in 5:
+		var bone := _cyl(root, Vector3(-26 + rng.randf_range(-3, 3), 0.22,
+			-12 + rng.randf_range(-2, 2)), 0.09, 0.09, 1.6,
+			Color(0.92, 0.89, 0.80), 6)
+		bone.rotation = Vector3(PI * 0.5, 0, rng.randf() * TAU)
+	# Flat-top acacias + one baobab.
+	var acacias := [Vector2(-14, 38), Vector2(16, 36), Vector2(-36, 22),
+		Vector2(34, 24), Vector2(-18, -2), Vector2(18, -22),
+		Vector2(-40, -16), Vector2(40, -28), Vector2(-12, -30),
+		Vector2(12, -36), Vector2(-52, 8), Vector2(52, -14),
+		Vector2(-28, 40), Vector2(30, 40), Vector2(-8, 12), Vector2(9, -12)]
+	for p in acacias:
+		var s := rng.randf_range(0.9, 1.35)
+		var trunk := _cyl(root, Vector3(p.x, 1.7 * s, p.y), 0.16 * s,
+			0.30 * s, 3.4 * s, Color(0.36, 0.26, 0.17), 7)
+		trunk.rotation.z = rng.randf_range(-0.14, 0.14)
+		_sphere(root, Vector3(p.x, 3.9 * s, p.y), 2.5 * s,
+			Color(0.45, 0.42, 0.16), Vector3(1.25, 0.30, 1.25))
+		_sphere(root, Vector3(p.x + 1.2 * s, 4.3 * s, p.y - 0.6 * s),
+			1.7 * s, Color(0.52, 0.48, 0.20), Vector3(1.2, 0.28, 1.2))
+		colliders.append({"pos": centre + Vector3(p.x, 0, p.y),
+			"radius": 0.55})
+	_cyl(root, Vector3(-48, 2.6, 26), 1.5, 2.3, 5.2,
+		Color(0.55, 0.42, 0.30), 10)
+	_sphere(root, Vector3(-48, 6.4, 26), 3.0, Color(0.48, 0.45, 0.20),
+		Vector3(1.3, 0.42, 1.3))
+	colliders.append({"pos": centre + Vector3(-48, 0, 26), "radius": 2.2})
+	_label(root, "OLD BAOBAB", Vector3(-48, 9.2, 26), Color(1, 0.9, 0.7),
+		0.010)
+	# Dry grass tufts + prickly pear + sage (multimesh tufts, 1 draw).
+	var tuft_tf: Array[Transform3D] = []
+	for i in 420:
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * 58.0
+		var p := Vector3(cos(a) * r, 0, sin(a) * r)
+		if absf(p.x) < 4.0 or p.distance_to(Vector3(-32, 0, -6)) < 9.5:
+			continue
+		var s := rng.randf_range(0.55, 1.05)
+		tuft_tf.append(Transform3D(
+			Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s, s)),
+			p + Vector3(0, 0.42 * s, 0)))
+	var tuft_mesh := CylinderMesh.new()
+	tuft_mesh.top_radius = 0.03
+	tuft_mesh.bottom_radius = 0.22
+	tuft_mesh.height = 0.85
+	tuft_mesh.radial_segments = 5
+	tuft_mesh.material = _mat(Color(0.62, 0.52, 0.24))
+	_multimesh(root, tuft_mesh, tuft_tf)
+	for i in 15:
+		var a := rng.randf() * TAU
+		var p := Vector3(cos(a), 0, sin(a)) * rng.randf_range(16.0, 52.0)
+		if absf(p.x) < 6.0:
+			continue
+		for j in 4:
+			_sphere(root, p + Vector3(rng.randf_range(-0.5, 0.5),
+				0.45 + float(j) * 0.32, rng.randf_range(-0.5, 0.5)),
+				0.42, Color(0.30, 0.48, 0.28), Vector3(1, 1.15, 0.42))
+	# Canyon Rest (W) + Acacia Camp (E): tents, fires, crates, banners.
+	_tent(root, Vector3(-28, 0, 20), 0.8, Color(0.78, 0.62, 0.42))
+	_tent(root, Vector3(-21, 0, 11), -0.5, Color(0.70, 0.52, 0.34))
+	_tent(root, Vector3(-30, 0, 12), 1.9, Color(0.82, 0.68, 0.48))
+	_campfire(root, Vector3(-24, 0, 16))
+	_label(root, "CANYON REST", Vector3(-24, 5.6, 16),
+		Color(1.0, 0.88, 0.62), 0.014)
+	_tent(root, Vector3(28, 0, 11), -0.7, Color(0.76, 0.64, 0.44))
+	_tent(root, Vector3(20, 0, 1), 0.6, Color(0.68, 0.54, 0.36))
+	_campfire(root, Vector3(25, 0, 6))
+	_label(root, "ACACIA CAMP", Vector3(25, 5.6, 6),
+		Color(1.0, 0.88, 0.62), 0.014)
+	for camp in [Vector3(-24, 0, 16), Vector3(25, 0, 6)]:
+		for i in 4:
+			var cp: Vector3 = camp + Vector3(rng.randf_range(-4.5, 4.5), 0.4,
+				rng.randf_range(-4.5, 4.5))
+			_box(root, cp, Vector3(0.85, 0.8, 0.85),
+				Color(0.52, 0.40, 0.26), rng.randf() * TAU)
+			colliders.append({"pos": centre + cp, "radius": 0.6})
+		_cyl(root, camp + Vector3(3.6, 0.55, -2.5), 0.42, 0.48, 1.1,
+			Color(0.45, 0.32, 0.20), 10)
+		var pole: Vector3 = camp + Vector3(-3.8, 0, 2.8)
+		_cyl(root, pole + Vector3(0, 2.4, 0), 0.07, 0.09, 4.8,
+			Color(0.34, 0.24, 0.15), 6)
+		_box(root, pole + Vector3(0.75, 3.9, 0), Vector3(1.5, 1.9, 0.07),
+			Color(0.85, 0.45, 0.18))
+	# Boss arena at the gate: stone circle, braziers, banners.
+	for i in 12:
+		var a := TAU * float(i) / 12.0
+		if absf(wrapf(a - PI * 0.5, -PI, PI)) < 0.30:
+			continue  # south entrance gap
+		var p := Vector3(0, 0, -42) + Vector3(cos(a), 0, sin(a)) * 10.5
+		_box(root, p + Vector3(0, 1.15, 0), Vector3(1.1, 2.3, 0.8),
+			Color(0.58, 0.42, 0.30), -a)
+		colliders.append({"pos": centre + p, "radius": 0.8})
+	for sx in [-6.5, 6.5]:
+		_cyl(root, Vector3(sx, 0.7, -36), 0.55, 0.8, 1.4,
+			Color(0.42, 0.36, 0.32), 9)
+		var flame := _sphere(root, Vector3(sx, 1.9, -36), 0.5, Color.WHITE,
+			Vector3(0.85, 1.4, 0.85))
+		flame.mesh.material = _emissive(Color(1.0, 0.55, 0.16), 2.8)
+	_label(root, "AMBERMAW'S ARENA", Vector3(0, 7.6, -42),
+		Color(1.0, 0.72, 0.45), 0.014)
+	_signpost(root, Vector3(4.5, 0, 30),
+		["← Canyon Rest", "Acacia Camp →", "Gate · Ambermaw ↑"])
+	# Dust devils: translucent cones, pure dressing.
+	for p in [Vector3(-16, 0, -20), Vector3(36, 0, -6), Vector3(-44, 0, 34)]:
+		var devil := _cyl(root, p + Vector3(0, 4.5, 0), 2.6, 0.5, 9.0,
+			Color.WHITE, 12)
+		devil.mesh.material = _alpha(Color(0.85, 0.68, 0.42, 0.20))
+		devil.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+static func _build_frostreach(root: Node3D, centre: Vector3,
+		colliders: Array) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3091
+	var disc := _cyl(root, Vector3(0, 0.0, 0), ZONE_RADIUS + 3.0,
+		ZONE_RADIUS + 4.0, 0.10, Color(0.80, 0.85, 0.92), 48)
+	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_box(root, Vector3(0, 0.07, -8), Vector3(5.4, 0.06, 96),
+		Color(0.62, 0.69, 0.79)).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Frozen lake west: ice sheet, cracks, pressure ridges.
+	var lake := _cyl(root, Vector3(-26, 0.10, -8), 13.0, 13.6, 0.16,
+		Color(0.62, 0.82, 0.94), 36)
+	lake.mesh.material = _mat(Color(0.42, 0.68, 0.86), 0.25)
+	lake.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 9:
+		var crack := _box(root, Vector3(-26 + rng.randf_range(-8, 8), 0.20,
+			-8 + rng.randf_range(-8, 8)),
+			Vector3(rng.randf_range(3.0, 7.0), 0.04, 0.16),
+			Color(0.30, 0.48, 0.66), rng.randf() * TAU)
+		crack.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in 6:
+		var a := rng.randf() * TAU
+		var ridge := _box(root, Vector3(-26, 0, -8)
+			+ Vector3(cos(a), 0, sin(a)) * rng.randf_range(6.0, 11.0)
+			+ Vector3(0, 0.45, 0), Vector3(2.6, 0.9, 0.5),
+			Color(0.80, 0.90, 0.98), a)
+		ridge.rotation.z = 0.35
+	_label(root, "FROZEN LAKE", Vector3(-26, 6.4, -8),
+		Color(0.80, 0.93, 1.0), 0.013)
+	# Snow pines: trunk + 3 cone layers + snow cap.
+	var pines := [Vector2(-14, 38), Vector2(16, 36), Vector2(-38, 24),
+		Vector2(34, 24), Vector2(-46, -2), Vector2(20, -24),
+		Vector2(-12, -32), Vector2(38, -30), Vector2(-52, 12),
+		Vector2(52, -12), Vector2(-30, 42), Vector2(30, 42),
+		Vector2(46, 16), Vector2(-8, 14), Vector2(10, -14),
+		Vector2(-44, -34), Vector2(14, -38), Vector2(-18, -44)]
+	for p in pines:
+		var s := rng.randf_range(0.9, 1.4)
+		_cyl(root, Vector3(p.x, 0.9 * s, p.y), 0.14 * s, 0.24 * s,
+			1.8 * s, Color(0.30, 0.22, 0.16), 7)
+		for layer in 3:
+			var r := (2.1 - float(layer) * 0.55) * s
+			_cyl(root, Vector3(p.x, (2.2 + float(layer) * 1.35) * s, p.y),
+				0.12 * s, r, 2.0 * s, Color(0.16, 0.34, 0.30), 10)
+		_cyl(root, Vector3(p.x, 5.15 * s, p.y), 0.05, 0.55 * s, 0.8 * s,
+			Color(0.95, 0.97, 1.0), 8)
+		colliders.append({"pos": centre + Vector3(p.x, 0, p.y),
+			"radius": 0.55})
+	# Ice crystals, drifts, cairns, frozen falls east.
+	for cluster in [Vector3(30, 0, -4), Vector3(-6, 0, -26),
+			Vector3(44, 0, 26), Vector3(-48, 0, -20)]:
+		for i in 5:
+			var shard := _cyl(root, cluster + Vector3(
+				rng.randf_range(-1.6, 1.6), rng.randf_range(0.8, 1.6),
+				rng.randf_range(-1.6, 1.6)), 0.05, 0.42,
+				rng.randf_range(1.8, 3.4), Color.WHITE, 6)
+			shard.mesh.material = _emissive(Color(0.55, 0.85, 1.0), 1.1)
+			shard.rotation.z = rng.randf_range(-0.35, 0.35)
+		colliders.append({"pos": centre + cluster, "radius": 1.4})
+	for i in 26:
+		var a := rng.randf() * TAU
+		var p := Vector3(cos(a), 0, sin(a)) * sqrt(rng.randf()) * 56.0
+		if absf(p.x) < 4.0:
+			continue
+		_sphere(root, p + Vector3(0, 0.1, 0), rng.randf_range(1.2, 2.6),
+			Color(0.93, 0.95, 0.99), Vector3(1.3, 0.32, 1.0))
+	for p in [Vector3(8, 0, 24), Vector3(-16, 0, -2), Vector3(24, 0, -34)]:
+		for layer in 4:
+			_sphere(root, p + Vector3(0, 0.35 + float(layer) * 0.55, 0),
+				0.85 - float(layer) * 0.17, Color(0.52, 0.54, 0.58),
+				Vector3(1, 0.62, 1))
+		colliders.append({"pos": centre + p, "radius": 0.9})
+	_strata(root, Vector3(48, 0, 2), 15.0, 11.0, -0.4,
+		[Color(0.62, 0.68, 0.76), Color(0.74, 0.80, 0.88),
+			Color(0.55, 0.62, 0.72), Color(0.86, 0.90, 0.96)])
+	colliders.append({"pos": centre + Vector3(48, 0, 2), "radius": 6.5})
+	var frozen_fall := _box(root, Vector3(43, 3.6, 7), Vector3(1.6, 7.2, 2.6),
+		Color.WHITE, -0.4)
+	frozen_fall.mesh.material = _emissive(Color(0.60, 0.86, 1.0), 0.7)
+	_label(root, "FROZEN FALLS", Vector3(42, 9.2, 8),
+		Color(0.80, 0.93, 1.0), 0.012)
+	# Preview camp + boss arena + aurora.
+	_tent(root, Vector3(-24, 0, 26), 0.7, Color(0.55, 0.66, 0.80))
+	_tent(root, Vector3(-15, 0, 28), -0.6, Color(0.48, 0.58, 0.74))
+	_campfire(root, Vector3(-19, 0, 20))
+	_label(root, "FLOOR 3 — FROSTREACH\n(theme preview)", Vector3(-19, 6.2, 22),
+		Color(0.82, 0.94, 1.0), 0.015)
+	for i in 12:
+		var a := TAU * float(i) / 12.0
+		if absf(wrapf(a - PI * 0.5, -PI, PI)) < 0.30:
+			continue
+		var p := Vector3(0, 0, -42) + Vector3(cos(a), 0, sin(a)) * 10.5
+		var shard := _cyl(root, p + Vector3(0, 1.5, 0), 0.08, 0.65, 3.0,
+			Color.WHITE, 6)
+		shard.mesh.material = _emissive(Color(0.55, 0.85, 1.0), 0.9)
+		colliders.append({"pos": centre + p, "radius": 0.8})
+	_label(root, "SLEETMOTHER'S ARENA (preview)", Vector3(0, 7.6, -42),
+		Color(0.75, 0.92, 1.0), 0.013)
+	_signpost(root, Vector3(4.5, 0, 30),
+		["← Preview Camp", "Frozen Lake ←", "Gate · Sleetmother ↑"])
+	for i in 3:
+		var ribbon := _box(root, Vector3(-10 + float(i) * 14.0,
+			34.0 + float(i) * 3.5, -58), Vector3(70, 1.3 - float(i) * 0.25, 0.3),
+			Color.WHITE, 0.25 - float(i) * 0.18)
+		ribbon.mesh.material = _alpha(Color(0.35, 0.95, 0.70,
+			0.09 - float(i) * 0.02))
+		ribbon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+## Self-check used by tests: quests/bosses/fauna/NPC anchors consistent.
+static func validate(known_quest_ids: Array = []) -> Array[String]:
+	var errors: Array[String] = []
+	var ids: Dictionary = {}
+	for qid in known_quest_ids:
+		ids[qid] = true
+	for def in QUESTS:
+		if ids.has(def.id):
+			errors.append("duplicate quest id: %s" % def.id)
+		ids[def.id] = true
+	for def in QUESTS:
+		var prereq: String = def.get("prereq", "")
+		if prereq != "" and not ids.has(prereq):
+			errors.append("quest %s prereq %s unknown" % [def.id, prereq])
+		if def.objectives.is_empty():
+			errors.append("quest %s has no objectives" % def.id)
+		# Giver body must stand at giver_pos.
+		var giver_ok := false
+		for npc in NPCS:
+			if npc.name == def.giver and npc.pos == def.giver_pos:
+				giver_ok = true
+		if not giver_ok:
+			errors.append("quest %s giver %s has no body at giver_pos"
+				% [def.id, def.giver])
+		for obj in def.objectives:
+			var local: Vector3 = obj.pos - centre_for_floor(int(def.floor))
+			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
+				errors.append("quest %s objective outside zone" % def.id)
+	for floor_num in [2, 3]:
+		var boss := boss_def(floor_num)
+		if boss.is_empty() or float(boss.hp) < 800.0:
+			errors.append("floor %d boss missing/weak" % floor_num)
+		var plan := fauna_plan(floor_num, centre_for_floor(floor_num))
+		if plan.size() < 12:
+			errors.append("floor %d fauna too thin (%d)"
+				% [floor_num, plan.size()])
+		for spec in plan:
+			var local: Vector3 = spec.pos - centre_for_floor(floor_num)
+			if Vector2(local.x, local.z).length() > ZONE_RADIUS:
+				errors.append("floor %d fauna %s outside zone"
+					% [floor_num, spec.data.id])
+			if absf(local.x) < 5.0:
+				errors.append("floor %d fauna %s on gate road"
+					% [floor_num, spec.data.id])
+	# Every kill target must have a spawner: fauna, Sahra, skeletons, bosses.
+	var killable := {"skeleton": true, "sahra_dust_crowned": true}
+	for floor_num in [2, 3]:
+		killable[boss_def(floor_num).id] = true
+		for sid in fauna_targets(floor_num):
+			killable[sid] = true
+	for def in QUESTS:
+		for obj in def.objectives:
+			if obj.type == "kill" and not killable.has(obj.target):
+				errors.append("quest %s kill target %s has no spawner"
+					% [def.id, obj.target])
+	return errors

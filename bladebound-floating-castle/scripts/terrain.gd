@@ -1516,8 +1516,15 @@ varying vec3 wp;
 varying vec3 wn;
 varying vec4 vcol;   // r=AO/gully shade, g=dirt, b=moisture, a=sand
 varying vec2 vcol2;  // x=mud, y=gravel (UV2 channel)
-float thash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float thash(vec2 p) {
+	// Integer-style hash: fract(sin(dot())) loses precision at large
+	// world coords and breaks into axis-aligned grid patches (B2).
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
 float tnoise(vec2 p) {
+	p = mat2(vec2(0.8, -0.6), vec2(0.6, 0.8)) * p;  // break axis grid alignment
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
@@ -1598,7 +1605,7 @@ void fragment() {
 	// E1 fresh rockfall scars: pale unweathered patches on steep faces.
 	float scar = smoothstep(0.72, 0.90, tnoise(wp.xz * 0.16 + 29.7))
 		* smoothstep(0.32, 0.55, slope);
-	rock = mix(rock, rock * 1.35 + vec3(0.05), scar * 0.55);
+	rock = mix(rock, rock * 1.22 + vec3(0.03), scar * 0.35);
 	// E1 frost shattering: pale dusty rubble tint high on the mountain.
 	rock = mix(rock, vec3(0.62, 0.64, 0.68),
 		smoothstep(24.0, 36.0, wp.y) * 0.35);
@@ -1618,9 +1625,9 @@ void fragment() {
 	dirt *= 1.0 - cracks * 0.45;
 	mud *= 1.0 - cracks * 0.35;
 	// E1 salt efflorescence: white mineral crust on dry sand flats.
-	float salt = smoothstep(0.68, 0.88, tnoise(wp.xz * 0.42 - 17.9))
+	float salt = smoothstep(0.76, 0.92, tnoise(wp.xz * 0.42 - 17.9))
 		* (1.0 - vcol.b);
-	sand = mix(sand, vec3(0.92, 0.91, 0.86), salt * 0.55);
+	sand = mix(sand, vec3(0.88, 0.87, 0.82), salt * 0.32);
 	// E1 badland rill striping on dry dirt slopes.
 	float rill_stripe = 0.5 + 0.5 * sin(wp.x * 2.3 + wp.z * 0.8
 		+ tnoise(wp.xz * 0.2) * 6.0);
@@ -1628,7 +1635,7 @@ void fragment() {
 		* smoothstep(0.06, 0.25, slope) * 0.22;
 	// E1 scree sorting: coarse pale stones speckling gravel slopes.
 	float scree_spk = smoothstep(0.62, 0.9, tnoise(wp.xz * 2.6 + 3.7));
-	gravel = mix(gravel, gravel * 1.45 + vec3(0.06),
+	gravel = mix(gravel, gravel * 1.25 + vec3(0.03),
 		scree_spk * smoothstep(0.08, 0.3, slope) * 0.6);
 	float rock_w = smoothstep(0.16, 0.40, slope);
 	rock_w = max(rock_w, smoothstep(24.0, 36.0, wp.y) * 0.55
@@ -1682,8 +1689,9 @@ void fragment() {
 	ROUGHNESS = mix(0.96, 0.38, mud_w * (1.0 - rock_w));
 	ROUGHNESS = mix(ROUGHNESS, 0.72, snow_w);
 	ROUGHNESS *= 1.0 - wetness * 0.45;
-	SPECULAR = mix(0.12, 0.55, mud_w * (1.0 - rock_w));
-	SPECULAR = max(SPECULAR, wetness * smoothstep(0.94, 0.995, wn.y) * 0.7);
+	ROUGHNESS = max(ROUGHNESS, 0.45);
+	SPECULAR = mix(0.10, 0.34, mud_w * (1.0 - rock_w));
+	SPECULAR = max(SPECULAR, wetness * smoothstep(0.94, 0.995, wn.y) * 0.22);
 	// Normal detail: two grass scales, dirt in ruts/paths, rock on
 	// cliffs, ripple ridges on sand. Stronger than round 3 (flat look).
 	vec3 n_grass = mix(texture(grass_n, wp.xz * 0.135).rgb,
@@ -1695,7 +1703,7 @@ void fragment() {
 	vec3 n_sand = normalize(vec3((ripple - 0.5) * 0.55, 0.35, 0.85));
 	nmap = mix(nmap, n_sand * 0.5 + 0.5, sand_w * 0.75);
 	NORMAL_MAP = nmap;
-	NORMAL_MAP_DEPTH = mix(0.68, 1.05, rock_w) * (1.0 - snow_w * 0.8)
+	NORMAL_MAP_DEPTH = mix(0.48, 0.72, rock_w) * (1.0 - snow_w * 0.8)
 		* (1.0 - mud_w * 0.45);
 }
 """
@@ -1930,9 +1938,13 @@ static func build_chunk(coord: Vector2i, lod: int) -> MeshInstance3D:
 	for bi in border.size():
 		var src_idx: int = border[bi]
 		var v := verts[src_idx]
-		verts.append(Vector3(v.x, v.y - 7.0, v.z))
 		var out := Vector3(v.x - CHUNK_SIZE * 0.5, 0.0,
 			v.z - CHUNK_SIZE * 0.5).normalized()
+		# Bottom ring inset 0.4 m toward the chunk centre: neighbour
+		# skirts used to be exactly coplanar vertical walls along every
+		# chunk seam = grid-line z-fighting (B2). Slanted skirts only
+		# meet at the top edge line.
+		verts.append(Vector3(v.x, v.y - 7.0, v.z) - out * 0.4)
 		normals.append(out)
 		colors.append(Color(0.4, 0.0, 0.3, 0.0))
 		colors2.append(Vector2.ZERO)
@@ -2430,8 +2442,13 @@ uniform sampler2D dirt_n : repeat_enable, filter_linear_mipmap;
 varying vec3 wp;
 varying vec4 vcol;
 varying vec2 ruv;  // x: 0..1 across track, y: metres along track
-float rhash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float rhash(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
 float rnoise(vec2 p) {
+	p = mat2(vec2(0.8, -0.6), vec2(0.6, 0.8)) * p;
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
@@ -2466,7 +2483,7 @@ void fragment() {
 	ROUGHNESS = 0.97;
 	SPECULAR = 0.10;
 	NORMAL_MAP = texture(dirt_n, wp.xz * 0.17).rgb;
-	NORMAL_MAP_DEPTH = 0.75;
+	NORMAL_MAP_DEPTH = 0.5;
 }
 """
 
@@ -2506,7 +2523,7 @@ static func build_roads(parent: Node) -> Array:
 		for i in src.size() - 1:
 			var a: Vector2 = src[i]
 			var b: Vector2 = src[i + 1]
-			var steps := maxi(1, int(ceil(a.distance_to(b) / 2.5)))
+			var steps := maxi(1, int(ceil(a.distance_to(b) / 1.25)))
 			for s in steps:
 				pts.append(a.lerp(b, float(s) / float(steps)))
 		pts.append(src[src.size() - 1])
@@ -2536,8 +2553,11 @@ static func build_roads(parent: Node) -> Array:
 			for oi in across:
 				var off: float = offsets[oi]
 				var edge: Vector2 = p + side * off
+				# 90 mm lift (was 45): chunk triangles (2-8 m cells)
+				# deviate from analytic height by more than 45 mm on
+				# convex ground and poked through the ribbon (B2).
 				verts.append(Vector3(edge.x,
-					height(edge.x, edge.y) + 0.045, edge.y))
+					height(edge.x, edge.y) + 0.09, edge.y))
 				normals.append(normal_at(edge.x, edge.y))
 				uvs.append(Vector2((off + 2.9) / 5.8, dist))
 				# Vertex tint: dark compacted rut, pale crown, grassy rim.
@@ -3072,7 +3092,7 @@ static func world_markers() -> Array:
 
 
 ## Distant terrain backdrop: one coarse heightfield mesh (default
-## 2600 m across, 20 m cells, ~34k tris, 1 draw call) sitting 0.45 m
+## 2600 m across, 20 m cells, ~34k tris, 1 draw call) sitting >=1.2 m
 ## under the streamed chunks so mountains/valleys fill the horizon
 ## instead of void beyond the 7x7 chunk radius. Build once centred on
 ## the authored world; rebuild (spread over frames) if the player
@@ -3103,7 +3123,11 @@ static func build_distant_terrain(parent: Node,
 			hmin = minf(hmin, _info_cached(wx + step * 0.5, wz)[0])
 			hmin = minf(hmin, _info_cached(wx, wz - step * 0.5)[0])
 			hmin = minf(hmin, _info_cached(wx, wz + step * 0.5)[0])
-			heights[j * n + i] = hmin - 0.6
+			# Sink grows with local relief: a flat 0.6 m left coarse
+			# 20 m triangles poking through streamed chunks on convex
+			# ridges (B2). Minimum sink 1.2 m.
+			var relief: float = info[0] - hmin
+			heights[j * n + i] = hmin - 1.2 - relief * 0.6
 			var ao := clampf(0.55 + info[0] * 0.045, 0.45, 1.0)
 			colors[j * n + i] = Color(ao, info[2], info[3], info[1])
 	var verts := PackedVector3Array()

@@ -34,6 +34,24 @@ static var _tex_cache: Dictionary = {}
 static var _mat_cache: Dictionary = {}
 static var _mesh_cache: Dictionary = {}
 static var _shader_cache: Dictionary = {}
+## B3 leaves setting: false=Fancy (double-sided alpha-scissor cards),
+## true=Fast (single-sided, higher scissor threshold: ~half the leaf
+## fragment/overdraw cost, Minecraft Fast-leaves analogue). Canopy
+## blobs are already opaque in both modes. Set before world build or
+## call set_leaves_fast() to retune cached card materials in place.
+static var leaves_fast := false
+
+static func set_leaves_fast(fast: bool) -> void:
+	leaves_fast = fast
+	for key in _mat_cache:
+		if str(key).begins_with("leafcard_"):
+			var m := _mat_cache[key] as StandardMaterial3D
+			m.cull_mode = BaseMaterial3D.CULL_BACK if fast \
+				else BaseMaterial3D.CULL_DISABLED
+			m.alpha_scissor_threshold = 0.62 if fast else 0.45
+			# Scissor materials write depth (opaque queue): no
+			# transparent sorting/overdraw pass for leaves either way.
+			m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
 
 ## Texture tiers (LOW-RES lane): hero surfaces the player stands next to
 ## (ground/path/cobble/wood/stone/roof) paint/ship at 1024, the rest at
@@ -802,7 +820,7 @@ static func _make_mat(key: String, kind: String, tint: Color, uv_scale: float,
 	if normal_strength > 0.0:
 		m.normal_enabled = true
 		m.normal_texture = _normal_texture(kind, _tex_cache[kind + "_img"], normal_strength)
-		m.normal_scale = clampf(normal_strength, 0.2, 0.85)  # >0.85 sparkles/stripes
+		m.normal_scale = clampf(normal_strength, 0.2, 0.55)  # >0.55 sparkles/stripes at low sun (dusk moire)
 	_mat_cache[key] = m
 	return m
 
@@ -881,8 +899,10 @@ static func leaf_card_material(tint: Color = Color.WHITE) -> StandardMaterial3D:
 	m.albedo_color = tint
 	m.roughness = 0.95
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-	m.alpha_scissor_threshold = 0.45
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.alpha_scissor_threshold = 0.62 if leaves_fast else 0.45
+	m.cull_mode = BaseMaterial3D.CULL_BACK if leaves_fast \
+		else BaseMaterial3D.CULL_DISABLED
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_mat_cache[key] = m
 	return m
@@ -994,13 +1014,14 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 		sun.light_energy = 1.08
 		sun.light_angular_distance = 0.85
 		sun.shadow_enabled = true
-		sun.shadow_bias = 0.04
-		sun.shadow_normal_bias = 0.85
-		sun.shadow_blur = 1.0
+		sun.shadow_bias = 0.08
+		sun.shadow_normal_bias = 1.2
+		sun.shadow_blur = 1.5
+		sun.shadow_opacity = 0.85
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 		sun.directional_shadow_max_distance = 100.0
-		sun.directional_shadow_split_1 = 0.22
-		sun.directional_shadow_fade_start = 0.90
+		sun.directional_shadow_split_1 = 0.25
+		sun.directional_shadow_fade_start = 0.92
 
 
 # ------------------------------------------------------------- mesh utils --
@@ -1861,8 +1882,12 @@ static func wet_band_material() -> StandardMaterial3D:
 	m.albedo_texture = texture("mud")
 	m.albedo_color = Color(0.42, 0.38, 0.33, 0.88)
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.roughness = 0.22
-	m.metallic_specular = 0.85
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	# Specular 0.85/rough 0.22 was a white sun sheet at grazing angles;
+	# priority 1 sorts it over water (0), under blob shadows (2)/foam (3).
+	m.roughness = 0.38
+	m.metallic_specular = 0.40
+	m.render_priority = 1
 	m.uv1_scale = Vector3(6.0, 6.0, 1.0)
 	_mat_cache["wet_band"] = m
 	return m
@@ -2019,21 +2044,21 @@ static func lake_shore(parent: Node, centre: Vector3, radius: float,
 	var sand := MeshInstance3D.new()
 	sand.mesh = _ring_mesh(radius * 0.94, radius * 1.22)
 	sand.mesh.surface_set_material(0, sand_material(Color.WHITE, 10.0))
-	sand.position.y = 0.03
+	sand.position.y = 0.05
 	sand.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(sand)
 	var wet := MeshInstance3D.new()
 	wet.mesh = _ring_mesh(radius * 0.90, radius * 0.99)
 	wet.name = "WetShoreBand"
 	wet.mesh.surface_set_material(0, wet_band_material())
-	wet.position.y = 0.07
+	wet.position.y = 0.10
 	wet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(wet)
 	var water := MeshInstance3D.new()
 	water.mesh = _disc_mesh(radius)
 	water.name = "LakeWater"
 	water.mesh.surface_set_material(0, water_material("lake"))
-	water.position.y = 0.12
+	water.position.y = 0.16
 	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(water)
 	# Reeds around the waterline (crossed leaf cards, tall + thin).
@@ -2111,7 +2136,9 @@ static func contact_shadow_field(parent: Node, entries: Array) -> MultiMeshInsta
 		var pos: Vector3 = e.get("pos", Vector3.ZERO)
 		var r := float(e.get("radius", 1.0))
 		var sq := float(e.get("squash", 0.82))
-		xf.append(_xf(pos + Vector3(0, 0.16, 0), 0.0, Vector3(r, 1.0, r * sq)))
+		# +0.20 over the entry height clears plaza trim (0.175); the old
+		# absolute y=0.16 buried discs on any raised terrain (B2).
+		xf.append(_xf(pos + Vector3(0, 0.20, 0), 0.0, Vector3(r, 1.0, r * sq)))
 		cols.append(Color(1, 1, 1, float(e.get("alpha", 0.42))))
 	var mmi := _add_multimesh(parent, _blob_mesh(), xf, cols, false, 0.0)
 	if mmi:
@@ -2154,7 +2181,7 @@ static func update_blob_shadows(pool: MultiMeshInstance3D,
 			var pos: Vector3 = e.get("pos", Vector3.ZERO)
 			var r := float(e.get("radius", 0.85))
 			mm.set_instance_transform(i, _xf(
-				Vector3(pos.x, 0.16, pos.z), 0.0,
+				Vector3(pos.x, pos.y + 0.20, pos.z), 0.0,
 				Vector3(r, 1.0, r * 0.82)))
 			mm.set_instance_color(i,
 				Color(1, 1, 1, float(e.get("alpha", 0.45))))
@@ -2173,6 +2200,7 @@ static func path_strip(parent: Node, from: Vector3, to: Vector3, width: float,
 	var mid := (from + to) * 0.5
 	var length := Vector2(to.x - from.x, to.z - from.z).length()
 	var border := MeshInstance3D.new()
+	border.name = "PathBorder"
 	var bmesh := PlaneMesh.new()
 	bmesh.size = Vector2(width + 0.9, length + 0.4)
 	var bmat := path_material(Color(0.46, 0.44, 0.39)).duplicate() as StandardMaterial3D
@@ -2186,6 +2214,7 @@ static func path_strip(parent: Node, from: Vector3, to: Vector3, width: float,
 	border.rotation.y = atan2(to.x - from.x, to.z - from.z)
 	parent.add_child(border)
 	var mi := MeshInstance3D.new()
+	mi.name = "PathStrip"
 	var mesh := PlaneMesh.new()
 	mesh.size = Vector2(width, length)
 	var pmat := (mat if mat else path_material(Color(0.86, 0.76, 0.62))).duplicate() as StandardMaterial3D
@@ -2208,15 +2237,19 @@ static func plaza_disc(parent: Node, centre: Vector3, radius: float) -> Node3D:
 	root.position = centre
 	parent.add_child(root)
 	var disc := MeshInstance3D.new()
+	disc.name = "PlazaDisc"
 	disc.mesh = _disc_mesh(radius, 48)
 	disc.mesh.surface_set_material(0, cobble_material(Color(0.90, 0.86, 0.78), radius / 1.6))
-	disc.position.y = 0.10
+	# 0.135: the town path strip (top 0.095) crosses the plaza; at the
+	# old 0.10 the 5 mm gap z-fought across the whole overlap (B2).
+	disc.position.y = 0.135
 	disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(disc)
 	var trim := MeshInstance3D.new()
+	trim.name = "PlazaTrim"
 	trim.mesh = _ring_mesh(radius * 0.99, radius * 1.07, 48)
 	trim.mesh.surface_set_material(0, stone_material(Color(0.72, 0.68, 0.60), 6.0))
-	trim.position.y = 0.145
+	trim.position.y = 0.175
 	trim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(trim)
 	return root
@@ -2228,7 +2261,7 @@ static func ground_disc(parent: Node, centre: Vector3, radius: float,
 	var mi := MeshInstance3D.new()
 	mi.mesh = _disc_mesh(radius, 56)
 	mi.mesh.surface_set_material(0, ground_material(tint, radius / 2.6))
-	mi.position = centre + Vector3(0, 0.03, 0)
+	mi.position = centre + Vector3(0, 0.06, 0)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 	return mi
@@ -2581,6 +2614,7 @@ static func _veg_mat(color: Color, vertex_color: bool = false,
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = 0.95
+	m.metallic_specular = 0.12  # default 0.5 = white sheen on flat discs
 	m.vertex_color_use_as_albedo = vertex_color
 	if emission > 0.0:
 		m.emission_enabled = true
@@ -2654,7 +2688,7 @@ static func flower_patches(parent: Node, centre: Vector3, radius: float,
 		centres.append(pc)
 		var patch_r := rng.randf_range(1.6, 3.4)
 		var tint: Color = colors[rng.randi_range(0, colors.size() - 1)]
-		carpet_x.append(_xf(pc + Vector3(0, 0.045, 0), rng.randf() * TAU,
+		carpet_x.append(_xf(pc + Vector3(0, 0.09, 0), rng.randf() * TAU,
 			Vector3(patch_r, 1.0, patch_r * rng.randf_range(0.7, 1.0))))
 		var carpet_col := tint.lerp(pal["leaf_dark"] as Color, 0.78)
 		carpet_col.a = 0.62
@@ -2682,6 +2716,7 @@ static func flower_patches(parent: Node, centre: Vector3, radius: float,
 	carpet_mat.albedo_texture = texture("soft_dot")
 	carpet_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	carpet_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	carpet_mat.render_priority = 1  # over terrain, under blob shadows
 	carpet_mesh.surface_set_material(0, carpet_mat)
 	_veg_mm(root, carpet_mesh, carpet_x, carpet_c, "PetalCarpets", radius + 90.0)
 	_veg_mm(root, _veg_cyl(0.014, 0.022, 0.42, _veg_mat(pal["stem"]), 5),
@@ -2786,7 +2821,7 @@ static func herb_nodes(parent: Node, centre: Vector3, radius: float,
 				rng.randf_range(0.35, 0.62) * s, sin(a) * 0.22 * s),
 				0.0, Vector3.ONE))
 			bud_c.append(bud_colors[i % bud_colors.size()])
-		ring_x.append(_xf(pos + Vector3(0, 0.04, 0), 0.0,
+		ring_x.append(_xf(pos + Vector3(0, 0.08, 0), 0.0,
 			Vector3(0.55 * s, 1.0, 0.55 * s)))
 		nodes.append({"kind": "herb", "pos": pos + Vector3(0, 0.45, 0),
 			"item": items[i % items.size()], "yield": rng.randi_range(1, 3),
@@ -3212,7 +3247,7 @@ static func biome_undergrowth(parent: Node, centre: Vector3, radius: float,
 				if _avoided(pos, o.get("avoid", [])):
 					continue
 				var s := rng.randf_range(0.8, 1.9)
-				clover_x.append(_xf(pos + Vector3(0, 0.04, 0),
+				clover_x.append(_xf(pos + Vector3(0, 0.09, 0),
 					rng.randf() * TAU, Vector3(s, 1.0, s)))
 				var clover_col := (pal["leaf_dark"] as Color).lerp(
 					pal["leaf"] as Color, rng.randf())
@@ -3223,6 +3258,7 @@ static func biome_undergrowth(parent: Node, centre: Vector3, radius: float,
 			clover_mat.albedo_texture = texture("soft_dot")
 			clover_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			clover_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+			clover_mat.render_priority = 1
 			clover_mesh.surface_set_material(0, clover_mat)
 			_veg_mm(parent, clover_mesh, clover_x, clover_c, "CloverCarpets",
 				radius + 80.0)
@@ -3338,7 +3374,7 @@ static func biome_undergrowth(parent: Node, centre: Vector3, radius: float,
 				var pos6 := _disc_point(rng, centre, radius, [])
 				pos6.y = _veg_ground_y(o, pos6)
 				var s6 := rng.randf_range(0.7, 1.8)
-				moss_floor_x.append(_xf(pos6 + Vector3(0, 0.035, 0),
+				moss_floor_x.append(_xf(pos6 + Vector3(0, 0.08, 0),
 					rng.randf() * TAU, Vector3(s6, 1.0, s6)))
 			var moss_mesh := _disc_mesh(0.8, 14)
 			moss_mesh.surface_set_material(0, _veg_mat(pal["leaf_dark"]))
@@ -3393,9 +3429,10 @@ static func biome_undergrowth(parent: Node, centre: Vector3, radius: float,
 ##
 ## It also applies the cheap culling the builders never set:
 ##  * sun shadow: 2 splits (was engine-default 4), 125 m max distance
-##  * camera near/far 0.12/460 (was 0.05/340: mountains at 430 m and
-##    stars at 420 m were beyond the far plane, and the near/far ratio
-##    starved depth precision -> z-fighting on overlapping ground layers)
+##  * camera near/far 0.15/520, set at creation in main.gd and kept
+##    here (was 0.05/700 for the first second, then 0.12/460: the
+##    near/far ratio starved depth precision -> z-fighting on
+##    overlapping ground layers, B2)
 ##  * shadow casters off for small props, flat ground slabs, island
 ##    undersides and house interiors (roof already shadows those)
 ##  * visibility ranges on merged cells, labels, actor models and
@@ -3430,7 +3467,7 @@ static func _ensure_batcher(parent: Node) -> void:
 class Batcher:
 	extends Node
 
-	const CELL := 320.0  # fewer merged groups/draws; vis range still culls
+	const CELL := 96.0  # B3: was 320 (frustum culling useless); 96 culls prims
 	const SCAN_INTERVAL := 0.6
 
 	var host: Node
@@ -3459,7 +3496,7 @@ class Batcher:
 		# world is merged and scans come up quiet, back off to 2.4 s;
 		# any new merge (chunk stream-in) snaps back to 0.6 s.
 		_scan_t = SCAN_INTERVAL if _quiet_scans < 2 else \
-			(1.2 if _quiet_scans < 5 else 2.4)
+			(1.2 if _quiet_scans < 5 else 5.0)
 		if host == null or not is_instance_valid(host):
 			return
 		if not _configured:
@@ -3478,14 +3515,15 @@ class Batcher:
 			sun.directional_shadow_mode = \
 				DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 			sun.directional_shadow_max_distance = 58.0
-			sun.directional_shadow_split_1 = 0.16
-			sun.directional_shadow_fade_start = 0.82
-			sun.shadow_bias = 0.04
-			sun.shadow_normal_bias = 0.85
-			sun.shadow_blur = 1.0
+			sun.directional_shadow_split_1 = 0.25
+			sun.directional_shadow_fade_start = 0.92
+			sun.shadow_bias = 0.08
+			sun.shadow_normal_bias = 1.2
+			sun.shadow_blur = 1.5
+			sun.shadow_opacity = 0.85
 		if cam:
-			cam.near = 0.12
-			cam.far = 460.0
+			cam.near = 0.15
+			cam.far = 520.0
 
 	func _excluded_roots() -> Dictionary:
 		var roots := {}
@@ -3931,6 +3969,9 @@ class Batcher:
 					player.global_position)
 				(anim as AnimationPlayer).active = dist < 115.0
 
+	var _cull_cache: Array = []
+	var _cull_cache_age := 99
+
 	func _cull_by_distance() -> void:
 		var player: Node3D = host.get("player")
 		if player == null or not is_instance_valid(player):
@@ -3942,16 +3983,40 @@ class Batcher:
 			for e in lamps:
 				if e is Dictionary and e.get("light") is Node:
 					lamp_ids[(e.light as Node).get_instance_id()] = true
-		var stack: Array = []
-		for child in host.get_children():
-			stack.append(child)
+		# B3: full-tree walk only to refresh the cache every ~10 culls
+		# (new chunk FX/lights appear slowly); steady state iterates
+		# just particles+lights. GPU particles culled too (was CPU only).
+		_cull_cache_age += 1
+		if _cull_cache_age >= 10:
+			_cull_cache_age = 0
+			_cull_cache.clear()
+			var walk: Array = []
+			for child in host.get_children():
+				walk.append(child)
+			while not walk.is_empty():
+				var wn: Node = walk.pop_back()
+				if wn is CanvasLayer or wn is Control or wn == _merged_root:
+					continue
+				for child in wn.get_children():
+					walk.append(child)
+				if wn is CPUParticles3D or wn is GPUParticles3D \
+						or wn is OmniLight3D:
+					_cull_cache.append(wn)
+		var stack: Array = _cull_cache.duplicate()
 		while not stack.is_empty():
-			var node: Node = stack.pop_back()
-			if node is CanvasLayer or node is Control or node == _merged_root:
+			var node = stack.pop_back()  # untyped: freed cache entries must not error on assign
+			if not is_instance_valid(node):
 				continue
-			for child in node.get_children():
-				stack.append(child)
-			if node is CPUParticles3D:
+			if node is GPUParticles3D:
+				var gp := node as GPUParticles3D
+				if not gp.one_shot and gp.amount <= 256 \
+						and gp.name != "WeatherRain":
+					var near_g := gp.global_position.distance_squared_to(ppos) \
+						< 70.0 * 70.0
+					if gp.visible != near_g:
+						gp.visible = near_g
+						gp.emitting = near_g
+			elif node is CPUParticles3D:
 				var p := node as CPUParticles3D
 				if not p.one_shot and p.amount <= 96:
 					var near := p.global_position.distance_squared_to(ppos) \
@@ -3979,7 +4044,11 @@ class Batcher:
 			return "std|%s|%d|%.3f|%.3f|%d|%s|%.2f|%d|%d|%.2f|%d|%d|%s|%d|%d|%.2f|%d|%d|%d|%d" % [
 				_qcol(m.albedo_color),
 				m.albedo_texture.get_instance_id() if m.albedo_texture else 0,
-				0.0, 0.0,
+				# Roughness/specular MUST split groups: first material
+				# wins, so a glossy disc merged into a matte group (or
+				# vice versa) changed sheen = white patches (B2).
+				snappedf(m.roughness, 0.05),
+				snappedf(m.metallic_specular, 0.05),
 				1 if m.emission_enabled else 0,
 				_qcol(m.emission), snappedf(m.emission_energy_multiplier, 0.5),
 				m.shading_mode, m.transparency, m.alpha_scissor_threshold,
@@ -4139,6 +4208,7 @@ class Batcher:
 				group.items = kept
 				if kept.is_empty():
 					if group.mi != null and is_instance_valid(group.mi):
+						(group.mi as Node3D).visible = false
 						(group.mi as Node).queue_free()
 					group.mi = null
 				else:
@@ -4157,6 +4227,9 @@ class Batcher:
 				var node: Node = item.node
 				if is_instance_valid(node) and not node.has_meta("wv_freed"):
 					node.set_meta("wv_freed", true)
+					# Merged copy renders this frame; hide the original now
+					# or both draw once = z-fight flash every scan (B2).
+					(node as Node3D).visible = false
 					node.queue_free()
 					_merged_total += 1
 			group.pending.clear()
@@ -4195,9 +4268,9 @@ class Batcher:
 		if group.big:
 			mi.visibility_range_end = 0.0
 		elif group.interior:
-			mi.visibility_range_end = 70.0
+			mi.visibility_range_end = 95.0
 		elif not group.cast and float(group.max_dim) < 2.0:
-			mi.visibility_range_end = 90.0
+			mi.visibility_range_end = 120.0
 		else:
-			mi.visibility_range_end = 160.0
+			mi.visibility_range_end = 215.0
 		mi.visibility_range_end_margin = 12.0

@@ -59,6 +59,12 @@ static var _sprites := {}
 static var _instances: Array = []
 static var _bake_owner = null
 static var _queued := {}
+## B3: the 4096px world bake is deferred until first map-open (or 25 s
+## idle) and disk-cached under user://map_cache. Boot only bakes what
+## the minimap needs (mini/disc/rings/sprites), in that priority order.
+static var _world_requested := false
+static var _cache_tried := {}
+const BAKE_CACHE_VERSION := 1
 
 var _is_bake_owner := false
 var _job_queue: Array = []
@@ -115,10 +121,54 @@ func _ensure_bakes() -> void:
 	_bake_owner._queue_all(mode, size)
 
 
+## B3: call on first full-map open. Until then the procedural fallback
+## draws the full map correctly; the bake lands seconds later.
+func request_world_bake() -> void:
+	if _world_requested:
+		return
+	_world_requested = true
+	_ensure_bakes()
+	queue_redraw()
+
+
+var _idle_bake_t := 0.0
+
+
+func _process(delta: float) -> void:
+	# Bake owner only: start the deferred world bake after 25 s so a
+	# player who never opens the map still gets it before they do,
+	# without competing with boot/first-play frames.
+	if not _is_bake_owner or _world_requested:
+		return
+	_idle_bake_t += delta
+	if _idle_bake_t >= 25.0:
+		request_world_bake()
+
+
+static func _cache_path(store: String) -> String:
+	return "user://map_cache/%s_v%d.png" % [store, BAKE_CACHE_VERSION]
+
+
 func _queue_job(job_name: String, tex_size: Vector2i, transparent: bool,
 		mipmaps: bool, store: String, draw_fn: Callable) -> void:
 	if _queued.has(job_name):
 		return
+	if store in ["world", "world_mini"] and not _cache_tried.has(store):
+		_cache_tried[store] = true
+		if FileAccess.file_exists(_cache_path(store)):
+			_queued[job_name] = true
+			var owner = self
+			WorkerThreadPool.add_task(func() -> void:
+				var img := Image.load_from_file(_cache_path(store))
+				if img != null and not img.is_empty():
+					img.generate_mipmaps()
+					owner.call_deferred("_cache_loaded", store,
+						job_name, img)
+				else:
+					owner.call_deferred("_cache_missed", store,
+						job_name, tex_size, transparent, mipmaps,
+						draw_fn))
+			return
 	_queued[job_name] = true
 	_job_queue.append({"name": job_name, "size": tex_size,
 		"transparent": transparent, "mipmaps": mipmaps, "store": store,
@@ -127,9 +177,6 @@ func _queue_job(job_name: String, tex_size: Vector2i, transparent: bool,
 
 
 func _queue_all(for_mode: String, sz: Vector2) -> void:
-	if _tex_world == null:
-		_queue_job("world", WORLD_TEX, true, true, "world",
-			func(ci: CanvasItem) -> void: _bake_world(ci, true))
 	if _tex_world_mini == null:
 		_queue_job("world_mini", MINI_TEX, true, true, "world_mini",
 			func(ci: CanvasItem) -> void: _bake_world(ci, false))
@@ -153,7 +200,10 @@ func _queue_all(for_mode: String, sz: Vector2) -> void:
 			_queue_job("sprite:" + k, Vector2i(192, 192), true, true,
 				"sprite:" + k,
 				func(ci: CanvasItem) -> void: _bake_mark_sprite(ci, k))
-	if for_mode == "full" and sz.x > 0.0:
+	if _world_requested and _tex_world == null:
+		_queue_job("world", WORLD_TEX, true, true, "world",
+			func(ci: CanvasItem) -> void: _bake_world(ci, true))
+	if for_mode == "full" and sz.x > 0.0 and _world_requested:
 		var want := Vector2i(sz * SS)
 		if _tex_parch == null or Vector2i(_tex_parch.get_size()) != want:
 			_queue_job("parch:%dx%d" % [want.x, want.y], want, false,
@@ -175,7 +225,9 @@ func _process_queue() -> void:
 		var vp := SubViewport.new()
 		vp.size = job.size
 		vp.transparent_bg = job.transparent
-		vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		# B3: UPDATE_ONCE (was ALWAYS: a 4096px viewport re-rendering
+		# every frame until the job finished, competing with the game).
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		vp.gui_disable_input = true
 		var baker := _Baker.new()
 		baker.job = job.draw
@@ -195,6 +247,16 @@ func _process_queue() -> void:
 			_store_tex(job.store, ImageTexture.create_from_image(img))
 			print("[map-bake] ", job.name, " ", job.size, " ",
 				Time.get_ticks_msec() - t0, "ms")
+			if job.store in ["world", "world_mini"]:
+				# Disk-cache on a worker: PNG encode of a 4096px image
+				# must not hitch the main thread. Next boot loads it
+				# instead of rebaking (see _try_cache_load).
+				var img_copy := img.duplicate() as Image
+				var store_name := str(job.store)
+				WorkerThreadPool.add_task(func() -> void:
+					DirAccess.make_dir_recursive_absolute(
+						"user://map_cache")
+					img_copy.save_png(_cache_path(store_name)))
 		_notify_instances()
 	_processing = false
 
@@ -216,6 +278,19 @@ func _store_tex(store: String, tex: Texture2D) -> void:
 		_:
 			if store.begins_with("sprite:"):
 				_sprites[store.substr(7)] = tex
+
+
+func _cache_loaded(store: String, job_name: String, img: Image) -> void:
+	_queued.erase(job_name)
+	_store_tex(store, ImageTexture.create_from_image(img))
+	print("[map-bake] cache hit ", store, " ", img.get_size())
+	_notify_instances()
+
+
+func _cache_missed(store: String, job_name: String, tex_size: Vector2i,
+		transparent: bool, mipmaps: bool, draw_fn: Callable) -> void:
+	_queued.erase(job_name)
+	_queue_job(job_name, tex_size, transparent, mipmaps, store, draw_fn)
 
 
 func _notify_instances() -> void:
