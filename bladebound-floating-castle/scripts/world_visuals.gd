@@ -903,16 +903,44 @@ static func _make_mat(key: String, kind: String, tint: Color, uv_scale: float,
 ## uv_scale = texture tiles across the mesh UV 0..1. For a ground disc/box
 ## whose UV spans the whole island, 28-40 gives ~3 m per tile (detailed,
 ## no visible repeat at play distance). For chunk boxes (40 m) use ~13.
+## Real PBR set from assets/kavex/textures (Poly Haven CC0, via kavex
+## gamedev-resources): diffuse + OpenGL normal + roughness map at
+## proper texel scale. Falls back to the painted texture if missing.
+static func _pbr_mat(key: String, set_name: String, tint: Color,
+		uv_scale: float) -> StandardMaterial3D:
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var base := "res://assets/kavex/textures/%s/%s" % [set_name, set_name]
+	if not ResourceLoader.exists(base + "_diff_512.jpg"):
+		return _make_mat(key, "grass" if set_name == "grass_ground" else "dirt",
+			tint, uv_scale, 0.96, 0.55)
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = load(base + "_diff_512.jpg")
+	m.albedo_color = tint
+	m.normal_enabled = true
+	m.normal_texture = load(base + "_nor_gl_512.jpg")
+	m.normal_scale = 0.55
+	m.roughness = 1.0
+	m.roughness_texture = load(base + "_rough_512.jpg")
+	m.metallic = 0.0
+	m.metallic_specular = 0.16
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	m.set("texture_repeat", 1)
+	m.uv1_scale = Vector3(uv_scale, uv_scale, uv_scale)
+	_mat_cache[key] = m
+	return m
+
+
 static func ground_material(tint: Color = Color(0.94, 0.97, 0.84), uv_scale: float = 30.0) -> StandardMaterial3D:
-	return _make_mat("ground_%s_%f" % [tint.to_html(), uv_scale], "grass", tint, uv_scale, 0.96, 0.55)
+	return _pbr_mat("ground_pbr_%s_%f" % [tint.to_html(), uv_scale], "grass_ground", tint, uv_scale)
 
 
 static func path_material(tint: Color = Color(0.84, 0.74, 0.60), uv_scale: float = 6.0) -> StandardMaterial3D:
-	return _make_mat("path_%s_%f" % [tint.to_html(), uv_scale], "dirt", tint, uv_scale, 0.98, 0.65)
+	return _pbr_mat("path_pbr_%s_%f" % [tint.to_html(), uv_scale], "cliff_side", tint, uv_scale)
 
 
 static func cobble_material(tint: Color = Color(0.90, 0.86, 0.78), uv_scale: float = 5.0) -> StandardMaterial3D:
-	return _make_mat("cobble_%s_%f" % [tint.to_html(), uv_scale], "cobble", tint, uv_scale, 0.9, 1.4)
+	return _pbr_mat("cobble_pbr_%s_%f" % [tint.to_html(), uv_scale], "cliff_side", tint, uv_scale)
 
 
 static func plaster_material(tint: Color = Color.WHITE, uv_scale: float = 1.6) -> StandardMaterial3D:
@@ -2352,7 +2380,7 @@ static func path_strip(parent: Node, from: Vector3, to: Vector3, width: float,
 	var bmat := path_material(Color(0.46, 0.44, 0.39)).duplicate() as StandardMaterial3D
 	# Non-uniform UV: uniform uv1_scale squashed dirt tiles to 0.33 m wide
 	# x 7 m long on the 5x106 m town path = bright horizontal striping.
-	bmat.uv1_scale = Vector3((width + 0.9) / 3.2, (length + 0.4) / 3.2, 1.0)
+	bmat.uv1_scale = Vector3((width + 0.9) / 2.4, (length + 0.4) / 2.4, 1.0)
 	bmesh.material = bmat
 	border.mesh = bmesh
 	border.position = Vector3(mid.x, maxf(from.y, to.y) + 0.045, mid.z)
@@ -2363,8 +2391,8 @@ static func path_strip(parent: Node, from: Vector3, to: Vector3, width: float,
 	mi.name = "PathStrip"
 	var mesh := PlaneMesh.new()
 	mesh.size = Vector2(width, length)
-	var pmat := (mat if mat else path_material(Color(0.86, 0.76, 0.62))).duplicate() as StandardMaterial3D
-	pmat.uv1_scale = Vector3(width / 3.2, length / 3.2, 1.0)  # square ~3.2 m tiles
+	var pmat := (mat if mat else path_material(Color(0.72, 0.62, 0.50))).duplicate() as StandardMaterial3D
+	pmat.uv1_scale = Vector3(width / 2.4, length / 2.4, 1.0)  # square ~2.4 m PBR tiles
 	mesh.material = pmat
 	mi.mesh = mesh
 	# 95 mm proud of the ground with a 45 mm border step: reads as a

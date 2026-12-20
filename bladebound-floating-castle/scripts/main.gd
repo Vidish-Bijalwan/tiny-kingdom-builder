@@ -4836,7 +4836,7 @@ func _update_villager(villager: Dictionary, delta: float) -> void:
 	if pvp and pvp.crime != "" and node.position.distance_to(player.position) < 13.0:
 		var away: Vector3 = node.position - player.position
 		away.y = 0
-		node.position += away.normalized() * 3.6 * delta
+		_move_entity(villager, node, away.normalized(), 3.6, delta, 0.55)
 		node.position.y = Terrain.ground_height(node.position.x, node.position.z, node.position.y)
 		node.rotation.y = lerp_angle(node.rotation.y, atan2(away.x, away.z), 1.0 - exp(-6.0 * delta))
 		_play_anim(villager.anim, "Running_A", 0.9)
@@ -4871,7 +4871,7 @@ func _update_villager(villager: Dictionary, delta: float) -> void:
 		_play_anim(villager.anim, "Idle")
 	else:
 		node.visible = true
-		node.position += to_target.normalized() * speed * tick_delta
+		_move_entity(villager, node, to_target.normalized(), speed, tick_delta, 0.55)
 		node.rotation.y = lerp_angle(node.rotation.y, atan2(to_target.x, to_target.z),
 			1.0 - exp(-5.0 * tick_delta))
 		node.position.y = Terrain.ground_height(node.position.x, node.position.z, node.position.y)
@@ -6291,6 +6291,67 @@ func _spawn_animal(data: Dictionary, pos: Vector3) -> Dictionary:
 	return animal
 
 
+## Steering avoidance: bend desired direction around the nearest
+## collider ahead (fountain, houses, trees) instead of walking into
+## it and grinding. Tangent side chosen by cross-product sign so the
+## entity flows around whichever side it approached from.
+func _steer_avoid(pos: Vector3, dir: Vector3, body_radius: float) -> Vector3:
+	if dir.length() < 0.01:
+		return dir
+	var d := dir.normalized()
+	var best: Dictionary = {}
+	var best_score := 0.0
+	for collider in _nearby_colliders(pos):
+		var to_c: Vector3 = collider.pos - pos
+		to_c.y = 0
+		var dist := to_c.length()
+		var reach: float = collider.radius + body_radius + 1.6
+		if dist > reach or dist < 0.01:
+			continue
+		var ahead := d.dot(to_c / dist)
+		if ahead < 0.25:
+			continue
+		var score := ahead * (1.0 - dist / reach)
+		if score > best_score:
+			best_score = score
+			best = collider
+	if best.is_empty():
+		return d
+	var to_best: Vector3 = best.pos - pos
+	to_best.y = 0
+	var side := signf(d.cross(to_best.normalized()).y)
+	if side == 0.0:
+		side = 1.0
+	var tangent := Vector3(-d.z, 0, d.x) * side
+	return (d * 0.35 + tangent * (0.65 + best_score)).normalized()
+
+
+## Move an NPC/animal with avoidance + collision resolve + unstuck:
+## if it barely moved for ~1.2 s while trying, sidestep around the
+## blocker (perpendicular burst) and clear the timer.
+func _move_entity(entity: Dictionary, node: Node3D, dir: Vector3,
+		speed: float, delta: float, body_radius: float) -> Vector3:
+	var steered := _steer_avoid(node.position, dir, body_radius)
+	var before := node.position
+	node.position += steered * speed * delta
+	_resolve_collisions(node, body_radius)
+	var moved := Vector2(node.position.x - before.x,
+		node.position.z - before.z).length()
+	if speed > 0.1 and moved < speed * delta * 0.25:
+		entity["_stuck_t"] = float(entity.get("_stuck_t", 0.0)) + delta
+		if float(entity["_stuck_t"]) > 1.2:
+			entity["_stuck_t"] = 0.0
+			var side := 1.0 if int(node.get_instance_id()) % 2 == 0 else -1.0
+			var perp := Vector3(-steered.z, 0, steered.x) * side
+			node.position += perp * 1.4
+			_resolve_collisions(node, body_radius)
+			if entity.has("target"):
+				entity.target = node.position + perp * 6.0 + steered * 4.0
+	else:
+		entity["_stuck_t"] = 0.0
+	return steered
+
+
 func _update_animals(delta: float) -> void:
 	for animal in animals.duplicate():
 		var node: Node3D = animal.node
@@ -6383,7 +6444,8 @@ func _update_animals(delta: float) -> void:
 					move_dir = to_target.normalized()
 					speed = data.speed * 0.38
 		if move_dir.length() > 0.01:
-			node.position += move_dir * speed * tick_delta
+			move_dir = _move_entity(animal, node, move_dir, speed,
+				tick_delta, 0.55)
 			node.rotation.y = lerp_angle(node.rotation.y, atan2(move_dir.x, move_dir.z),
 				1.0 - exp(-6.0 * tick_delta))
 			animal.phase += tick_delta * speed * 2.6
@@ -6822,7 +6884,7 @@ func _update_adventurers(delta: float) -> void:
 			node.rotation.y = lerp_angle(node.rotation.y, atan2(to_prey.x, to_prey.z),
 				1.0 - exp(-8.0 * tick_delta))
 			if prey_dist > 2.4:
-				node.position += to_prey.normalized() * 4.6 * tick_delta
+				_move_entity(adv, node, to_prey.normalized(), 4.6, tick_delta, 0.55)
 				_play_anim(adv.anim, "Running_A", 0.95)
 			elif adv.attack_cd <= 0.0:
 				adv.attack_cd = 1.15
@@ -6839,7 +6901,7 @@ func _update_adventurers(delta: float) -> void:
 					adv.wait = randf_range(1.5, 5.0)
 				_play_anim(adv.anim, "Idle")
 			else:
-				node.position += to_target.normalized() * 2.6 * tick_delta
+				_move_entity(adv, node, to_target.normalized(), 2.6, tick_delta, 0.55)
 				node.rotation.y = lerp_angle(node.rotation.y,
 					atan2(to_target.x, to_target.z), 1.0 - exp(-6.0 * tick_delta))
 				_play_anim(adv.anim, "Walking_A", 0.95)
