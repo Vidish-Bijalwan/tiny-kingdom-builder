@@ -22,14 +22,35 @@ Authored in `scripts/floor_zones.gd`; themes in `scripts/floor_themes.gd`.
   Dust-Crowned still taxes the gate road and re-crowns herself on
   re-entry if killed before her quest was taken.
 
-## Floor 3 — Frostreach (theme preview)
-Frozen lake + snow pine + aurora at centre (1400, 0, 0). Preview camp
-(Pell the Lookout), frozen falls, ice crystals, cairns, drifts.
-Frost fauna: frost wolf ×4, ice stag ×3, snow hare ×4, frostback
-tortoise ×2, snow owl ×2. Two preview quests (First Frost,
-Sleetmother). Preview boss Sleetmother, Warden of Frostreach
-(1520 HP, paralysing lullaby shard) — her death opens the gate onward
-like any floor, so the portal flow never dead-ends.
+## Floor 3 — Frostreach (full zone, content round)
+Frozen lake + snow pine + aurora at centre (1400, 0, 0).
+- **Settlements**: Lookout Camp (west, Pell the Lookout) and
+  Cairnkeeper Camp (east, Sanna the Cairnkeeper) — tents, campfires,
+  crates, banner, named NPC bodies at their quest `giver_pos`.
+- **Landmarks**: Frozen Lake, Frozen Falls, Aurora Cairns, The Crystal
+  Choir, ice crystals, drifts, Labyrinth Tower (NE), signposts.
+- **Fauna** (restocked per species on entry): frost wolf ×8, ice
+  stag ×4, snow hare ×4, frostback tortoise ×2, snow owl ×2.
+- **Quests** (6, chain): First Frost → The Frozen Falls Signal →
+  Cairns of the Aurora → The Crystal Choir → Whiteout Patrol →
+  Sleetmother, Warden of Frostreach. Kill totals fit one visit's
+  spawns (wolves 7/8, skeletons 8/12). Old quest ids kept for saves.
+- **Boss**: Sleetmother (1520 HP, paralysing lullaby shard). Death
+  opens the gate onward.
+
+## Content round additions (Floor 1 + loot)
+- 3 side quests: The Reedwater Poacher (Maren), The Scarecrow King
+  (Odda), Lanterns for the Pine Road (Sella) — 72 quests total.
+- 2 mini-bosses with authored telegraphs (ring radius = ability
+  `radius_m`, windup = `telegraph_sec`): Mirela, the Reedwater
+  Poacher (root snare, Mirror Lake) and Fenwick, the Scarecrow King
+  (straw cyclone, east wheat), each with a repeatable bounty.
+  Karg/Varo ability arms added too (quake / bell toll + adds).
+  Mini-bosses respawn on floor re-entry if killed pre-quest.
+- Loot tables (`content_pack.LOOT_TABLES`, granted in
+  `main._drop_loot` / `_damage_animal`): 5 mini-bosses, Ambermaw,
+  Sleetmother, Frostreach/Amber fauna, skeletons — guaranteed items
+  + chance entries + table gold, feeding collect-quest progress.
 
 ## Portal flow
 Floor Boss death → portal turns blue → [E] climbs. Return portal goes
@@ -44,11 +65,14 @@ restores `floor_num` + `bosses_defeated` (string keys) and re-points
 the portal without teleporting.
 
 ## Tests
-`tests/floors_test.tscn` — 69 checks: data validation, quest chain via
-public API, full in-game flow Floor 1 boss → Floor 2 (quest accept at
-Tamsin's body, Dry Falls visit, hyena kills, turn-in, restock,
-no-duplicate boss) → Ambermaw → Floor 3 preview → save/load restore →
-return portals 3→2→1. Screenshots (display run):
-`bladebound-floor2-amber-wilds.png`, `-floor2-canyon-rest.png`,
-`-floor2-ambermaw-arena.png`, `-floor3-frostreach-preview.png`,
-`-floor3-frozen-lake.png` in `~/workspace/your_files/`.
+`tests/floors_test.tscn` — data validation, quest chain via public
+API, full in-game flow Floor 1 boss → Floor 2 → Ambermaw → Floor 3 →
+save/load restore → return portals 3→2→1.
+`tests/content_round_test.tscn` — Frostreach chain/givers/kill-fit,
+Floor 1 side quests, mini-boss telegraph radius in-game, loot rolls +
+in-game granting, respawn-on-re-entry, Pell accept→turn-in flow.
+Screenshots (display run, quantized JPG 960×540):
+`bladebound-floor3-frostreach.jpg`, `-floor3-frozen-lake.jpg`,
+`-floor3-cairnkeeper-camp.jpg`, `-floor3-sleetmother-arena.jpg`,
+`-fenwick-telegraph.jpg`, `-mirela-reedwater.jpg` in
+`~/workspace/your_files/`.

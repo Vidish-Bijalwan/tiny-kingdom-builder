@@ -7,9 +7,11 @@ extends RefCounted
 ## quest givers, a 6-quest chain, restockable fauna (content_pack plan),
 ## Sahra the Dust-Crowned on the gate road, and a named Floor Boss —
 ## Ambermaw, the Canyon King — whose death opens the gate to Floor 3.
-## Floor 3 "Frostreach" is an authored theme preview: frozen lake, snow
-## pines, preview camp + lookout, frost fauna, 2 preview quests and a
-## preview boss (Sleetmother) so the portal flow keeps working.
+## Floor 3 "Frostreach" is a full zone: frozen lake, snow pines,
+## Lookout Camp (Pell) + Cairnkeeper Camp (Sanna), restockable frost
+## fauna, a 6-quest chain and Sleetmother, whose death opens the gate
+## onward. (Promoted from theme preview in the content round; quest ids
+## f3_first_frost / f3_sleetmother_preview are kept for save compat.)
 ##
 ## Data-first like content_pack.gd: quests merge into BBQuests via
 ## quests.gd; main.gd owns spawning/colliders/portal state and calls
@@ -36,10 +38,14 @@ const NPCS: Array = [
 		"floor": 2, "model": "Rogue_Hooded", "tint": Color(0.45, 0.42, 0.22),
 		"accent": Color(0.85, 0.75, 0.35), "pos": Vector3(722, 0, 8),
 		"yaw": -0.8},
-	{"id": "pell", "name": "Pell the Lookout", "title": "Frostreach Preview Camp",
+	{"id": "pell", "name": "Pell the Lookout", "title": "Lookout Camp",
 		"floor": 3, "model": "Mage", "tint": Color(0.45, 0.62, 0.80),
 		"accent": Color(0.65, 0.92, 1.0), "pos": Vector3(1382, 0, 22),
 		"yaw": 0.7},
+	{"id": "sanna", "name": "Sanna the Cairnkeeper",
+		"title": "Cairnkeeper Camp", "floor": 3, "model": "Rogue_Hooded",
+		"tint": Color(0.30, 0.55, 0.58), "accent": Color(0.55, 1.0, 0.85),
+		"pos": Vector3(1424, 0, 14), "yaw": -0.9},
 ]
 
 ## Named floor bosses (villain-shaped for main._spawn_villain; main tags
@@ -52,7 +58,7 @@ const BOSSES := {
 		"tint": Color(0.58, 0.36, 0.16), "accent": Color(1.0, 0.55, 0.15),
 		"lore": "Ambermaw crowned himself with a lion's mane and a stolen gate-key. The canyon kneels; the gate does not."},
 	3: {"id": "sleetmother_warden", "name": "Sleetmother",
-		"title": "Warden of Frostreach, Floor 3 Boss (preview)",
+		"title": "Warden of Frostreach, Floor 3 Boss",
 		"model": "Mage", "scale": 1.45, "hp": 1520.0, "damage": 36.0,
 		"xp": 780, "tint": Color(0.55, 0.72, 0.92),
 		"accent": Color(0.65, 0.95, 1.0),
@@ -66,12 +72,13 @@ const FLOOR3_FAUNA: Array = [
 		"hostile": true, "speed": 5.8, "body": Color(0.78, 0.84, 0.92),
 		"scale": 0.60, "temperament": "hostile", "level_band": Vector2i(9, 13),
 		"offsets": [Vector3(-34, 0, -18), Vector3(-18, 0, -22),
-			Vector3(28, 0, -16), Vector3(36, 0, 14)]},
+			Vector3(28, 0, -16), Vector3(36, 0, 14), Vector3(-42, 0, 10),
+			Vector3(18, 0, -34), Vector3(-26, 0, 34), Vector3(44, 0, -26)]},
 	{"id": "ice_stag", "species": "Ice Stag", "hp": 90.0, "xp": 44,
 		"hostile": false, "speed": 6.6, "body": Color(0.72, 0.80, 0.90),
 		"scale": 0.85, "temperament": "passive", "level_band": Vector2i(8, 11),
 		"offsets": [Vector3(-14, 0, 30), Vector3(16, 0, 28),
-			Vector3(-40, 0, 6)]},
+			Vector3(-40, 0, 6), Vector3(40, 0, 34)]},
 	{"id": "snow_hare", "species": "Snow Hare", "hp": 22.0, "xp": 18,
 		"hostile": false, "speed": 6.2, "body": Color(0.94, 0.95, 0.97),
 		"scale": 0.24, "temperament": "passive", "level_band": Vector2i(7, 8),
@@ -88,7 +95,7 @@ const FLOOR3_FAUNA: Array = [
 		"bird": true, "offsets": [Vector3(-22, 0, -38), Vector3(24, 0, -34)]},
 ]
 
-## Floor 2 chain (6) + Floor 3 preview (2). Kill/visit only — every
+## Floor 2 chain (6) + Floor 3 chain (6). Kill/visit only — every
 ## objective is fed by systems main already runs (animal/villain/boss
 ## kills, check_visit). First quest has no prereq: a climber who rushed
 ## the Floor 1 boss without the main chain must not soft-lock here; the
@@ -195,32 +202,104 @@ const QUESTS: Array = [
 			"complete": ["Floor 3. Frostreach. The Queen's footprints go up into the snow — and now, so do yours."]}},
 	{"id": "f3_first_frost", "kind": "side", "village": "aurelion",
 		"category": "floor3", "floor": 3,
-		"title": "First Frost (Preview)", "giver": "Pell the Lookout",
+		"title": "First Frost", "giver": "Pell the Lookout",
 		"giver_pos": Vector3(1382, 0, 22), "prereq": "",
-		"story": "Frostreach is a preview floor — Pell keeps the lookout camp and wants the frozen lake checked and its frost wolves thinned before the real climb opens.",
+		"story": "Frostreach does not greet climbers; it tests them. Pell keeps Lookout Camp and wants the frozen lake checked and its frost wolves thinned before anyone trusts the ice.",
 		"objectives": [
 			{"type": "visit", "target": "frozen_lake", "count": 1, "radius": 18.0,
-				"label": "Cross to the frozen lake (preview)",
+				"label": "Cross to the frozen lake west of Lookout Camp",
 				"pos": Vector3(1374, 0, -8)},
 			{"type": "kill", "target": "frost_wolf", "count": 2,
 				"label": "Thin the frost wolves around the lake",
 				"pos": Vector3(1366, 0, -18)}],
 		"rewards": {"gold": 400, "xp": 560, "items": {"hp_potion": 2},
 			"reputation": {"aurelion": 20}},
-		"dialogue": {"offer": ["Welcome to the preview, climber. Mind the lake — it minds you back."],
+		"dialogue": {"offer": ["Welcome to Frostreach, climber. Mind the lake — it minds you back."],
 			"progress": ["Wolves first, sightseeing second. The aurora will wait; it is patient."],
-			"complete": ["Lake checked, wolves thinned. Frostreach approves of you. Provisionally."]}},
+			"complete": ["Lake checked, wolves thinned. Frostreach approves of you. Provisionally. Sanna, east, will want the rest of the story."]}},
+	{"id": "f3_frozen_falls_signal", "kind": "side", "village": "aurelion",
+		"category": "floor3", "floor": 3,
+		"title": "The Frozen Falls Signal", "giver": "Sanna the Cairnkeeper",
+		"giver_pos": Vector3(1424, 0, 14), "prereq": "f3_first_frost",
+		"story": "Sanna stacks a cairn for every climber Frostreach keeps. Her signal cairn by the Frozen Falls has fallen — or been pushed. The skeletons in the east pines are her first suspects.",
+		"objectives": [
+			{"type": "visit", "target": "frozen_falls", "count": 1,
+				"radius": 16.0, "label": "Reach the Frozen Falls east of the gate road",
+				"pos": Vector3(1442, 0, 8)},
+			{"type": "kill", "target": "skeleton", "count": 2,
+				"label": "Clear skeletons from the falls path",
+				"pos": Vector3(1436, 0, -2)}],
+		"rewards": {"gold": 460, "xp": 620, "items": {"elixir_stone": 1},
+			"reputation": {"aurelion": 20}},
+		"dialogue": {"offer": ["East, to the falls. If my cairn is down, something with hands put it down. Bones have hands."],
+			"progress": ["Follow the ice that sings. You will hear the falls before you see them — frozen, they still hum."],
+			"complete": ["Cairn standing, path clear. The next stone I stack will not have your name on it."]}},
+	{"id": "f3_cairns_of_the_aurora", "kind": "side", "village": "aurelion",
+		"category": "floor3", "floor": 3,
+		"title": "Cairns of the Aurora", "giver": "Pell the Lookout",
+		"giver_pos": Vector3(1382, 0, 22), "prereq": "f3_frozen_falls_signal",
+		"story": "On aurora nights the north cairns glow green from inside. Pell swears the light moves between them. He wants eyes on the cairns — and the wolves that den beneath them dealt with.",
+		"objectives": [
+			{"type": "visit", "target": "aurora_cairns", "count": 1,
+				"radius": 16.0, "label": "Survey the Aurora Cairns in the north-east",
+				"pos": Vector3(1424, 0, -34)},
+			{"type": "kill", "target": "frost_wolf", "count": 2,
+				"label": "Drive frost wolves from the cairn dens",
+				"pos": Vector3(1418, 0, -34)}],
+		"rewards": {"gold": 520, "xp": 700, "items": {"aether_shard": 1,
+				"mp_potion": 2}, "reputation": {"aurelion": 25}},
+		"dialogue": {"offer": ["North-east cairns. Count the green lights. If you count more than three, run back and tell me slowly."],
+			"progress": ["The wolves den where the light is warmest. Of course they do."],
+			"complete": ["Three lights, no more. Good. Whatever walks the cairns, it is not walking tonight."]}},
+	{"id": "f3_crystal_choir", "kind": "side", "village": "aurelion",
+		"category": "floor3", "floor": 3,
+		"title": "The Crystal Choir", "giver": "Sanna the Cairnkeeper",
+		"giver_pos": Vector3(1424, 0, 14), "prereq": "f3_cairns_of_the_aurora",
+		"story": "The ice-crystal clusters east of the gate road ring when the wind turns — Sanna calls it the choir. Lately the skeletons ring them too, on purpose, to draw climbers off the road.",
+		"objectives": [
+			{"type": "visit", "target": "crystal_choir", "count": 1,
+				"radius": 14.0, "label": "Reach the crystal cluster east of the gate road",
+				"pos": Vector3(1430, 0, -4)},
+			{"type": "kill", "target": "skeleton", "count": 3,
+				"label": "Silence the skeleton bell-ringers",
+				"pos": Vector3(1428, 0, -12)}],
+		"rewards": {"gold": 580, "xp": 780, "items": {"rune_teal": 1},
+			"reputation": {"aurelion": 25}},
+		"dialogue": {"offer": ["If the crystals sing and nothing is touching them, that is wind. If they sing in rhythm, that is bait."],
+			"progress": ["East cluster. Break the rhythm, not the crystals — the choir is older than the castle."],
+			"complete": ["Wind-song only now. The road is honest again."]}},
+	{"id": "f3_whiteout_patrol", "kind": "side", "village": "aurelion",
+		"category": "floor3", "floor": 3,
+		"title": "Whiteout Patrol", "giver": "Pell the Lookout",
+		"giver_pos": Vector3(1382, 0, 22), "prereq": "f3_crystal_choir",
+		"story": "Before anyone faces Sleetmother, the gate road must hold in a whiteout. Pell orders one full patrol: wolves on the lake side, skeletons on the road itself.",
+		"objectives": [
+			{"type": "kill", "target": "frost_wolf", "count": 3,
+				"label": "Patrol: drive off frost wolves west of the road",
+				"pos": Vector3(1370, 0, -16)},
+			{"type": "kill", "target": "skeleton", "count": 3,
+				"label": "Patrol: clear skeletons from the gate road",
+				"pos": Vector3(1400, 0, -24)}],
+		"rewards": {"gold": 680, "xp": 900, "items": {"hp_potion": 2,
+				"elixir_stone": 1}, "reputation": {"aurelion": 35}},
+		"dialogue": {"offer": ["Sleetmother can wait one patrol. Roads first — in a whiteout, the road is the only sentence that matters."],
+			"progress": ["Both sides of the road, all the way north. Count your potions before she counts them for you."],
+			"complete": ["Road held. Now the Warden has nowhere to hide behind."]}},
 	{"id": "f3_sleetmother_preview", "kind": "side", "village": "aurelion",
 		"category": "floor3", "floor": 3,
-		"title": "Sleetmother (Preview Boss)", "giver": "Pell the Lookout",
-		"giver_pos": Vector3(1382, 0, 22), "prereq": "f3_first_frost",
-		"story": "Sleetmother sings at the Floor 3 gate arena. In this preview she guards the way onward — beat her and the gate opens like any floor's.",
+		"title": "Sleetmother, Warden of Frostreach",
+		"giver": "Pell the Lookout",
+		"giver_pos": Vector3(1382, 0, 22), "prereq": "f3_whiteout_patrol",
+		"story": "Sleetmother sings at the Floor 3 gate arena, and every climber who listened is a cairn on Sanna's road. End the song and the gate opens.",
 		"objectives": [
 			{"type": "kill", "target": "sleetmother_warden", "count": 1,
-				"label": "Defeat Sleetmother at the gate arena (preview)",
-				"pos": Vector3(1400, 0, -42)}],
-		"rewards": {"gold": 900, "xp": 1150, "items": {"rune_crystal": 2},
-			"reputation": {"aurelion": 50}},
+				"label": "Defeat Sleetmother at the gate arena",
+				"pos": Vector3(1400, 0, -42)},
+			{"type": "visit", "target": "floor3_gate", "count": 1, "radius": 14.0,
+				"label": "Stand at the open gate beyond Frostreach",
+				"pos": Vector3(1400, 0, -50)}],
+		"rewards": {"gold": 1000, "xp": 1300, "items": {"rune_crystal": 2,
+				"healing_crystal": 1}, "reputation": {"aurelion": 60}},
 		"dialogue": {"offer": ["If you hear singing, plug your ears with courage and keep walking north."],
 			"progress": ["Her lullaby slows feet before it stops hearts. Keep moving."],
 			"complete": ["The singing stopped. Whatever floor is next, it just heard about you."]}},
@@ -755,11 +834,11 @@ static func _build_frostreach(root: Node3D, centre: Vector3,
 	frozen_fall.mesh.material = _emissive(Color(0.60, 0.86, 1.0), 0.7)
 	_label(root, "FROZEN FALLS", Vector3(42, 9.2, 8),
 		Color(0.80, 0.93, 1.0), 0.012)
-	# Preview camp + boss arena + aurora.
+	# Lookout camp + boss arena + aurora.
 	_tent(root, Vector3(-24, 0, 26), 0.7, Color(0.55, 0.66, 0.80))
 	_tent(root, Vector3(-15, 0, 28), -0.6, Color(0.48, 0.58, 0.74))
 	_campfire(root, Vector3(-19, 0, 20))
-	_label(root, "FLOOR 3 — FROSTREACH\n(theme preview)", Vector3(-19, 6.2, 22),
+	_label(root, "LOOKOUT CAMP", Vector3(-19, 6.2, 22),
 		Color(0.82, 0.94, 1.0), 0.015)
 	for i in 12:
 		var a := TAU * float(i) / 12.0
@@ -770,10 +849,32 @@ static func _build_frostreach(root: Node3D, centre: Vector3,
 			Color.WHITE, 6)
 		shard.mesh.material = _emissive(Color(0.55, 0.85, 1.0), 0.9)
 		colliders.append({"pos": centre + p, "radius": 0.8})
-	_label(root, "SLEETMOTHER'S ARENA (preview)", Vector3(0, 7.6, -42),
+	_label(root, "SLEETMOTHER'S ARENA", Vector3(0, 7.6, -42),
 		Color(0.75, 0.92, 1.0), 0.013)
+	# Cairnkeeper Camp (E): Sanna's tents, fire, signal cairn, banner.
+	_box(root, Vector3(13, 0.06, 17), Vector3(26, 0.05, 3.2),
+		Color(0.62, 0.69, 0.79), -0.18).cast_shadow = \
+		GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_tent(root, Vector3(28, 0, 18), -0.7, Color(0.42, 0.60, 0.60))
+	_tent(root, Vector3(20, 0, 8), 0.6, Color(0.50, 0.62, 0.72))
+	_campfire(root, Vector3(25, 0, 13))
+	_label(root, "CAIRNKEEPER CAMP", Vector3(25, 5.6, 13),
+		Color(0.75, 1.0, 0.90), 0.014)
+	for i in 3:
+		var cp := Vector3(22.5 + float(i) * 2.2, 0.4, 17.5)
+		_box(root, cp, Vector3(0.85, 0.8, 0.85), Color(0.50, 0.42, 0.32),
+			float(i) * 0.7)
+		colliders.append({"pos": centre + cp, "radius": 0.6})
+	_cyl(root, Vector3(29.5, 2.4, 10), 0.07, 0.09, 4.8,
+		Color(0.34, 0.30, 0.24), 6)
+	_box(root, Vector3(30.25, 3.9, 10), Vector3(1.5, 1.9, 0.07),
+		Color(0.25, 0.65, 0.62))
+	_label(root, "AURORA CAIRNS", Vector3(24, 4.6, -34),
+		Color(0.65, 1.0, 0.85), 0.011)
+	_label(root, "THE CRYSTAL CHOIR", Vector3(30, 5.4, -4),
+		Color(0.75, 0.95, 1.0), 0.011)
 	_signpost(root, Vector3(4.5, 0, 30),
-		["← Preview Camp", "Frozen Lake ←", "Gate · Sleetmother ↑"])
+		["← Lookout Camp", "Cairnkeeper Camp →", "Gate · Sleetmother ↑"])
 	for i in 3:
 		var ribbon := _box(root, Vector3(-10 + float(i) * 14.0,
 			34.0 + float(i) * 3.5, -58), Vector3(70, 1.3 - float(i) * 0.25, 0.3),
@@ -812,6 +913,9 @@ static func validate(known_quest_ids: Array = []) -> Array[String]:
 			if Vector2(local.x, local.z).length() > ZONE_RADIUS + 4.0:
 				errors.append("quest %s objective outside zone" % def.id)
 	for floor_num in [2, 3]:
+		if quest_ids_for_floor(floor_num).size() < 6:
+			errors.append("floor %d quest chain too short (%d)"
+				% [floor_num, quest_ids_for_floor(floor_num).size()])
 		var boss := boss_def(floor_num)
 		if boss.is_empty() or float(boss.hp) < 800.0:
 			errors.append("floor %d boss missing/weak" % floor_num)

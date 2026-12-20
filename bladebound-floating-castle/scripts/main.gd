@@ -2,7 +2,7 @@ extends Node3D
 ## Bladebound: Floating Castle — Floor 1 prototype.
 ## Original floating-castle action RPG: clear the field, level up,
 ## defeat each Floor Boss to open the gate upward (Floor 2 Amber Wilds
-## full zone, Floor 3 Frostreach theme preview — Lane W1).
+## + Floor 3 Frostreach full zones — Lane W1 + content round).
 ## Controls: WASD move · Shift sprint (tap toggles, hold sprints; stamina)
 ##           Space jump · Left-click sword combo · E interact (doors/portal)
 ##           Sword skills: 1 Ember Blade · 2 Glacial Arc · 3 Storm Edge · F Dash Slash
@@ -67,6 +67,45 @@ const BBPartyRef = preload("res://scripts/party_raid.gd")  # Lane V2 party/raid/
 const BBWeaponsArmourRef = preload("res://scripts/weapons_armour.gd")  # Lane W2
 const FloorZonesRef = preload("res://scripts/floor_zones.gd")  # Lane W1 floors 2-3
 const PerfRef = preload("res://scripts/perf_core.gd")  # B3 optimization core
+const BBConfigRef = preload("res://scripts/systems/game_config.gd")  # structure round
+const BBContentRef = preload("res://scripts/systems/content_data.gd")  # structure round
+const BBArcRef = preload("res://scripts/systems/arc_math.gd")  # structure round
+const ARC_GRAVITY := BBArcRef.GRAVITY
+const CHARACTER_REGISTRY := BBContentRef.CHARACTER_REGISTRY
+const WEAPON_REGISTRY := BBContentRef.WEAPON_REGISTRY
+const SHIELD_REGISTRY := BBContentRef.SHIELD_REGISTRY
+const HELMET_REGISTRY := BBContentRef.HELMET_REGISTRY
+const VILLAGE_DATA := BBContentRef.VILLAGE_DATA
+const VILLAIN_DATA := BBContentRef.VILLAIN_DATA
+const ANIMAL_DATA := BBContentRef.ANIMAL_DATA
+# Const aliases into BBConfig (see game_config.gd): existing call sites
+# and tests keep working; new code references BBConfigRef.<NAME> directly.
+const WORLD_RADIUS := BBConfigRef.WORLD_RADIUS
+const CHUNK_SIZE := BBConfigRef.CHUNK_SIZE
+const CHUNK_RADIUS := BBConfigRef.CHUNK_RADIUS
+const FLOOR_OFFSET := BBConfigRef.FLOOR_OFFSET
+const BLACKSMITH_POS := BBConfigRef.BLACKSMITH_POS
+const SAFE_CENTER := BBConfigRef.SAFE_CENTER
+const SAFE_RADIUS := BBConfigRef.SAFE_RADIUS
+const SKILL_NAMES := BBConfigRef.SKILL_NAMES
+const CHARACTER_NAMES := BBConfigRef.CHARACTER_NAMES
+const CHARACTER_PATHS := BBConfigRef.CHARACTER_PATHS
+const WEAPON_NAMES := BBConfigRef.WEAPON_NAMES
+const ATTACK_ANIMS := BBConfigRef.ATTACK_ANIMS
+const LOCKUP_POS := BBConfigRef.LOCKUP_POS
+const VILLAGER_NAMES := BBConfigRef.VILLAGER_NAMES
+const SHOP_HOUSE_VENDORS := BBConfigRef.SHOP_HOUSE_VENDORS
+const MP_PORT := BBConfigRef.MP_PORT
+const CHAT_W := BBConfigRef.CHAT_W
+const CHAT_H := BBConfigRef.CHAT_H
+const CHAT_IDLE_FADE := BBConfigRef.CHAT_IDLE_FADE
+const CHAT_IDLE_ALPHA := BBConfigRef.CHAT_IDLE_ALPHA
+const HOTBAR_PX := BBConfigRef.HOTBAR_PX
+const PLAYER_FRAME_SIZE := BBConfigRef.PLAYER_FRAME_SIZE
+const PARTY_W := BBConfigRef.PARTY_W
+const QUEST_W := BBConfigRef.QUEST_W
+const COMPASS_SIZE := BBConfigRef.COMPASS_SIZE
+const SFX_PATHS := BBConfigRef.SFX_PATHS
 # Round-4 integration state (surface/calendar/clock/dive/floor edge).
 var surface_fx
 var calendar
@@ -105,10 +144,6 @@ var _env_season := ""
 var _env_moonlight := 0.5
 var _env_storm_dark := 0.0
 var _env_lightning_flash := 0.0
-const WORLD_RADIUS := 85.0  # town island radius; open world streams beyond it
-const CHUNK_SIZE := 40.0
-const CHUNK_RADIUS := 3  # 7x7 chunks loaded around the player
-const FLOOR_OFFSET := 700.0  # each floor zone sits this far apart on +X
 
 var camera: Camera3D
 var cam_yaw := 0.6
@@ -185,7 +220,7 @@ var _mp_batcher = PerfRef.PacketBatcher.new()
 var _hud_slow_timer := 0.0
 var _story_tick_acc := 0.0
 var _minimap_points_timer := 0.0
-var _crosshair_key := ""
+var _crosshair_sig: Array = []  # last drawn [vis, lock, fpp, power, name, expand]
 var _lod_timer := 0.0
 var _interact_timer := 0.0
 var _interact_prompt := ""
@@ -209,11 +244,6 @@ var _objective_title := "First Steps"
 # source: _update_objective() feeds banner, tracker and compass.
 var _onboard_stage := 0  # 0 talk blacksmith, 1 kill 3, 2 done
 var _onboard_kills := 0
-const BLACKSMITH_POS := Vector3(15.5, 0, 19.5)
-const SAFE_CENTER := Vector3(0, 0, 16)
-const SAFE_RADIUS := 34.0
-const SKILL_NAMES := {"fire": "Ember Blade", "frost": "Glacial Arc",
-	"lightning": "Storm Edge", "dash": "Dash Slash"}
 var _blob_pool: MultiMeshInstance3D
 var _safe_ring_mini: Panel
 var _safe_ring_map: Panel
@@ -308,13 +338,6 @@ var elapsed := 0.0
 
 var game_state := "creator"  # creator -> dive -> playing
 var appearance := {"character": 0, "weapon": 0, "shield": 1, "helmet": 0, "cape": 1, "pauldrons": 0}
-const CHARACTER_NAMES := ["Knight", "Rogue (Hooded)"]
-const CHARACTER_PATHS := ["res://assets/characters/Knight.glb",
-	"res://assets/characters/Rogue_Hooded.glb"]
-const WEAPON_NAMES := [["1H Sword", "2H Sword", "Sword + Shield"],
-	["Knife", "Dual Knives", "Crossbow"]]
-const ATTACK_ANIMS := ["1H_Melee_Attack_Chop", "1H_Melee_Attack_Slice_Diagonal",
-	"1H_Melee_Attack_Slice_Horizontal"]
 var creator_layer: CanvasLayer
 var dive_label: Label
 var respawn_button: Button
@@ -415,10 +438,6 @@ var _duel_target: Dictionary = {}
 var _law_panel: Panel
 var _law_panel_body: Label
 var _ward_msg_cd := 0.0
-const LOCKUP_POS := Vector3(12, 0, -6)
-const VILLAGER_NAMES := ["Bram Alder", "Sella Moss", "Corin Vale", "Tamsin Reed",
-	"Hollis Fern", "Mira Quill", "Odo Bramble", "Fenna Lark", "Rurik Stone",
-	"Alma Thistledown", "Joss Marrow", "Petra Wren"]
 var housing_screen: Control
 var guild_screen: Control
 var friends_screen: Control
@@ -432,8 +451,6 @@ var armor_tier := 0
 # enchants, player stall, trade contracts). JSON-safe; saved verbatim.
 var economy_state: Dictionary = BBEconomyDepthRef.default_state()
 var anvil_spots: Array = []
-const SHOP_HOUSE_VENDORS := {"General Store": "general",
-	"Blacksmith": "blacksmith", "Tavern": "inn"}
 var quest_log_screen: Control
 var help_screen: Control
 var settings_screen: Control
@@ -562,8 +579,8 @@ func _init_swarm_systems() -> void:
 		{"y_offset": 134.0, "width": 330.0, "height": 104.0})
 	clock_hud.set_calendar(calendar, weather.current, floor_num)
 	achievements = BBAchievementsRef.new()
-	# Lane N2 content pack: 3 mini-bosses (villain-shaped, melee-only
-	# until _villain_ability arms exist for their ids), 8 lore plaques
+	# Lane N2 content pack: mini-bosses (villain-shaped, telegraphed
+	# abilities armed in _villain_ability), 8 lore plaques
 	# through the existing [E]-Read plaque system (not floating full-text
 	# labels: clutter + draw calls), bounty board for today. The 12 side
 	# quests + 3 bounties already merge into BBQuests.all_quests(); they
@@ -2213,23 +2230,24 @@ func _enter_floor(n: int) -> void:
 				if have < target:
 					_spawn_animal(spec.data, spec.pos)
 					spawned_counts[sid2] = int(spawned_counts.get(sid2, 0)) + 1
-			# Sahra guards the Floor 2 gate road (quest + bounty target):
-			# if she fell before the quest was taken, she re-crowns herself
-			# on re-entry so the objective can never soft-lock.
-			if n == 2:
-				var sahra_live := false
-				for e in enemies:
-					if e.has("villain") and str(e.villain.id) == "sahra_dust_crowned":
-						sahra_live = true
-						break
-				if not sahra_live:
-					_spawn_villain(ContentPackRef.mini_boss("sahra_dust_crowned"),
-						zone.center + Vector3(-28, 0, -18))
 		var mult := 1.0 + float(n - 1) * 0.55
-		for i in 9:
+		for i in 12:
 			var a := randf() * TAU
 			_spawn_enemy(false, zone.center + Vector3(cos(a) * randf_range(16, 44), 0,
 				sin(a) * randf_range(16, 44) - 8.0), mult, false)
+	# Mini-bosses (quest + bounty targets) re-crown themselves on floor
+	# re-entry if they fell before the quest was taken, so objectives can
+	# never soft-lock. Live ones are kept by _clear_enemies: no duplicates.
+	for spec in ContentPackRef.mini_boss_spawn_plan():
+		if int(spec.floor) != n:
+			continue
+		var live := false
+		for e in enemies:
+			if e.has("villain") and str(e.villain.id) == str(spec.data.id):
+				live = true
+				break
+		if not live:
+			_spawn_villain(spec.data, spec.pos)
 	if not portal_open:
 		var boss_pos: Vector3 = Vector3(0, 0, -60) if n == 1 else zone.center + Vector3(0, 0, -42)
 		if n in [2, 3]:
@@ -2348,9 +2366,45 @@ func _onboard_kill() -> void:
 
 # ---- Loot + XP orbs ----------------------------------------------------------
 
+## Grant rolled loot-table items to inventory (hp/mp potions sync to
+## their counters), feed collect-quest progress, return display names.
+func _grant_loot_items(loot_items: Dictionary) -> Array:
+	var names: Array = []
+	for item_id in loot_items:
+		var count := int(loot_items[item_id])
+		if count <= 0:
+			continue
+		inventory[item_id] = int(inventory.get(item_id, 0)) + count
+		if item_id == "hp_potion":
+			hp_potions += count
+			inventory[item_id] = hp_potions
+		elif item_id == "mp_potion":
+			mp_potions += count
+			inventory[item_id] = mp_potions
+		var def: Dictionary = BBEconomyRef.item_def(str(item_id))
+		names.append("%s x%d" % [str(def.get("name", item_id)), count])
+		if quests:
+			_quest_events(quests.on_collect(str(item_id), count))
+	return names
+
+
 func _drop_loot(pos: Vector3, enemy: Dictionary) -> Dictionary:
 	var gold_amount := randi_range(4, 11) + (40 if enemy.boss else 0)
 	var items: Array = []
+	# Content round loot tables: mini-bosses / floor bosses / skeletons
+	# roll their authored table (guaranteed + chance entries) on top of
+	# the generic gold/gem/potion drops below.
+	var table_id := str(enemy.villain.id) if enemy.has("villain") \
+		else "skeleton"
+	if ContentPackRef.has_loot_table(table_id):
+		var rolled: Dictionary = ContentPackRef.roll_loot(table_id)
+		gold_amount += int(rolled.gold)
+		var granted := _grant_loot_items(rolled.items)
+		items.append_array(granted)
+		if enemy.has("villain") and not granted.is_empty():
+			_chat_system("%s loot: %s (+%d table gold)" % [
+				str(enemy.villain.name), ", ".join(granted),
+				int(rolled.gold)])
 	_spawn_loot(pos, "gold", gold_amount)
 	if enemy.boss or randf() < 0.4:
 		_spawn_loot(pos + Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)), "gem", 22)
@@ -3291,101 +3345,12 @@ func _clear_dungeon_enemies() -> void:
 
 
 # ---- Character / weapon / shield / helmet registries -------------------------
-# Modular: add an entry here (and drop the .glb in assets/) to add content.
-# User-provided source files should be .glb with animations named like the
-# KayKit set (Idle, Running_A/B, Walking_A, Jump_Idle, Jump_Land,
-# 1H_Melee_Attack_*, Spellcast_Shoot/Raise, Hit_A, Death_A, Blocking) and
-# attachment nodes handslot.r / handslot.l / head for gear.
+# Data lives in scripts/systems/content_data.gd (BBContent); aliases at top.
+# Add an entry there (and drop the .glb in assets/) to add content.
 
-const CHARACTER_REGISTRY := [
-	{"name": "Knight", "class": "Balanced swordsman of Emberfall", "hp": 110.0, "mana": 100.0, "speed": 1.0,
-		"path": "res://assets/characters/Knight.glb"},
-	{"name": "Barbarian", "class": "Huge HP, raw power, little mana", "hp": 150.0, "mana": 65.0, "speed": 0.96,
-		"path": "res://assets/characters/Barbarian.glb"},
-	{"name": "Mage", "class": "Fragile, enormous mana pool", "hp": 85.0, "mana": 160.0, "speed": 1.0,
-		"path": "res://assets/characters/Mage.glb"},
-	{"name": "Ranger", "class": "Fast feet, sharp eyes", "hp": 98.0, "mana": 112.0, "speed": 1.07,
-		"path": "res://assets/characters/Ranger.glb"},
-	{"name": "Rogue", "class": "Quick blades, quicker exits", "hp": 92.0, "mana": 105.0, "speed": 1.09,
-		"path": "res://assets/characters/Rogue.glb"},
-	{"name": "Hooded Rogue", "class": "Shadow of the starter town", "hp": 95.0, "mana": 108.0, "speed": 1.06,
-		"path": "res://assets/characters/Rogue_Hooded.glb"},
-	{"name": "Scarlet Ronin", "class": "Katana duelist, red-streaked ponytail", "hp": 100.0, "mana": 118.0, "speed": 1.08,
-		"path": "res://assets/characters/Rogue_Hooded.glb", "ronin": true},
-	{"name": "Silver Knight", "class": "Palace guard of Aurelion, gleaming plate", "hp": 118.0, "mana": 92.0, "speed": 0.99,
-		"path": "res://assets/characters/Knight.glb", "silver": true},
-	{"name": "Teal Gunner", "class": "Teal-haired sharpshooter of the wilds", "hp": 94.0, "mana": 110.0, "speed": 1.1,
-		"path": "res://assets/characters/Rogue.glb", "style": "teal_gunner"},
-	{"name": "White-Coat Swordsman", "class": "Long white coat, twin-blade stance", "hp": 108.0, "mana": 104.0, "speed": 1.05,
-		"path": "res://assets/characters/Knight.glb", "style": "white_coat"},
-	{"name": "Crimson Rapier", "class": "White-and-red duelist, fastest blade on Floor 1", "hp": 96.0, "mana": 112.0, "speed": 1.13,
-		"path": "res://assets/characters/Rogue_Hooded.glb", "style": "rapier"},
-	{"name": "Raven Mage", "class": "Feather-cloaked staff mage of the spires", "hp": 88.0, "mana": 150.0, "speed": 1.0,
-		"path": "res://assets/characters/Mage.glb", "style": "raven"},
-	{"name": "Catfolk Warrior", "class": "Tree-shield guardian of Pinehollow", "hp": 104.0, "mana": 96.0, "speed": 1.08,
-		"path": "res://assets/characters/Rogue.glb", "style": "catfolk"},
-	{"name": "Blond Mercenary", "class": "Spiky-haired sellsword, buster greatsword", "hp": 116.0, "mana": 88.0, "speed": 1.04,
-		"path": "res://assets/characters/Knight.glb", "style": "mercenary"},
-	{"name": "Elf Rogue", "class": "Silent twin-blade of the forest temple", "hp": 92.0, "mana": 108.0, "speed": 1.14,
-		"path": "res://assets/characters/Rogue.glb", "style": "elf"},
-	{"name": "Dwarf Fighter", "class": "Short, broad, utterly immovable", "hp": 138.0, "mana": 72.0, "speed": 0.92,
-		"path": "res://assets/characters/Barbarian.glb", "style": "dwarf", "scale": 0.78},
-	{"name": "Sorceress", "class": "Arcane prodigy, floating weapon familiar", "hp": 86.0, "mana": 158.0, "speed": 1.02,
-		"path": "res://assets/characters/Mage.glb", "style": "sorceress"},
-	{"name": "White Elf", "class": "Moon-pale ranger of the world-tree", "hp": 98.0, "mana": 118.0, "speed": 1.09,
-		"path": "res://assets/characters/Rogue_Hooded.glb", "style": "white_elf"},
-	{"name": "Blond Paladin", "class": "Golden oath-knight of Aurelion", "hp": 122.0, "mana": 98.0, "speed": 0.98,
-		"path": "res://assets/characters/Knight.glb", "style": "paladin"},
-]
 
-const WEAPON_REGISTRY := [
-	{"name": "Longsword", "kind": "sword", "node": "1H_Sword"},
-	{"name": "Greatsword", "kind": "greatsword", "node": "2H_Sword"},
-	{"name": "Ember Katana", "kind": "katana", "code": "ember_katana"},
-	{"name": "Ornate Greatsword", "kind": "greatsword", "code": "ornate_greatsword"},
-	{"name": "Rune Shortsword", "kind": "sword", "code": "rune_shortsword"},
-	{"name": "Battle Axe", "kind": "axe", "code": "battle_axe"},
-	{"name": "Dual Knives", "kind": "dual", "nodes": ["Knife", "Knife_Offhand"]},
-	{"name": "Crossbow", "kind": "crossbow", "node": "1H_Crossbow"},
-	{"name": "Rune Dagger", "kind": "dagger", "code": "rune_dagger"},
-	{"name": "Amethyst Battleaxe", "kind": "axe", "code": "amethyst_axe"},
-	{"name": "Dark Rune Sword", "kind": "sword", "code": "dark_rune_sword"},
-	{"name": "Ember Lance", "kind": "spear", "code": "ember_lance"},
-	{"name": "Leaf Spear", "kind": "spear", "code": "leaf_spear"},
-	{"name": "Tide Repulsor", "kind": "sword", "code": "tide_repulsor"},
-	{"name": "Umbral Elucidator", "kind": "sword", "code": "umbral_sword"},
-	{"name": "Night-Sky Blade", "kind": "sword", "code": "night_sky"},
-	{"name": "Crystal Sword", "kind": "sword", "code": "crystal_sword"},
-	{"name": "War Hammer", "kind": "axe", "code": "war_hammer"},
-	{"name": "Ornate Bow", "kind": "bow", "code": "ornate_bow"},
-	{"name": "Crimson Rapier", "kind": "rapier", "code": "crimson_rapier"},
-	{"name": "Oathkeeper Mace", "kind": "mace", "code": "oathkeeper_mace"},
-	{"name": "Gale Glaive", "kind": "glaive", "code": "gale_glaive"},
-	{"name": "Frostbrand Scythe", "kind": "scythe", "code": "frostbrand_scythe"},
-	{"name": "Sunspire Crossbow", "kind": "crossbow", "code": "sunspire_crossbow"},
-	{"name": "Thornwood Longbow", "kind": "bow", "code": "thornwood_longbow"},
-]
 
-const SHIELD_REGISTRY := [
-	{"name": "No Shield", "kind": "none"},
-	{"name": "Round Shield", "kind": "node", "node": "Round_Shield"},
-	{"name": "Teal Heater Shield", "kind": "code", "code": "heater_shield"},
-	{"name": "Viking Round Shield", "kind": "code", "code": "viking_shield"},
-	{"name": "Spike Shield", "kind": "node", "node": "Spike_Shield"},
-	{"name": "Duelist Buckler", "kind": "code", "code": "buckler"},
-	{"name": "Aurelion Kite Shield", "kind": "code", "code": "kite_shield"},
-	{"name": "Warden Tower Shield", "kind": "code", "code": "tower_shield"},
-	{"name": "Crystal Aegis", "kind": "code", "code": "crystal_aegis"},
-]
 
-const HELMET_REGISTRY := [
-	{"name": "No Helmet", "kind": "none"},
-	{"name": "Knight Great Helm", "kind": "code", "code": "great_helm"},
-	{"name": "Travel Hood", "kind": "code", "code": "hood"},
-	{"name": "Gold Circlet", "kind": "code", "code": "circlet"},
-	{"name": "Horned Helm", "kind": "code", "code": "horned_helm"},
-	{"name": "Wizard Hat", "kind": "code", "code": "wizard_hat"},
-]
 
 
 func _build_roster() -> void:
@@ -4001,26 +3966,9 @@ func _fix_gear_culling(model: Node) -> void:
 
 
 # ---- Villages, kingdom, lore -------------------------------------------------
-# Data-driven anchors: restyle/replace entries here when new inspiration
-# arrives. Villages build lazily on approach (once, no duplication).
+# VILLAGE_DATA lives in scripts/systems/content_data.gd. Villages build
+# lazily on approach (once, no duplication).
 
-const VILLAGE_DATA := [
-	{"name": "Emberfall Town", "epithet": "Where every climber takes their first step",
-		"pos": Vector3(0, 0, 16), "kind": "town", "radius": 85.0,
-		"lore": "Emberfall was named for the night the castle's first gate opened and a rain of harmless embers fell over the plaza, settling on the rooftops like fireflies. The first climbers swore the embers were the castle welcoming them. Every new swordsman still begins here, under the same warm roofs, before the wilds test them."},
-	{"name": "Wheatmere", "epithet": "The village that feeds the floating fields",
-		"pos": Vector3(195, 0, 155), "kind": "farm", "radius": 52.0,
-		"lore": "Wheatmere takes its name from the golden mere — not a lake of water, but the sea of wheat that ripples around the village when the sky-wind blows. Its great windmill, Old Mother Grain, has ground flour for the whole floor since before anyone can remember, and her sails have never once stopped turning."},
-	{"name": "Pinehollow", "epithet": "Homes carved in the shadow of the Hollow Pine",
-		"pos": Vector3(-265, 0, -195), "kind": "forest", "radius": 52.0,
-		"lore": "Pinehollow is named for the Hollow Pine at its heart, a tree so old and so wide that the first woodcutters lived inside its trunk through a whole winter. They left the tree standing in gratitude. To this day no Pinehollow axe may touch it, and travellers swear something tall and bark-skinned watches from its branches."},
-	{"name": "Millbrook", "epithet": "Where the river turns the wheel that never sleeps",
-		"pos": Vector3(335, 0, -275), "kind": "mill", "radius": 54.0,
-		"lore": "Millbrook grew where a sky-river spills over the island's edge in a silver ribbon. The millers built their wheel into the current and named the village for the brook that powers it. The arched bridge is older than the houses: legend says a lava knight once tried to burn it, and the river itself rose to stop him."},
-	{"name": "Aurelion", "epithet": "Capital of the Sky Kingdom, seat of the Gilded Throne",
-		"pos": Vector3(-430, 0, 330), "kind": "palace", "radius": 78.0,
-		"lore": "Aurelion, the Golden Lion, was raised by Queen Aurelia the First, who united the floating villages under one banner and built her palace facing the sunrise so the whole kingdom would wake in light. The Gilded Throne still stands in the grand hall. The throne is empty — the Queen climbed to a higher floor a century ago, and the kingdom waits for a climber worthy to follow her."},
-]
 
 
 func _village_anchor_near(pos: Vector3, extra: float) -> bool:
@@ -5240,71 +5188,9 @@ func _clear_waypoint() -> void:
 
 
 # ---- Villains ----------------------------------------------------------------
-# Named mini-bosses built on the enemy system: intro banner, nameplate,
-# unique ability on a timer, enrage under 30% HP, scaled loot/XP.
+# VILLAIN_DATA lives in scripts/systems/content_data.gd. Named mini-bosses
+# on the enemy system: banner, nameplate, ability timer, enrage, loot/XP.
 
-const VILLAIN_DATA := [
-	{"id": "dark_knight", "name": "Ser Malachar", "title": "the Oathbreaker of Aurelion",
-		"model": "Knight", "scale": 1.32, "hp": 620.0, "damage": 26.0, "xp": 260,
-		"tint": Color(0.16, 0.15, 0.2), "accent": Color(0.85, 0.2, 0.25),
-		"lore": "Once captain of Aurelion's guard, Malachar sold his oath for a blade that whispers."},
-	{"id": "necromancer", "name": "Vespera", "title": "the Grave-Caller",
-		"model": "Mage", "scale": 1.22, "hp": 480.0, "damage": 20.0, "xp": 240,
-		"tint": Color(0.32, 0.2, 0.48), "accent": Color(0.6, 0.95, 0.6),
-		"lore": "Vespera collects the names of fallen climbers and calls them back to fight."},
-	{"id": "brute", "name": "Ghorza", "title": "the Wheat-Reaper",
-		"model": "Barbarian", "scale": 1.55, "hp": 820.0, "damage": 30.0, "xp": 280,
-		"tint": Color(0.45, 0.3, 0.2), "accent": Color(0.9, 0.6, 0.25),
-		"lore": "Ghorza has burned three harvests outside Wheatmere and wears the ash as warpaint."},
-	{"id": "archer", "name": "Thistledown", "title": "the Pinehollow Ghost",
-		"model": "Rogue", "scale": 1.2, "hp": 420.0, "damage": 18.0, "xp": 220,
-		"tint": Color(0.2, 0.38, 0.26), "accent": Color(0.85, 0.95, 0.6),
-		"lore": "No one has seen Thistledown's face — only arrows appearing in trees beside travellers."},
-	{"id": "tree_spirit", "name": "Old Rootmother", "title": "Guardian of the Hollow Pine",
-		"model": "code", "scale": 1.0, "hp": 700.0, "damage": 24.0, "xp": 300,
-		"tint": Color(0.36, 0.25, 0.16), "accent": Color(0.55, 0.95, 0.45),
-		"lore": "The Hollow Pine's guardian tolerates woodcutters, but not those who come with fire."},
-	{"id": "kobold_lord", "name": "Ragnok", "title": "Kobold Lord of the Gate",
-		"model": "Barbarian", "scale": 1.5, "hp": 680.0, "damage": 27.0, "xp": 300,
-		"tint": Color(0.5, 0.36, 0.24), "accent": Color(0.95, 0.55, 0.2),
-		"lore": "Ragnok seized the old gatehouse and charges climbers a toll in blood."},
-	{"id": "reaper", "name": "Morvain", "title": "the Scythe Reaper",
-		"model": "Skeleton_Warrior", "scale": 1.45, "hp": 640.0, "damage": 29.0, "xp": 320,
-		"tint": Color(0.75, 0.78, 0.82), "accent": Color(0.55, 0.85, 1.0),
-		"lore": "Morvain harvests the names Vespera calls, one swing at a time."},
-	{"id": "skull_mask", "name": "The Hollow Judge", "title": "Red-Eyed Arbiter",
-		"model": "Rogue", "scale": 1.28, "hp": 560.0, "damage": 26.0, "xp": 300,
-		"tint": Color(0.1, 0.1, 0.13), "accent": Color(1.0, 0.2, 0.2),
-		"lore": "The Hollow Judge appears where climbers break the kingdom's oldest laws."},
-	{"id": "golem", "name": "Terragor", "title": "the Elemental Golem",
-		"model": "code_golem", "scale": 1.0, "hp": 900.0, "damage": 32.0, "xp": 340,
-		"tint": Color(0.45, 0.44, 0.46), "accent": Color(0.4, 0.9, 0.95),
-		"lore": "Terragor is a piece of the castle itself, woken by a century of climbing."},
-	{"id": "arcane_lady", "name": "Lady Vexalia", "title": "the Purple Arcane",
-		"model": "Mage", "scale": 1.3, "hp": 600.0, "damage": 27.0, "xp": 330,
-		"tint": Color(0.42, 0.22, 0.62), "accent": Color(0.85, 0.5, 1.0),
-		"lore": "Vexalia collects climbers' shadows to stitch her ever-growing cloak."},
-	{"id": "orc_brute", "name": "Morgath", "title": "the Orc Brute",
-		"model": "Barbarian", "scale": 1.6, "hp": 860.0, "damage": 31.0, "xp": 320,
-		"tint": Color(0.35, 0.55, 0.28), "accent": Color(0.95, 0.7, 0.3),
-		"lore": "Morgath leads the goblin packs that raid the forest clearings."},
-	{"id": "ice_lich", "name": "Frostmere", "title": "the Ice Lich",
-		"model": "Mage", "scale": 1.35, "hp": 620.0, "damage": 28.0, "xp": 340,
-		"tint": Color(0.65, 0.82, 0.95), "accent": Color(0.6, 0.95, 1.0),
-		"lore": "Frostmere froze his own heart to stop it breaking a second time."},
-	{"id": "tree_ent", "name": "Elderbark", "title": "the Giant Tree-Ent",
-		"model": "code", "scale": 1.9, "hp": 980.0, "damage": 33.0, "xp": 380,
-		"tint": Color(0.36, 0.25, 0.16), "accent": Color(0.98, 0.8, 0.35),
-		"lore": "Elderbark slept beside the World-Tree for a thousand years. He is awake now."},
-	{"id": "gargoyle", "name": "Stonewing", "title": "the Gargoyle of the Spire",
-		"model": "Barbarian", "scale": 1.45, "hp": 720.0, "damage": 29.0, "xp": 330,
-		"tint": Color(0.42, 0.42, 0.48), "accent": Color(1.0, 0.75, 0.3),
-		"lore": "Stonewing guarded Aurelion's spire so long the stone forgot he was alive."},
-	{"id": "lava_knight", "name": "Cindermaw", "title": "the Knight of the Molten Core",
-		"model": "Knight", "scale": 1.4, "hp": 760.0, "damage": 28.0, "xp": 320,
-		"tint": Color(0.12, 0.1, 0.12), "accent": Color(1.0, 0.42, 0.1),
-		"lore": "Cindermaw tried to burn Millbrook's bridge; the river rose, and he has smouldered ever since."},
-]
 
 
 func _spawn_villain(data: Dictionary, pos: Vector3) -> Dictionary:
@@ -5536,6 +5422,52 @@ func _villain_ability(enemy: Dictionary, dist: float) -> void:
 				"vel": (player.position + Vector3(0, 1.3, 0) - orb2.position).normalized() * 15.0,
 				"damage": enemy.damage, "ttl": 3.2,
 				"effect": "paralysis", "effect_chance": 0.5, "effect_sec": 2.0})
+		"karg_deep_delver":
+			# Delver quake: telegraphed ground slam (ring = radius_m).
+			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.1)
+			_play_sfx("fireball_impact", 0.65)
+			shake = minf(shake + 0.75, 1.0)
+			_burst(pos + Vector3(0, 0.5, 0), data.accent)
+			if dist < 6.5 and grounded:
+				_hurt_player(enemy.damage, to_player)
+			_show_message("Karg slams the singing stone — jump the quake!")
+		"varo_bell_thief":
+			# Bell toll: sonic ring + the fallen answer (2 skeleton adds).
+			_play_anim(enemy.anim, "Spellcast_Raise", 1.2)
+			_play_sfx("res://assets/audio/sfx/bell_toll.ogg", 0.9)
+			shake = minf(shake + 0.45, 1.0)
+			_burst(pos + Vector3(0, 1.6, 0), data.accent)
+			for i in 2:
+				_spawn_enemy(false, pos + Vector3(randf_range(-4, 4), 0,
+					randf_range(-4, 4)), 0.9, true)
+			if dist < 9.0 and grounded:
+				_hurt_player(enemy.damage * 0.85, to_player)
+			_show_message("Varo tolls the stolen bell — the fallen answer!")
+		"mirela_reedwater_poacher":
+			# Reedwater snare: roots burst around the player and slow them.
+			_play_anim(enemy.anim, "Spellcast_Raise", 1.25)
+			_play_sfx("frost_shatter", 0.7)
+			for i in 6:
+				var a := i * TAU / 6.0
+				_box(self, player.position + Vector3(cos(a) * 1.2, 0.7,
+					sin(a) * 1.2), Vector3(0.24, 1.5, 0.24),
+					Color(0.30, 0.48, 0.34))
+			snare_timer = 2.0
+			if dist < 7.5:
+				_hurt_player(enemy.damage * 0.8, to_player)
+			_show_message("Mirela's snare-line tangles your ankles!")
+		"fenwick_scarecrow_king":
+			# Straw cyclone: telegraphed spin-dash through the wheat.
+			_play_anim(enemy.anim, "2H_Melee_Attack_Spin", 1.4)
+			_play_sfx("dash_slash", 0.85)
+			shake = minf(shake + 0.5, 1.0)
+			_burst(pos + Vector3(0, 0.9, 0), data.accent)
+			enemy.node.position += to_player.normalized() \
+				* minf(dist - 1.8, 7.5)
+			enemy.node.rotation.y = atan2(to_player.x, to_player.z)
+			if dist < 10.0 and grounded:
+				_hurt_player(enemy.damage * 0.95, to_player)
+			_show_message("Fenwick spins through the wheat — dodge the straw!")
 		"lava_knight":
 			_play_anim(enemy.anim, "2H_Melee_Attack_Chop", 1.2)
 			_play_sfx("fireball_cast", 0.8)
@@ -5719,21 +5651,7 @@ func _respawn_player() -> void:
 	get_tree().reload_current_scene()
 
 
-# ---- Animals ------------------------------------------------------------------
-const ANIMAL_DATA := [
-	{"species": "Deer", "hp": 30.0, "xp": 14, "hostile": false, "speed": 4.6,
-		"body": Color(0.62, 0.44, 0.3), "scale": 0.80},
-	{"species": "Boar", "hp": 46.0, "xp": 18, "hostile": false, "speed": 4.0,
-		"body": Color(0.4, 0.32, 0.28), "scale": 0.61},
-	{"species": "Wolf", "hp": 52.0, "xp": 24, "hostile": true, "speed": 5.2,
-		"body": Color(0.45, 0.46, 0.5), "scale": 0.54},
-	{"species": "Fox", "hp": 24.0, "xp": 16, "hostile": false, "speed": 5.4,
-		"body": Color(0.85, 0.45, 0.18), "scale": 0.29},
-	{"species": "Rabbit", "hp": 14.0, "xp": 9, "hostile": false, "speed": 4.8,
-		"body": Color(0.82, 0.8, 0.78), "scale": 0.21},
-	{"species": "Sky Finch", "hp": 10.0, "xp": 11, "hostile": false, "speed": 6.5,
-		"body": Color(0.4, 0.65, 0.95), "scale": 0.4, "bird": true},
-]
+# ---- Animals (ANIMAL_DATA in scripts/systems/content_data.gd) --------------
 
 
 ## Flight altitude for a bird at (x, z): terrain heightfield sampled at
@@ -5959,7 +5877,16 @@ func _damage_animal(animal: Dictionary, damage: float) -> void:
 				str(animal.data.species).to_lower()))))
 		_spawn_loot(pos, "meat", randi_range(8, 16))
 		_spawn_xp_orbs(pos, animal.data.xp)
-		_show_message("%s hunted. +%d XP" % [animal.data.species, animal.data.xp])
+		# Fauna loot table (hide/aether/etc.) by species id, if authored.
+		var loot_note := ""
+		var species_id := str(animal.data.get("id", ""))
+		if species_id != "" and ContentPackRef.has_loot_table(species_id):
+			var granted := _grant_loot_items(
+				ContentPackRef.roll_loot(species_id).items)
+			if not granted.is_empty():
+				loot_note = " Loot: " + ", ".join(granted)
+		_show_message("%s hunted. +%d XP%s" % [animal.data.species,
+			animal.data.xp, loot_note])
 
 
 # ---- MMORPG foundations: ENet host/join, nameplates, party, chat -----------
@@ -5967,22 +5894,12 @@ func _damage_animal(animal: Dictionary, damage: float) -> void:
 # animation + name/level, chat broadcast, party frames. No dedicated
 # server, accounts or persistence yet — see README roadmap.
 
-const MP_PORT := 7777
 var mp_peer: ENetMultiplayerPeer
 var mp_active := false
 var remote_players := {}  # peer_id -> {node, anim, label, target_pos, target_rot}
 var player_name := "Climber"
 var _mp_sync_timer := 0.0
 # HUD round 4 sizes (single source for _build_* and _layout_hud).
-const CHAT_W := 340.0
-const CHAT_H := 118.0
-const CHAT_IDLE_FADE := 6.0  # s without a message before dimming
-const CHAT_IDLE_ALPHA := 1.0  # kit bg_alpha carries idle fade; double-dim washed chat white over bright ground  # panel modulate; kit also dims bg
-const HOTBAR_PX := 54.0
-const PLAYER_FRAME_SIZE := Vector2(280, 112)
-const PARTY_W := 208.0
-const QUEST_W := 216.0
-const COMPASS_SIZE := Vector2(300, 30)
 var chat_panel: PanelContainer  # kit panel; "label" meta is RichText
 var chat_input: LineEdit
 var chat_lines: Array = []
@@ -9145,14 +9062,17 @@ func _update_bars(delta := 0.016) -> void:
 				boss = enemy
 	var show_boss: bool = not boss.is_empty() and boss_dist < 42.0 and \
 		(boss.hp < boss.max_hp or boss_dist < 30.0)
-	for node in [boss_bar_fill, boss_bar_bg, boss_bar_label]:
-		if node:
-			node.visible = show_boss
+	if boss_bar_fill:
+		boss_bar_fill.visible = show_boss
+	if boss_bar_bg:
+		boss_bar_bg.visible = show_boss
+	if boss_bar_label:
+		boss_bar_label.visible = show_boss
 	if boss_bar_fill and boss_bar_fill.has_meta("border"):
 		boss_bar_fill.get_meta("border").visible = show_boss
 		boss_bar_fill.get_meta("ghost").visible = show_boss
-		for i in range(1, 5):
-			boss_bar_fill.get_meta("tick%d" % i).visible = show_boss
+		for tick_meta in BBConfigRef.BAR_TICK_METAS:
+			boss_bar_fill.get_meta(tick_meta).visible = show_boss
 	if show_boss:
 		var boss_frac: float = clampf(boss.hp / boss.max_hp, 0.0, 1.0)
 		_set_bar(boss_bar_fill, boss_frac)
@@ -9189,25 +9109,26 @@ func _update_compass() -> void:
 	var heading := rad_to_deg(atan2(forward.x, -forward.z))
 	if heading < 0.0:
 		heading += 360.0
-	var dirs := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 	var strip := ""
-	for offset in [-45, -30, -15, 0, 15, 30, 45]:
+	for offset in BBConfigRef.COMPASS_OFFSETS:
 		var bearing := fmod(heading + offset + 360.0, 360.0)
 		var nearest := int(round(bearing / 45.0)) % 8
 		var diff := absf(fmod(bearing - nearest * 45.0 + 540.0, 360.0) - 180.0)
 		if diff < 8.0:
-			strip += " [%s] " % dirs[nearest]
+			strip += " [%s] " % BBConfigRef.COMPASS_DIRS[nearest]
 		else:
 			strip += " · "
-	compass_label.text = strip
+	if compass_label.text != strip:
+		compass_label.text = strip
 	var to_obj := _objective_pos - player.position
 	to_obj.y = 0
 	var obj_bearing := rad_to_deg(atan2(to_obj.x, -to_obj.z))
 	var rel := fmod(obj_bearing - heading + 540.0, 360.0) - 180.0
-	var arrows := ["↑", "↗", "→", "↘", "↓", "↙", "←", "↖"]
-	var arrow: String = arrows[wrapi(int(round(rel / 45.0)), 0, 8)]
-	objective_label.text = "Floor %d · %s  %s %dm" % [floor_num, _objective_text,
+	var arrow: String = BBConfigRef.COMPASS_ARROWS[wrapi(int(round(rel / 45.0)), 0, 8)]
+	var objective_text := "Floor %d · %s  %s %dm" % [floor_num, _objective_text,
 		arrow, int(to_obj.length())]
+	if objective_label.text != objective_text:
+		objective_label.text = objective_text
 	if quest_tracker_ui:
 		var qsig := "%d|%s|%s|%d" % [floor_num, _objective_title, _objective_text, int(to_obj.length())]
 		if qsig != _quest_cache:
@@ -9258,15 +9179,8 @@ func _update_nameplates() -> void:
 		if plate.visible:
 			plate.pixel_size = 0.008 * clampf(dist2 / 18.0, 0.22, 1.0)
 			plate.modulate.a = clampf(1.6 - dist2 / 45.0, 0.25, 1.0)
-	for npc in villagers + guards:
-		var nlabel = npc.get("label")
-		if not nlabel or not is_instance_valid(nlabel):
-			continue
-		var ndist: float = npc.node.position.distance_to(camera.global_position) if camera else 99.0
-		nlabel.visible = show_flag and ndist > 5.0 and ndist < 45.0 and float(npc.get("respawn", 0.0)) <= 0.0
-		if nlabel.visible:
-			nlabel.pixel_size = 0.005 * clampf(ndist / 16.0, 0.30, 1.0)
-			nlabel.modulate.a = clampf(1.6 - ndist / 40.0, 0.25, 1.0)
+	_update_npc_nameplates(villagers, show_flag)
+	_update_npc_nameplates(guards, show_flag)
 	for peer_id in remote_players:
 		var rlabel: Label3D = remote_players[peer_id].label
 		if rlabel and is_instance_valid(rlabel):
@@ -9275,6 +9189,18 @@ func _update_nameplates() -> void:
 			rlabel.visible = show_flag and dist3 < 55.0
 			if rlabel.visible:
 				rlabel.pixel_size = 0.0075 * clampf(dist3 / 16.0, 0.22, 1.0)
+
+
+func _update_npc_nameplates(npcs: Array, show_flag: bool) -> void:
+	for npc in npcs:
+		var nlabel = npc.get("label")
+		if not nlabel or not is_instance_valid(nlabel):
+			continue
+		var ndist: float = npc.node.position.distance_to(camera.global_position) if camera else 99.0
+		nlabel.visible = show_flag and ndist > 5.0 and ndist < 45.0 and float(npc.get("respawn", 0.0)) <= 0.0
+		if nlabel.visible:
+			nlabel.pixel_size = 0.005 * clampf(ndist / 16.0, 0.30, 1.0)
+			nlabel.modulate.a = clampf(1.6 - ndist / 40.0, 0.25, 1.0)
 
 
 func _power_display_name() -> String:
@@ -9304,13 +9230,17 @@ func _update_crosshair() -> void:
 	crosshair_node.power = charge_power
 	crosshair_node.selected_name = _power_display_name()
 	crosshair_node.expand = crosshair_pulse
-	var key := "%s|%s|%s|%.2f|%s|%.2f" % [crosshair_node.visible,
-		crosshair_node.locked, crosshair_node.fpp,
-		snappedf(crosshair_node.power, 0.05),
-		crosshair_node.selected_name,
-		snappedf(crosshair_node.expand, 0.05)]
-	if key != _crosshair_key:
-		_crosshair_key = key
+	# Redraw only on a visible-state change; compare fields directly
+	# instead of formatting a key string twice per frame.
+	var sig := _crosshair_sig
+	var power_s := snappedf(crosshair_node.power, 0.05)
+	var expand_s := snappedf(crosshair_node.expand, 0.05)
+	if sig.size() != 6 or sig[0] != crosshair_node.visible \
+			or sig[1] != crosshair_node.locked or sig[2] != crosshair_node.fpp \
+			or sig[3] != power_s or sig[4] != crosshair_node.selected_name \
+			or sig[5] != expand_s:
+		_crosshair_sig = [crosshair_node.visible, crosshair_node.locked,
+			crosshair_node.fpp, power_s, crosshair_node.selected_name, expand_s]
 		crosshair_node.queue_redraw()
 
 
@@ -9377,7 +9307,7 @@ func _process(delta: float) -> void:
 	if Input.is_key_pressed(KEY_R) and dead:
 		_respawn_player()
 		return
-	if game_state in ["creator", "dive_intro"]:
+	if game_state == "creator" or game_state == "dive_intro":
 		cam_yaw += delta * 0.35
 		cam_distance = 5.2
 		cam_pitch = 0.18
@@ -10813,15 +10743,25 @@ func _update_enemies(delta: float) -> void:
 					_villain_ability(enemy, dist)
 			elif dist < 26.0 and enemy.ability_cd <= 0.0 \
 					and float(enemy.stagger_timer) <= 0.0:
-				enemy.ability_cd = randf_range(3.2, 4.6) \
+				# Authored ability profile (content-pack mini-bosses) sets
+				# cooldown / telegraph time / danger-ring radius; floor
+				# bosses without one keep the phase-scaled defaults.
+				var profile: Dictionary = enemy.villain.get("ability", {})
+				enemy.ability_cd = float(profile.get("cooldown_sec",
+					randf_range(3.2, 4.6))) \
 					* (0.7 if enemy.enraged else 1.0) \
 					* float(phase_data.get("ability_cd_mult", 1.0))
-				var wind := EnemyAIRef.ability_windup(
-					int(enemy.get("ai_phase", 1)))
+				var wind := float(profile.get("telegraph_sec",
+					EnemyAIRef.ability_windup(
+						int(enemy.get("ai_phase", 1)))))
 				enemy["ability_windup"] = wind
 				enemy["ability_windup_total"] = wind
+				if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+					enemy.telegraph.finish()
 				enemy["telegraph"] = EnemyAIRef.telegraph(self,
-					node.position, 6.5, enemy.villain.accent)
+					node.position,
+					float(profile.get("radius_m", 6.5)),
+					enemy.villain.accent)
 				_play_anim(enemy.anim, "Spellcast_Raise", 1.1)
 		# --- movement state machine (Lane R2) ---
 		var slot_info: Dictionary = pack.get(enemy_index, {})
@@ -10905,11 +10845,14 @@ func _update_enemies(delta: float) -> void:
 						clampf(enemy.speed / 3.2, 0.7, 1.3))
 			# Start a telegraphed swing (token holders + bosses only).
 			if has_token and dist <= attack_range \
-					and enemy.attack_cd <= 0.0 and not fleeing:
+					and enemy.attack_cd <= 0.0 and not fleeing \
+					and float(enemy.get("ability_windup", 0.0)) <= 0.0:
 				var wind2 := EnemyAIRef.melee_windup(enemy.boss,
 					int(enemy.get("ai_phase", 1)))
 				enemy["windup_timer"] = wind2
 				enemy["windup_total"] = wind2
+				if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+					enemy.telegraph.finish()
 				enemy["telegraph"] = EnemyAIRef.telegraph(self,
 					node.position, attack_range * 1.15)
 				_play_anim(enemy.anim, "1H_Melee_Attack_Chop", 0.55)
@@ -11680,28 +11623,6 @@ func _burst(pos: Vector3, color: Color) -> void:
 var _sfx_cache := {}
 var _step_timer := 0.0
 
-const SFX_PATHS := {
-	"fireball_cast": "res://assets/audio/sfx/fireball_cast.ogg",
-	"fireball_impact": "res://assets/audio/sfx/fireball_impact.ogg",
-	"frost_nova": "res://assets/audio/sfx/frost_nova.ogg",
-	"frost_shatter": "res://assets/audio/sfx/frost_nova_shatter.ogg",
-	"lightning_strike": "res://assets/audio/sfx/lightning_strike.ogg",
-	"lightning_zap": "res://assets/audio/sfx/lightning_zap.ogg",
-	"dash_slash": "res://assets/audio/sfx/dash_slash.ogg",
-	"loot_coin": "res://assets/audio/sfx/loot_coin.ogg",
-	"loot_gem": "res://assets/audio/sfx/loot_gem.ogg",
-	"loot_potion": "res://assets/audio/sfx/loot_potion.ogg",
-	"loot_drop": "res://assets/audio/sfx/loot_drop.ogg",
-	"sword_swing": "res://assets/audio/sfx/sword_swing.wav",
-	"melee_swing": "res://assets/audio/sfx/melee_swing.wav",
-	"enemy_attack": "res://assets/audio/sfx/enemy_attack.wav",
-	"hit_metal": "res://assets/audio/sfx/impact_metal_medium_000.ogg",
-	"hurt": "res://assets/audio/sfx/impact_punch_medium_000.ogg",
-	"levelup": "res://assets/audio/sfx/jingle_levelup.ogg",
-	"victory": "res://assets/audio/sfx/jingle_victory.ogg",
-	"ui_click": "res://assets/audio/metal_click.ogg",
-	"door_open_1": "res://assets/audio/door_open_1.ogg",
-}
 
 
 func _play_sfx(sfx_name: String, pitch := 1.0) -> void:
@@ -11721,13 +11642,10 @@ func _play_sfx(sfx_name: String, pitch := 1.0) -> void:
 		return
 	var player_node := AudioStreamPlayer.new()
 	player_node.stream = stream
-	var volumes := {"hurt": -10.0, "ui_click": -12.0, "door_open_1": -10.0,
-		"levelup": -8.0, "victory": -6.0, "hit_metal": -9.0, "enemy_attack": -14.0,
-		"fireball_cast": -7.0, "fireball_impact": -5.0, "frost_nova": -6.0,
-		"frost_shatter": -10.0, "lightning_strike": -4.0, "lightning_zap": -11.0,
-		"dash_slash": -7.0, "loot_coin": -13.0, "loot_gem": -12.0,
-		"loot_potion": -11.0, "loot_drop": -18.0}
-	player_node.volume_db = -17.0 if sfx_name == "footstep" else volumes.get(sfx_name, -11.0)
+	# Volume table is a const (BBConfig.SFX_VOLUMES): no dict alloc per call.
+	player_node.volume_db = BBConfigRef.SFX_FOOTSTEP_VOLUME_DB \
+		if sfx_name == "footstep" \
+		else BBConfigRef.SFX_VOLUMES.get(sfx_name, BBConfigRef.SFX_DEFAULT_VOLUME_DB)
 	player_node.pitch_scale = pitch * randf_range(0.94, 1.06)
 	add_child(player_node)
 	player_node.play()
@@ -11923,7 +11841,6 @@ func _try_cast(key: String, mana_cost: float, cooldown: float) -> bool:
 # to charge; release launches on the previewed arc (honest simulation:
 # same origin, speed and gravity as the real projectile).
 
-const ARC_GRAVITY := 22.0
 
 
 func _begin_charge() -> void:
@@ -11947,41 +11864,35 @@ func _launch_origin() -> Vector3:
 
 
 func _launch_velocity(power: float) -> Vector3:
-	var speed := lerpf(13.0, 38.0, power)
-	return _view_forward() * speed
+	return _view_forward() * BBArcRef.launch_speed(power)
+
+
+# Arc maths lives in scripts/systems/arc_math.gd (BBArc); these wrappers
+# keep existing call sites/tests stable. _arc_points is a reused buffer:
+# the aiming preview simulates every frame, so no per-frame Array alloc.
+# Callers must consume points immediately, never retain them.
+var _arc_points: Array = []
 
 
 func _arc_position(origin: Vector3, vel: Vector3, time: float) -> Vector3:
-	return origin + vel * time + Vector3(0, -0.5 * ARC_GRAVITY, 0) * time * time
+	return BBArcRef.position_at(origin, vel, time)
 
 
 func _arc_flight_time(origin: Vector3, vel: Vector3) -> float:
-	# Stepped sim until arc crosses terrain/bridge/cave ground + 0.3.
-	var t := 0.05
-	while t < 4.0:
-		var pos := _arc_position(origin, vel, t)
-		if vel.y - ARC_GRAVITY * t < 0.0 and pos.y <= Terrain.ground_height(pos.x, pos.z, pos.y) + 0.3:
-			return t
-		t += 0.05
-	return t
+	return BBArcRef.flight_time(origin, vel, Terrain.ground_height)
 
 
 func _simulate_arc(power: float) -> Dictionary:
 	var origin := _launch_origin()
 	var vel := _launch_velocity(power)
 	var total := _arc_flight_time(origin, vel)
-	var points: Array = []
-	for i in 41:
-		points.append(_arc_position(origin, vel, total * float(i) / 40.0))
-	return {"points": points, "landing": points[points.size() - 1]}
+	var landing := BBArcRef.fill_points(origin, vel, total, _arc_points)
+	return {"points": _arc_points, "landing": landing}
 
 
 func _aoe_radius() -> float:
-	match selected_power:
-		"frost": return 7.5 * _mod("frost_aoe_mult")
-		"lightning": return 5.0 * _mod("lightning_aoe_mult")
-		"dash": return 2.4 * _mod("dash_aoe_mult")
-		_: return 4.6 * _mod("fire_aoe_mult")
+	return BBArcRef.base_aoe_radius(selected_power) \
+		* _mod(BBArcRef.aoe_mod_key(selected_power))
 
 
 func _ensure_traj_nodes() -> void:
@@ -12438,8 +12349,20 @@ func _set_npc_cursor(npc: Dictionary, cursor_name: String) -> void:
 		label.modulate = c
 
 
+var _all_npcs_cache: Array = []
+var _all_npcs_sizes := Vector3i(-1, -1, -1)
+
+
 func _all_npcs() -> Array:
-	return adventurers + villagers + guards
+	# Cached concatenation: called per projectile per frame. The three
+	# lists are append-only in main.gd, so a size change is a sound
+	# invalidation key; a future same-size member swap must clear
+	# _all_npcs_sizes. Callers must not mutate the returned array.
+	var sizes := Vector3i(adventurers.size(), villagers.size(), guards.size())
+	if sizes != _all_npcs_sizes:
+		_all_npcs_sizes = sizes
+		_all_npcs_cache = adventurers + villagers + guards
+	return _all_npcs_cache
 
 
 func _nearest_adventurer(max_dist: float,

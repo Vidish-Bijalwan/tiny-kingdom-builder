@@ -1,8 +1,10 @@
 class_name BBContentPack
 extends RefCounted
-## Bladebound night-round content pack (Lane N2): 12 side quests, 3 original
-## mini-boss encounters, the Floor 2 "Amber Wilds" playable-preview zone,
-## lore plaques and the bounty-board refresh helper.
+## Bladebound night-round content pack (Lane N2): side quests, original
+## mini-boss encounters, the Floor 2 "Amber Wilds" preview data, lore
+## plaques, loot tables and the bounty-board refresh helper. Content
+## round added 3 Floor 1 side quests, 2 mini-bosses (+bounties) and
+## LOOT_TABLES (mini-bosses, floor bosses, Frostreach fauna).
 ##
 ## Data-first, like quests.gd / floor_themes.gd: nothing here owns game
 ## state. BBQuests merges SIDE_QUESTS + BOUNTIES into its quest table, so
@@ -35,6 +37,8 @@ const POS_CAVE_AURELION_ROAD := Vector3(-148, 0, 178)
 const POS_CAVE_EASTWILDS := Vector3(468, 0, 34)
 const POS_WATERFALL := Vector3(424, 0, -314)  # Millbrook falls plunge pool
 const POS_HOT_SPRING := Vector3(72, 0, 352)  # Mirror Lake sand terrace
+const POS_REEDWATER := Vector3(70, 0, 338)  # Mirela's reed-bed shore, Mirror Lake
+const POS_SCARECROW_FIELD := Vector3(234, 0, 190)  # Fenwick's east wheat
 const FLOOR2_CENTRE := Vector3(700, 0, 0)
 const FLOOR2_RADIUS := 62.0  # guard-rail ring radius in _build_floor_zone
 
@@ -222,10 +226,64 @@ const SIDE_QUESTS: Array = [
 		"dialogue": {"offer": ["The Queen's footprints are a century old up there. Make fresh ones — and do not let the hyenas edit them."],
 			"progress": ["Savanna, canyon, heat. Report back with all three survived."],
 			"complete": ["Amber grass, red stone, hyenas taught manners. The first map of Floor 2 starts with your name."]}},
+	{"id": "sq3_reedwater_poacher", "kind": "side", "village": "emberfall",
+		"category": "village", "floor": 1,
+		"title": "The Reedwater Poacher", "giver": "Elder Maren of Emberfall",
+		"giver_pos": POS_EMBERFALL + Vector3(2, 0, 2), "prereq": "mq02_road_of_wheat",
+		"story": "Someone nets Mirror Lake's reed beds at night and leaves the hot-spring shore trampled. Maren has a name for her — Mirela, who poaches for a buyer nobody has seen — and wants the shore quiet again.",
+		"objectives": [
+			{"type": "visit", "target": "mirror_lake_reeds", "count": 1,
+				"radius": 22.0, "label": "Search the Mirror Lake reed beds",
+				"pos": POS_REEDWATER},
+			{"type": "kill", "target": "mirela_reedwater_poacher", "count": 1,
+				"label": "Defeat Mirela, the Reedwater Poacher",
+				"pos": POS_REEDWATER}],
+		"rewards": {"gold": 210, "xp": 290, "items": {"riverfish": 3,
+				"elixir_swift": 1}, "reputation": {"emberfall": 20}},
+		"dialogue": {"offer": ["South to Mirror Lake. If the reeds move against the wind, that is her snare-line. Mind your ankles."],
+			"progress": ["She fights like the lake fights — pulls, tangles, drowns. Stay on dry sand."],
+			"complete": ["Nets cut, shore quiet. The lake can keep its secrets again."]}},
+	{"id": "sq3_scarecrow_king", "kind": "side", "village": "wheatmere",
+		"category": "village_harvest", "floor": 1,
+		"title": "The Scarecrow King", "giver": "Miller Odda of Wheatmere",
+		"giver_pos": POS_WHEATMERE + Vector3(3, 0, -2), "prereq": "mq03_wheat_reaper",
+		"story": "Fenwick was Wheatmere's best scarecrow-mender until he decided the crows were his subjects and the harvest his tax. He holds the east field now, crowned in straw, and the reapers will not enter it.",
+		"objectives": [
+			{"type": "visit", "target": "scarecrow_field", "count": 1,
+				"radius": 24.0, "label": "Enter Fenwick's east wheat field",
+				"pos": POS_SCARECROW_FIELD},
+			{"type": "kill", "target": "fenwick_scarecrow_king", "count": 1,
+				"label": "Defeat Fenwick, the Scarecrow King",
+				"pos": POS_SCARECROW_FIELD},
+			{"type": "collect", "target": "wheat_sheaf", "count": 4,
+				"label": "Reclaim wheat sheaves from the east field",
+				"pos": POS_SCARECROW_FIELD}],
+		"rewards": {"gold": 240, "xp": 320, "items": {"pie_wheat": 1,
+				"elixir_might": 1}, "reputation": {"wheatmere": 25}},
+		"dialogue": {"offer": ["East field. He will send the crows first — a king always sends somebody. Then the straw starts moving."],
+			"progress": ["When the field rustles in a circle around you, that is his coronation dance. Dodge it."],
+			"complete": ["Crown off, crows unemployed, wheat coming home. Wheatmere owes you a harvest."]}},
+	{"id": "sq3_lanterns_pine_road", "kind": "side", "village": "pinehollow",
+		"category": "village", "floor": 1,
+		"title": "Lanterns for the Pine Road", "giver": "Woodcutter Sella of Pinehollow",
+		"giver_pos": POS_PINEHOLLOW + Vector3(-3, 0, 4), "prereq": "mq04_hollow_pine",
+		"story": "Pinehollow's road lanterns burn pine resin, and the wolves have learned that dark stretches mean unguarded sledges. Sella wants resin for a full relighting — and the pack taught to fear the light again.",
+		"objectives": [
+			{"type": "collect", "target": "pine_resin", "count": 3,
+				"label": "Gather pine resin for the road lanterns",
+				"pos": POS_PINEHOLLOW + Vector3(12, 0, 14)},
+			{"type": "kill", "target": "wolf", "count": 3,
+				"label": "Drive wolves from the pine road",
+				"pos": POS_PINEHOLLOW + Vector3(24, 0, -18)}],
+		"rewards": {"gold": 150, "xp": 210, "items": {"elixir_swift": 1,
+				"hp_potion": 1}, "reputation": {"pinehollow": 20}},
+		"dialogue": {"offer": ["Resin from the marked pines, wolves off the road. Light first, then the lesson."],
+			"progress": ["If the lanterns behind you go out one by one, walk faster."],
+			"complete": ["Every lantern lit. The road looks like a string of small suns. The wolves noticed."]}},
 ]
 
-## Bounties for the three mini-bosses: repeatable, join the rotating board
-## pool (12 -> 15), so refresh_bounty_board() has fresh posters to rotate.
+## Bounties for the mini-bosses: repeatable, join the rotating board
+## pool, so refresh_bounty_board() has fresh posters to rotate.
 const BOUNTIES: Array = [
 	{"id": "bounty_karg", "kind": "bounty", "repeatable": true,
 		"title": "Bounty: Karg, the Deep Delver", "giver": "Emberfall Bounty Board",
@@ -259,6 +317,32 @@ const BOUNTIES: Array = [
 		"dialogue": {"offer": ["WANTED: Sahra. Floor 2 has one queen already, and it is not her."],
 			"progress": ["Amber Wilds, west of the gate road. Watch the dust."],
 			"complete": ["Claim paid. The gate road drinks free again."]}},
+	{"id": "bounty_mirela", "kind": "bounty", "repeatable": true,
+		"title": "Bounty: Mirela, the Reedwater Poacher",
+		"giver": "Emberfall Bounty Board",
+		"giver_pos": POS_EMBERFALL + Vector3(-4, 0, 6), "prereq": "mq02_road_of_wheat",
+		"story": "Mirela nets Mirror Lake's reed beds by night. The board pays for an untrampled shore.",
+		"objectives": [{"type": "kill", "target": "mirela_reedwater_poacher",
+			"count": 1, "label": "Defeat Mirela at Mirror Lake",
+			"pos": POS_REEDWATER}],
+		"rewards": {"gold": 260, "xp": 300, "items": {"riverfish": 2},
+			"reputation": {"emberfall": 10}},
+		"dialogue": {"offer": ["WANTED: Mirela. Mind the snare-line."],
+			"progress": ["Mirror Lake reeds, south shore."],
+			"complete": ["Claim paid. The shore is quiet."]}},
+	{"id": "bounty_fenwick", "kind": "bounty", "repeatable": true,
+		"title": "Bounty: Fenwick, the Scarecrow King",
+		"giver": "Emberfall Bounty Board",
+		"giver_pos": POS_EMBERFALL + Vector3(-4, 0, 6), "prereq": "mq03_wheat_reaper",
+		"story": "Fenwick taxes Wheatmere's east field in wheat and crow-feathers. The board pays for his abdication.",
+		"objectives": [{"type": "kill", "target": "fenwick_scarecrow_king",
+			"count": 1, "label": "Defeat Fenwick in the east wheat field",
+			"pos": POS_SCARECROW_FIELD}],
+		"rewards": {"gold": 280, "xp": 320, "items": {"wheat_sheaf": 4},
+			"reputation": {"wheatmere": 10}},
+		"dialogue": {"offer": ["WANTED: Fenwick. The crows are not negotiable."],
+			"progress": ["East of Wheatmere. Follow the rustling."],
+			"complete": ["Claim paid. The field is a field again."]}},
 ]
 
 ## ------------------------------------------------------------- mini-bosses
@@ -275,7 +359,7 @@ const MINI_BOSSES: Array = [
 		"tint": Color(0.38, 0.30, 0.24), "accent": Color(0.55, 0.95, 0.85),
 		"lore": "Karg dug too deep in the Eastwilds Cave, struck skyiron that sang back, and never came up the same.",
 		"spawn_pos": POS_CAVE_EASTWILDS + Vector3(6, 0, 4),
-		"arena_radius": 16.0, "quest_id": "sq2_cave_eastwilds_delver",
+		"arena_radius": 16.0, "floor": 1, "quest_id": "sq2_cave_eastwilds_delver",
 		"bounty_id": "bounty_karg", "enrage_at": 0.3, "respawn_days": 3,
 		"ability": {"id": "delver_quake", "pattern": "ground_slam",
 			"telegraph_sec": 0.9, "cooldown_sec": 4.5, "radius_m": 6.5,
@@ -287,7 +371,7 @@ const MINI_BOSSES: Array = [
 		"tint": Color(0.22, 0.24, 0.34), "accent": Color(0.95, 0.80, 0.35),
 		"lore": "Varo stole the Ruined Tower's bell and rings it once for every climber he has watched fall.",
 		"spawn_pos": POS_TOWER + Vector3(4, 0, -6),
-		"arena_radius": 20.0, "quest_id": "sq2_tower_bell_thief",
+		"arena_radius": 20.0, "floor": 1, "quest_id": "sq2_tower_bell_thief",
 		"bounty_id": "bounty_varo", "enrage_at": 0.3, "respawn_days": 3,
 		"ability": {"id": "bell_toll", "pattern": "sonic_ring",
 			"telegraph_sec": 1.1, "cooldown_sec": 5.0, "radius_m": 9.0,
@@ -299,13 +383,128 @@ const MINI_BOSSES: Array = [
 		"tint": Color(0.55, 0.38, 0.20), "accent": Color(1.0, 0.62, 0.25),
 		"lore": "Sahra crowned herself queen of the Amber Wilds gate road and taxes climbers in water and blood.",
 		"spawn_pos": FLOOR2_CENTRE + Vector3(-28, 0, -18),
-		"arena_radius": 24.0, "quest_id": "sq2_amber_wilds_first_steps",
+		"arena_radius": 24.0, "floor": 2, "quest_id": "sq2_amber_wilds_first_steps",
 		"bounty_id": "bounty_sahra", "enrage_at": 0.3, "respawn_days": 2,
 		"ability": {"id": "dust_devil", "pattern": "spin_dash",
 			"telegraph_sec": 0.7, "cooldown_sec": 4.0, "radius_m": 7.0,
 			"damage_mult": 0.9, "adds": 0},
 		"loot": {"rune_crystal": 1, "elixir_might": 1}},
+	{"id": "mirela_reedwater_poacher", "name": "Mirela",
+		"title": "the Reedwater Poacher", "kind": "mini_boss",
+		"model": "Rogue", "scale": 1.26, "hp": 720.0, "damage": 28.0,
+		"xp": 380, "tint": Color(0.24, 0.42, 0.34),
+		"accent": Color(0.45, 0.95, 0.80),
+		"lore": "Mirela nets Mirror Lake by night and sells the catch to a buyer nobody has seen. Her snare-lines ring the reed beds like a second shoreline.",
+		"spawn_pos": POS_REEDWATER, "arena_radius": 20.0, "floor": 1,
+		"quest_id": "sq3_reedwater_poacher", "bounty_id": "bounty_mirela",
+		"enrage_at": 0.3, "respawn_days": 2,
+		"ability": {"id": "reedwater_snare", "pattern": "root_snare",
+			"telegraph_sec": 1.0, "cooldown_sec": 4.8, "radius_m": 7.5,
+			"damage_mult": 0.8, "adds": 0},
+		"loot": {"riverfish": 3, "trap_snare": 1}},
+	{"id": "fenwick_scarecrow_king", "name": "Fenwick",
+		"title": "the Scarecrow King", "kind": "mini_boss",
+		"model": "Rogue", "scale": 1.38, "hp": 840.0, "damage": 30.0,
+		"xp": 420, "tint": Color(0.62, 0.50, 0.26),
+		"accent": Color(1.0, 0.78, 0.30),
+		"lore": "Fenwick mended Wheatmere's scarecrows until he crowned himself their king. The crows obey him; the wheat, he insists, is his tax.",
+		"spawn_pos": POS_SCARECROW_FIELD, "arena_radius": 22.0, "floor": 1,
+		"quest_id": "sq3_scarecrow_king", "bounty_id": "bounty_fenwick",
+		"enrage_at": 0.3, "respawn_days": 2,
+		"ability": {"id": "straw_cyclone", "pattern": "spin_dash",
+			"telegraph_sec": 0.85, "cooldown_sec": 4.4, "radius_m": 8.0,
+			"damage_mult": 0.95, "adds": 0},
+		"loot": {"wheat_sheaf": 4, "pie_wheat": 1}},
 ]
+
+## ------------------------------------------------------------ loot tables
+## Weighted-by-chance loot, granted by main._drop_loot (villains/floor
+## bosses) and main._damage_animal (fauna with a species id here).
+## Schema: {gold: [min, max], guaranteed: {item_id: count},
+##          entries: [{item, chance 0..1, min, max}]} — each entry rolls
+## independently. Item ids are real economy.gd ITEMS ids (validate()
+## checks). Mini-boss guaranteed loot mirrors their `loot` field, which
+## until this round was authored but never actually granted.
+const Economy = preload("res://scripts/economy.gd")
+const LOOT_TABLES: Dictionary = {
+	"karg_deep_delver": {"gold": [90, 140],
+		"guaranteed": {"skyiron_ore": 3, "gem_sky": 1},
+		"entries": [{"item": "aether_shard", "chance": 0.35, "min": 1, "max": 1},
+			{"item": "hp_potion", "chance": 0.5, "min": 1, "max": 2}]},
+	"varo_bell_thief": {"gold": [100, 150],
+		"guaranteed": {"rune_teal": 1, "mp_potion": 2},
+		"entries": [{"item": "aether_shard", "chance": 0.4, "min": 1, "max": 1},
+			{"item": "gem_sky", "chance": 0.3, "min": 1, "max": 1}]},
+	"sahra_dust_crowned": {"gold": [130, 190],
+		"guaranteed": {"rune_crystal": 1, "elixir_might": 1},
+		"entries": [{"item": "gem_sky", "chance": 0.5, "min": 1, "max": 1},
+			{"item": "hp_potion", "chance": 0.6, "min": 1, "max": 2}]},
+	"mirela_reedwater_poacher": {"gold": [80, 130],
+		"guaranteed": {"riverfish": 3, "trap_snare": 1},
+		"entries": [{"item": "sunpetal_herb", "chance": 0.6, "min": 1, "max": 2},
+			{"item": "elixir_swift", "chance": 0.3, "min": 1, "max": 1}]},
+	"fenwick_scarecrow_king": {"gold": [90, 140],
+		"guaranteed": {"wheat_sheaf": 4, "pie_wheat": 1},
+		"entries": [{"item": "flour_sack", "chance": 0.6, "min": 1, "max": 2},
+			{"item": "elixir_might", "chance": 0.3, "min": 1, "max": 1}]},
+	"ambermaw_canyon_king": {"gold": [220, 320],
+		"guaranteed": {"rune_crystal": 2, "elixir_might": 1},
+		"entries": [{"item": "gem_sky", "chance": 0.7, "min": 1, "max": 1},
+			{"item": "aether_shard", "chance": 0.5, "min": 1, "max": 1}]},
+	"sleetmother_warden": {"gold": [280, 400],
+		"guaranteed": {"rune_crystal": 2, "healing_crystal": 1},
+		"entries": [{"item": "aether_shard", "chance": 0.7, "min": 1, "max": 2},
+			{"item": "gem_sky", "chance": 0.6, "min": 1, "max": 1}]},
+	"frost_wolf": {"gold": [0, 0], "guaranteed": {"hide_tough": 1},
+		"entries": [{"item": "aether_shard", "chance": 0.12, "min": 1, "max": 1}]},
+	"ice_stag": {"gold": [0, 0], "guaranteed": {"hide_tough": 1},
+		"entries": [{"item": "sunpetal_herb", "chance": 0.35, "min": 1, "max": 1}]},
+	"snow_hare": {"gold": [0, 0], "guaranteed": {},
+		"entries": [{"item": "apple_sky", "chance": 0.3, "min": 1, "max": 1}]},
+	"frostback_tortoise": {"gold": [0, 0], "guaranteed": {"hide_tough": 2},
+		"entries": [{"item": "elixir_stone", "chance": 0.2, "min": 1, "max": 1}]},
+	"snow_owl": {"gold": [0, 0], "guaranteed": {},
+		"entries": [{"item": "aether_shard", "chance": 0.25, "min": 1, "max": 1},
+			{"item": "mooncap_mushroom", "chance": 0.3, "min": 1, "max": 1}]},
+	"canyon_hyena": {"gold": [0, 0], "guaranteed": {"hide_tough": 1},
+		"entries": [{"item": "raw_meat", "chance": 0.6, "min": 1, "max": 1}]},
+	"dustmane_lion": {"gold": [0, 0], "guaranteed": {"hide_tough": 2},
+		"entries": [{"item": "elixir_might", "chance": 0.25, "min": 1, "max": 1}]},
+	"skeleton": {"gold": [2, 8], "guaranteed": {},
+		"entries": [{"item": "hp_potion", "chance": 0.08, "min": 1, "max": 1},
+			{"item": "mp_potion", "chance": 0.06, "min": 1, "max": 1}]},
+}
+
+
+static func loot_table(table_id: String) -> Dictionary:
+	return (LOOT_TABLES.get(table_id, {}) as Dictionary).duplicate(true)
+
+
+static func has_loot_table(table_id: String) -> bool:
+	return LOOT_TABLES.has(table_id)
+
+
+## Roll a loot table: {gold: int, items: {item_id: count}}. Unknown id
+## rolls empty. Pass a seeded rng for deterministic tests.
+static func roll_loot(table_id: String,
+		rng: RandomNumberGenerator = null) -> Dictionary:
+	var table: Dictionary = LOOT_TABLES.get(table_id, {})
+	if table.is_empty():
+		return {"gold": 0, "items": {}}
+	var r := rng if rng != null else RandomNumberGenerator.new()
+	if rng == null:
+		r.randomize()
+	var gold_range: Array = table.get("gold", [0, 0])
+	var items: Dictionary = {}
+	for item_id in table.get("guaranteed", {}):
+		items[item_id] = int(table.guaranteed[item_id])
+	for entry in table.get("entries", []):
+		if r.randf() < float(entry.chance):
+			var n := r.randi_range(int(entry.min), int(entry.max))
+			items[entry.item] = int(items.get(entry.item, 0)) + n
+	return {"gold": r.randi_range(int(gold_range[0]), int(gold_range[1])),
+		"items": items}
+
 
 ## ------------------------------------------------------------ lore plaques
 ## Readable world lore at real landmarks. build_lore_plaques() places a
@@ -401,7 +600,8 @@ static func mini_boss_spawn_plan() -> Array:
 	for boss in MINI_BOSSES:
 		plan.append({"data": (boss as Dictionary).duplicate(true),
 			"pos": boss.spawn_pos, "quest_id": boss.quest_id,
-			"bounty_id": boss.bounty_id, "arena_radius": boss.arena_radius})
+			"bounty_id": boss.bounty_id, "arena_radius": boss.arena_radius,
+			"floor": int(boss.get("floor", 1))})
 	return plan
 
 
@@ -582,6 +782,32 @@ static func validate(known_quest_ids: Array = []) -> Array:
 					and obj.target != "canyon_hyena":
 				errors.append("quest %s kill target %s has no spawner"
 					% [def.id, obj.target])
+	for table_id in LOOT_TABLES:
+		var table: Dictionary = LOOT_TABLES[table_id]
+		var gr: Array = table.get("gold", [])
+		if gr.size() != 2 or int(gr[0]) < 0 or int(gr[1]) < int(gr[0]):
+			errors.append("loot %s bad gold range" % table_id)
+		for item_id in table.get("guaranteed", {}):
+			if not Economy.ITEMS.has(item_id):
+				errors.append("loot %s unknown item %s" % [table_id, item_id])
+		for entry in table.get("entries", []):
+			if not Economy.ITEMS.has(entry.item):
+				errors.append("loot %s unknown entry item %s"
+					% [table_id, entry.item])
+			if float(entry.chance) <= 0.0 or float(entry.chance) > 1.0 \
+					or int(entry.min) < 1 or int(entry.max) < int(entry.min):
+				errors.append("loot %s bad entry %s" % [table_id, entry.item])
+	for boss in MINI_BOSSES:
+		if not LOOT_TABLES.has(boss.id):
+			errors.append("mini-boss %s has no loot table" % boss.id)
+		elif LOOT_TABLES[boss.id].get("guaranteed", {}) != boss.loot:
+			errors.append("mini-boss %s loot table != loot field" % boss.id)
+		var ab: Dictionary = boss.get("ability", {})
+		if float(ab.get("telegraph_sec", 0.0)) < 0.5 \
+				or float(ab.get("radius_m", 0.0)) < 3.0 \
+				or float(ab.get("cooldown_sec", 0.0)) < 2.0:
+			errors.append("mini-boss %s ability telegraph/radius/cd too small"
+				% boss.id)
 	var plaque_ids: Dictionary = {}
 	for plaque in PLAQUES:
 		if plaque_ids.has(plaque.id):

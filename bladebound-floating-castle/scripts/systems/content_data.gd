@@ -1,0 +1,206 @@
+class_name BBContent
+extends RefCounted
+## Authored content data extracted from main.gd (structure round, Dec 2026):
+## character/weapon/shield/helmet registries, villages, villains, animals.
+##
+## Interface: read-only const Arrays of Dictionaries. main.gd owns all
+## spawning/building logic and keeps same-name const aliases (tests read
+## e.g. g.ANIMAL_DATA); new code references BBContentRef.<NAME> directly.
+## Entries are shared consts -- callers that mutate must .duplicate()
+## first (main._init_villages already does). Add content by adding an
+## entry here; no main.gd edit needed for a new registry row.
+##
+## Character .glb requirements: animations named like the KayKit set
+## (Idle, Running_A/B, Walking_A, Jump_Idle, Jump_Land,
+## 1H_Melee_Attack_*, Spellcast_Shoot/Raise, Hit_A, Death_A, Blocking)
+## and attachment nodes handslot.r / handslot.l / head for gear.
+
+# ---- Character / weapon / shield / helmet registries ---------------------
+const CHARACTER_REGISTRY := [
+	{"name": "Knight", "class": "Balanced swordsman of Emberfall", "hp": 110.0, "mana": 100.0, "speed": 1.0,
+		"path": "res://assets/characters/Knight.glb"},
+	{"name": "Barbarian", "class": "Huge HP, raw power, little mana", "hp": 150.0, "mana": 65.0, "speed": 0.96,
+		"path": "res://assets/characters/Barbarian.glb"},
+	{"name": "Mage", "class": "Fragile, enormous mana pool", "hp": 85.0, "mana": 160.0, "speed": 1.0,
+		"path": "res://assets/characters/Mage.glb"},
+	{"name": "Ranger", "class": "Fast feet, sharp eyes", "hp": 98.0, "mana": 112.0, "speed": 1.07,
+		"path": "res://assets/characters/Ranger.glb"},
+	{"name": "Rogue", "class": "Quick blades, quicker exits", "hp": 92.0, "mana": 105.0, "speed": 1.09,
+		"path": "res://assets/characters/Rogue.glb"},
+	{"name": "Hooded Rogue", "class": "Shadow of the starter town", "hp": 95.0, "mana": 108.0, "speed": 1.06,
+		"path": "res://assets/characters/Rogue_Hooded.glb"},
+	{"name": "Scarlet Ronin", "class": "Katana duelist, red-streaked ponytail", "hp": 100.0, "mana": 118.0, "speed": 1.08,
+		"path": "res://assets/characters/Rogue_Hooded.glb", "ronin": true},
+	{"name": "Silver Knight", "class": "Palace guard of Aurelion, gleaming plate", "hp": 118.0, "mana": 92.0, "speed": 0.99,
+		"path": "res://assets/characters/Knight.glb", "silver": true},
+	{"name": "Teal Gunner", "class": "Teal-haired sharpshooter of the wilds", "hp": 94.0, "mana": 110.0, "speed": 1.1,
+		"path": "res://assets/characters/Rogue.glb", "style": "teal_gunner"},
+	{"name": "White-Coat Swordsman", "class": "Long white coat, twin-blade stance", "hp": 108.0, "mana": 104.0, "speed": 1.05,
+		"path": "res://assets/characters/Knight.glb", "style": "white_coat"},
+	{"name": "Crimson Rapier", "class": "White-and-red duelist, fastest blade on Floor 1", "hp": 96.0, "mana": 112.0, "speed": 1.13,
+		"path": "res://assets/characters/Rogue_Hooded.glb", "style": "rapier"},
+	{"name": "Raven Mage", "class": "Feather-cloaked staff mage of the spires", "hp": 88.0, "mana": 150.0, "speed": 1.0,
+		"path": "res://assets/characters/Mage.glb", "style": "raven"},
+	{"name": "Catfolk Warrior", "class": "Tree-shield guardian of Pinehollow", "hp": 104.0, "mana": 96.0, "speed": 1.08,
+		"path": "res://assets/characters/Rogue.glb", "style": "catfolk"},
+	{"name": "Blond Mercenary", "class": "Spiky-haired sellsword, buster greatsword", "hp": 116.0, "mana": 88.0, "speed": 1.04,
+		"path": "res://assets/characters/Knight.glb", "style": "mercenary"},
+	{"name": "Elf Rogue", "class": "Silent twin-blade of the forest temple", "hp": 92.0, "mana": 108.0, "speed": 1.14,
+		"path": "res://assets/characters/Rogue.glb", "style": "elf"},
+	{"name": "Dwarf Fighter", "class": "Short, broad, utterly immovable", "hp": 138.0, "mana": 72.0, "speed": 0.92,
+		"path": "res://assets/characters/Barbarian.glb", "style": "dwarf", "scale": 0.78},
+	{"name": "Sorceress", "class": "Arcane prodigy, floating weapon familiar", "hp": 86.0, "mana": 158.0, "speed": 1.02,
+		"path": "res://assets/characters/Mage.glb", "style": "sorceress"},
+	{"name": "White Elf", "class": "Moon-pale ranger of the world-tree", "hp": 98.0, "mana": 118.0, "speed": 1.09,
+		"path": "res://assets/characters/Rogue_Hooded.glb", "style": "white_elf"},
+	{"name": "Blond Paladin", "class": "Golden oath-knight of Aurelion", "hp": 122.0, "mana": 98.0, "speed": 0.98,
+		"path": "res://assets/characters/Knight.glb", "style": "paladin"},
+]
+
+const WEAPON_REGISTRY := [
+	{"name": "Longsword", "kind": "sword", "node": "1H_Sword"},
+	{"name": "Greatsword", "kind": "greatsword", "node": "2H_Sword"},
+	{"name": "Ember Katana", "kind": "katana", "code": "ember_katana"},
+	{"name": "Ornate Greatsword", "kind": "greatsword", "code": "ornate_greatsword"},
+	{"name": "Rune Shortsword", "kind": "sword", "code": "rune_shortsword"},
+	{"name": "Battle Axe", "kind": "axe", "code": "battle_axe"},
+	{"name": "Dual Knives", "kind": "dual", "nodes": ["Knife", "Knife_Offhand"]},
+	{"name": "Crossbow", "kind": "crossbow", "node": "1H_Crossbow"},
+	{"name": "Rune Dagger", "kind": "dagger", "code": "rune_dagger"},
+	{"name": "Amethyst Battleaxe", "kind": "axe", "code": "amethyst_axe"},
+	{"name": "Dark Rune Sword", "kind": "sword", "code": "dark_rune_sword"},
+	{"name": "Ember Lance", "kind": "spear", "code": "ember_lance"},
+	{"name": "Leaf Spear", "kind": "spear", "code": "leaf_spear"},
+	{"name": "Tide Repulsor", "kind": "sword", "code": "tide_repulsor"},
+	{"name": "Umbral Elucidator", "kind": "sword", "code": "umbral_sword"},
+	{"name": "Night-Sky Blade", "kind": "sword", "code": "night_sky"},
+	{"name": "Crystal Sword", "kind": "sword", "code": "crystal_sword"},
+	{"name": "War Hammer", "kind": "axe", "code": "war_hammer"},
+	{"name": "Ornate Bow", "kind": "bow", "code": "ornate_bow"},
+	{"name": "Crimson Rapier", "kind": "rapier", "code": "crimson_rapier"},
+	{"name": "Oathkeeper Mace", "kind": "mace", "code": "oathkeeper_mace"},
+	{"name": "Gale Glaive", "kind": "glaive", "code": "gale_glaive"},
+	{"name": "Frostbrand Scythe", "kind": "scythe", "code": "frostbrand_scythe"},
+	{"name": "Sunspire Crossbow", "kind": "crossbow", "code": "sunspire_crossbow"},
+	{"name": "Thornwood Longbow", "kind": "bow", "code": "thornwood_longbow"},
+]
+
+const SHIELD_REGISTRY := [
+	{"name": "No Shield", "kind": "none"},
+	{"name": "Round Shield", "kind": "node", "node": "Round_Shield"},
+	{"name": "Teal Heater Shield", "kind": "code", "code": "heater_shield"},
+	{"name": "Viking Round Shield", "kind": "code", "code": "viking_shield"},
+	{"name": "Spike Shield", "kind": "node", "node": "Spike_Shield"},
+	{"name": "Duelist Buckler", "kind": "code", "code": "buckler"},
+	{"name": "Aurelion Kite Shield", "kind": "code", "code": "kite_shield"},
+	{"name": "Warden Tower Shield", "kind": "code", "code": "tower_shield"},
+	{"name": "Crystal Aegis", "kind": "code", "code": "crystal_aegis"},
+]
+
+const HELMET_REGISTRY := [
+	{"name": "No Helmet", "kind": "none"},
+	{"name": "Knight Great Helm", "kind": "code", "code": "great_helm"},
+	{"name": "Travel Hood", "kind": "code", "code": "hood"},
+	{"name": "Gold Circlet", "kind": "code", "code": "circlet"},
+	{"name": "Horned Helm", "kind": "code", "code": "horned_helm"},
+	{"name": "Wizard Hat", "kind": "code", "code": "wizard_hat"},
+]
+
+# ---- Villages (data-driven anchors; build lazily on approach) -------------
+const VILLAGE_DATA := [
+	{"name": "Emberfall Town", "epithet": "Where every climber takes their first step",
+		"pos": Vector3(0, 0, 16), "kind": "town", "radius": 85.0,
+		"lore": "Emberfall was named for the night the castle's first gate opened and a rain of harmless embers fell over the plaza, settling on the rooftops like fireflies. The first climbers swore the embers were the castle welcoming them. Every new swordsman still begins here, under the same warm roofs, before the wilds test them."},
+	{"name": "Wheatmere", "epithet": "The village that feeds the floating fields",
+		"pos": Vector3(195, 0, 155), "kind": "farm", "radius": 52.0,
+		"lore": "Wheatmere takes its name from the golden mere — not a lake of water, but the sea of wheat that ripples around the village when the sky-wind blows. Its great windmill, Old Mother Grain, has ground flour for the whole floor since before anyone can remember, and her sails have never once stopped turning."},
+	{"name": "Pinehollow", "epithet": "Homes carved in the shadow of the Hollow Pine",
+		"pos": Vector3(-265, 0, -195), "kind": "forest", "radius": 52.0,
+		"lore": "Pinehollow is named for the Hollow Pine at its heart, a tree so old and so wide that the first woodcutters lived inside its trunk through a whole winter. They left the tree standing in gratitude. To this day no Pinehollow axe may touch it, and travellers swear something tall and bark-skinned watches from its branches."},
+	{"name": "Millbrook", "epithet": "Where the river turns the wheel that never sleeps",
+		"pos": Vector3(335, 0, -275), "kind": "mill", "radius": 54.0,
+		"lore": "Millbrook grew where a sky-river spills over the island's edge in a silver ribbon. The millers built their wheel into the current and named the village for the brook that powers it. The arched bridge is older than the houses: legend says a lava knight once tried to burn it, and the river itself rose to stop him."},
+	{"name": "Aurelion", "epithet": "Capital of the Sky Kingdom, seat of the Gilded Throne",
+		"pos": Vector3(-430, 0, 330), "kind": "palace", "radius": 78.0,
+		"lore": "Aurelion, the Golden Lion, was raised by Queen Aurelia the First, who united the floating villages under one banner and built her palace facing the sunrise so the whole kingdom would wake in light. The Gilded Throne still stands in the grand hall. The throne is empty — the Queen climbed to a higher floor a century ago, and the kingdom waits for a climber worthy to follow her."},
+]
+
+# ---- Villains (named mini-bosses on the enemy system) ----------------------
+const VILLAIN_DATA := [
+	{"id": "dark_knight", "name": "Ser Malachar", "title": "the Oathbreaker of Aurelion",
+		"model": "Knight", "scale": 1.32, "hp": 620.0, "damage": 26.0, "xp": 260,
+		"tint": Color(0.16, 0.15, 0.2), "accent": Color(0.85, 0.2, 0.25),
+		"lore": "Once captain of Aurelion's guard, Malachar sold his oath for a blade that whispers."},
+	{"id": "necromancer", "name": "Vespera", "title": "the Grave-Caller",
+		"model": "Mage", "scale": 1.22, "hp": 480.0, "damage": 20.0, "xp": 240,
+		"tint": Color(0.32, 0.2, 0.48), "accent": Color(0.6, 0.95, 0.6),
+		"lore": "Vespera collects the names of fallen climbers and calls them back to fight."},
+	{"id": "brute", "name": "Ghorza", "title": "the Wheat-Reaper",
+		"model": "Barbarian", "scale": 1.55, "hp": 820.0, "damage": 30.0, "xp": 280,
+		"tint": Color(0.45, 0.3, 0.2), "accent": Color(0.9, 0.6, 0.25),
+		"lore": "Ghorza has burned three harvests outside Wheatmere and wears the ash as warpaint."},
+	{"id": "archer", "name": "Thistledown", "title": "the Pinehollow Ghost",
+		"model": "Rogue", "scale": 1.2, "hp": 420.0, "damage": 18.0, "xp": 220,
+		"tint": Color(0.2, 0.38, 0.26), "accent": Color(0.85, 0.95, 0.6),
+		"lore": "No one has seen Thistledown's face — only arrows appearing in trees beside travellers."},
+	{"id": "tree_spirit", "name": "Old Rootmother", "title": "Guardian of the Hollow Pine",
+		"model": "code", "scale": 1.0, "hp": 700.0, "damage": 24.0, "xp": 300,
+		"tint": Color(0.36, 0.25, 0.16), "accent": Color(0.55, 0.95, 0.45),
+		"lore": "The Hollow Pine's guardian tolerates woodcutters, but not those who come with fire."},
+	{"id": "kobold_lord", "name": "Ragnok", "title": "Kobold Lord of the Gate",
+		"model": "Barbarian", "scale": 1.5, "hp": 680.0, "damage": 27.0, "xp": 300,
+		"tint": Color(0.5, 0.36, 0.24), "accent": Color(0.95, 0.55, 0.2),
+		"lore": "Ragnok seized the old gatehouse and charges climbers a toll in blood."},
+	{"id": "reaper", "name": "Morvain", "title": "the Scythe Reaper",
+		"model": "Skeleton_Warrior", "scale": 1.45, "hp": 640.0, "damage": 29.0, "xp": 320,
+		"tint": Color(0.75, 0.78, 0.82), "accent": Color(0.55, 0.85, 1.0),
+		"lore": "Morvain harvests the names Vespera calls, one swing at a time."},
+	{"id": "skull_mask", "name": "The Hollow Judge", "title": "Red-Eyed Arbiter",
+		"model": "Rogue", "scale": 1.28, "hp": 560.0, "damage": 26.0, "xp": 300,
+		"tint": Color(0.1, 0.1, 0.13), "accent": Color(1.0, 0.2, 0.2),
+		"lore": "The Hollow Judge appears where climbers break the kingdom's oldest laws."},
+	{"id": "golem", "name": "Terragor", "title": "the Elemental Golem",
+		"model": "code_golem", "scale": 1.0, "hp": 900.0, "damage": 32.0, "xp": 340,
+		"tint": Color(0.45, 0.44, 0.46), "accent": Color(0.4, 0.9, 0.95),
+		"lore": "Terragor is a piece of the castle itself, woken by a century of climbing."},
+	{"id": "arcane_lady", "name": "Lady Vexalia", "title": "the Purple Arcane",
+		"model": "Mage", "scale": 1.3, "hp": 600.0, "damage": 27.0, "xp": 330,
+		"tint": Color(0.42, 0.22, 0.62), "accent": Color(0.85, 0.5, 1.0),
+		"lore": "Vexalia collects climbers' shadows to stitch her ever-growing cloak."},
+	{"id": "orc_brute", "name": "Morgath", "title": "the Orc Brute",
+		"model": "Barbarian", "scale": 1.6, "hp": 860.0, "damage": 31.0, "xp": 320,
+		"tint": Color(0.35, 0.55, 0.28), "accent": Color(0.95, 0.7, 0.3),
+		"lore": "Morgath leads the goblin packs that raid the forest clearings."},
+	{"id": "ice_lich", "name": "Frostmere", "title": "the Ice Lich",
+		"model": "Mage", "scale": 1.35, "hp": 620.0, "damage": 28.0, "xp": 340,
+		"tint": Color(0.65, 0.82, 0.95), "accent": Color(0.6, 0.95, 1.0),
+		"lore": "Frostmere froze his own heart to stop it breaking a second time."},
+	{"id": "tree_ent", "name": "Elderbark", "title": "the Giant Tree-Ent",
+		"model": "code", "scale": 1.9, "hp": 980.0, "damage": 33.0, "xp": 380,
+		"tint": Color(0.36, 0.25, 0.16), "accent": Color(0.98, 0.8, 0.35),
+		"lore": "Elderbark slept beside the World-Tree for a thousand years. He is awake now."},
+	{"id": "gargoyle", "name": "Stonewing", "title": "the Gargoyle of the Spire",
+		"model": "Barbarian", "scale": 1.45, "hp": 720.0, "damage": 29.0, "xp": 330,
+		"tint": Color(0.42, 0.42, 0.48), "accent": Color(1.0, 0.75, 0.3),
+		"lore": "Stonewing guarded Aurelion's spire so long the stone forgot he was alive."},
+	{"id": "lava_knight", "name": "Cindermaw", "title": "the Knight of the Molten Core",
+		"model": "Knight", "scale": 1.4, "hp": 760.0, "damage": 28.0, "xp": 320,
+		"tint": Color(0.12, 0.1, 0.12), "accent": Color(1.0, 0.42, 0.1),
+		"lore": "Cindermaw tried to burn Millbrook's bridge; the river rose, and he has smouldered ever since."},
+]
+
+# ---- Animals ----------------------------------------------------------------
+const ANIMAL_DATA := [
+	{"species": "Deer", "hp": 30.0, "xp": 14, "hostile": false, "speed": 4.6,
+		"body": Color(0.62, 0.44, 0.3), "scale": 0.80},
+	{"species": "Boar", "hp": 46.0, "xp": 18, "hostile": false, "speed": 4.0,
+		"body": Color(0.4, 0.32, 0.28), "scale": 0.61},
+	{"species": "Wolf", "hp": 52.0, "xp": 24, "hostile": true, "speed": 5.2,
+		"body": Color(0.45, 0.46, 0.5), "scale": 0.54},
+	{"species": "Fox", "hp": 24.0, "xp": 16, "hostile": false, "speed": 5.4,
+		"body": Color(0.85, 0.45, 0.18), "scale": 0.29},
+	{"species": "Rabbit", "hp": 14.0, "xp": 9, "hostile": false, "speed": 4.8,
+		"body": Color(0.82, 0.8, 0.78), "scale": 0.21},
+	{"species": "Sky Finch", "hp": 10.0, "xp": 11, "hostile": false, "speed": 6.5,
+		"body": Color(0.4, 0.65, 0.95), "scale": 0.4, "bird": true},
+]

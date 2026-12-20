@@ -72,10 +72,12 @@ Open `project.godot` in Godot 4 and press F5. Create your climber
 - **Floor 2 — Amber Wilds** (full zone): savanna/canyon with Canyon Rest +
   Acacia Camp settlements, a 6-quest chain, hyenas/lions/gazelles, Sahra
   the Dust-Crowned on the gate road, and Ambermaw, the Canyon King as
-  Floor Boss. **Floor 3 — Frostreach** (theme preview): frozen lake, snow
-  pines, aurora, frost fauna, preview quests and Sleetmother as preview
-  boss. Return portals step down one floor. See `docs/FLOORS-2-3.md`.
-- 15 named villains/mini-bosses with intro banners, unique abilities and
+  Floor Boss. **Floor 3 — Frostreach** (full zone): frozen lake, snow
+  pines, aurora, Lookout + Cairnkeeper camps, a 6-quest chain, frost
+  fauna and Sleetmother, Warden of Frostreach as Floor Boss. Return
+  portals step down one floor. See `docs/FLOORS-2-3.md`.
+- 17 named villains/mini-bosses with intro banners, telegraphed unique
+  abilities, loot tables and
   enrage; animals (deer, boar, wolf, fox, rabbit, sky finch) you can pet
   for XP or hunt for meat/hide; goblin packs in forest clearings.
 

@@ -107,8 +107,8 @@ const THEMES: Dictionary = {
 		"ambience": "amb_wind (dry) / distant kestrel",
 	},
 	3: {
-		"floor": 3, "name": "Frostreach", "status": "preview",
-		"epithet": "Frozen lake and snow pine under the aurora (theme preview)",
+		"floor": 3, "name": "Frostreach", "status": "live",
+		"epithet": "Frozen lake and snow pine under the aurora",
 		"biome": "snow_pine",
 		"palette": {
 			"ground": Color(0.88, 0.91, 0.96), "tree": Color(0.16, 0.34, 0.30),
@@ -137,18 +137,19 @@ const THEMES: Dictionary = {
 		"climate": {"temp_c": Vector2(-14.0, 2.0), "humidity": 0.40,
 			"rainfall": "snow, frequent light falls",
 			"wind_ms": Vector2(3.0, 11.0),
-			"notes": "Preview floor: cold deepens with altitude; aurora most clear nights."},
-		"settlements": ["(preview) Frostreach Lookout Camp"],
+			"notes": "Cold deepens with altitude; aurora most clear nights."},
+		"settlements": ["Lookout Camp", "Cairnkeeper Camp"],
 		"landmarks": ["Labyrinth Tower (snow head)", "Frozen Lake",
-			"Frozen Falls", "Sleetmother's Arena (preview)"],
+			"Frozen Falls", "Aurora Cairns", "The Crystal Choir",
+			"Sleetmother's Arena"],
 		"hazards": ["world-edge fall", "thin ice", "frost wolves", "whiteout"],
 		"ambience": "amb_wind (cold) / distant owl",
 	},
 }
 
 
-## Theme dict for a floor. Floors above 3 reuse the Floor 3 preview shape
-## with a shifted palette so the coordinator never gets an empty dict; the
+## Theme dict for a floor. Floors above 3 reuse the Floor 3 shape with a
+## shifted palette so the coordinator never gets an empty dict; their
 ## "status" stays "preview" until a real theme is authored.
 static func theme_for_floor(floor_num: int) -> Dictionary:
 	var n := maxi(1, floor_num)
@@ -156,6 +157,7 @@ static func theme_for_floor(floor_num: int) -> Dictionary:
 		return (THEMES[n] as Dictionary).duplicate(true)
 	var theme: Dictionary = (THEMES[3] as Dictionary).duplicate(true)
 	theme.floor = n
+	theme.status = "preview"
 	theme.name = "Uncharted Floor %d" % n
 	theme.epithet = "Preview palette — theme not yet authored"
 	var shift := float(n - 3) * 0.07
