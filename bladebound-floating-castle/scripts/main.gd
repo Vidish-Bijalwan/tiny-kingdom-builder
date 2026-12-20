@@ -12817,8 +12817,8 @@ func _update_day_night(delta: float) -> void:
 		sun_light.light_color = noon_col.lerp(morning_col, morning_f * 0.8) \
 			.lerp(dusk_col, dusk_f * 0.85)
 		sun_light.shadow_enabled = _quality_shadow_allowed \
-			and elevation > 0.14  # priority fix: grazing-sun acne grid
-		sun_light.shadow_opacity = 0.82 * smoothstep(0.14, 0.38, elevation)  # fade acne-prone grazing shadows
+			and elevation > 0.32  # dusk 17:27 elev~0.145: acne stripes, shadows off
+		sun_light.shadow_opacity = 0.82 * smoothstep(0.32, 0.50, elevation)  # fade acne-prone grazing shadows
 	if moon_light:
 		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
 		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.42 \

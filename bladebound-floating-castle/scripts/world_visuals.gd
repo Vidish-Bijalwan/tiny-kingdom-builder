@@ -49,9 +49,9 @@ const SHADOW_SPLIT_1 := 0.32  # kept set for a one-line PSSM revert
 static func configure_sun_shadow(sun: DirectionalLight3D) -> void:
 	if sun == null:
 		return
-	sun.shadow_bias = 0.10  # priority fix: white-grid acne
-	sun.shadow_normal_bias = 1.5
-	sun.shadow_blur = 1.6  # was 2.3: blur smeared acne into grid bands
+	sun.shadow_bias = 0.12  # priority fix: white-grid acne
+	sun.shadow_normal_bias = 2.4
+	sun.shadow_blur = 1.2  # was 2.3: blur smeared acne into grid bands
 	sun.directional_shadow_mode = \
 		DirectionalLight3D.SHADOW_ORTHOGONAL
 	sun.directional_shadow_max_distance = SHADOW_MAX_DIST
