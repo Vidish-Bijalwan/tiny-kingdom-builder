@@ -19,11 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Third-party assets note: models, textures, fonts, music and sound effects in
-this repository that come from third parties keep their own licences (mostly
-CC0, some CC-BY, OFL fonts). See ASSETS.md and the CREDITS files inside the
-asset folders. The MIT licence above covers this project's own code and
-original content; it does not relicense third-party assets.
