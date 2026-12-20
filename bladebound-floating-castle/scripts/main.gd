@@ -2359,8 +2359,8 @@ func _generate_chunk(coord: Vector2i) -> void:
 			var lp2: Vector3 = wp - centre + Vector3(0, 0.25, 0)
 			var rs := rng.randf_range(0.5, 1.6)
 			rock_tf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(rs, rs * 0.7, rs)), lp2))
-			if rs > 0.9:
-				chunk.colliders.append({"pos": wp, "radius": 0.8 * rs})
+			chunk.colliders.append({"pos": wp, "radius": 0.9 * rs,
+				"top": wp.y + 0.25 + 0.63 * rs})
 		for wp in (pts.tufts if layers.tuft else []):
 			var gs := rng.randf_range(0.7, 1.6) * Terrain.SA.scale_factor(
 				Terrain.aspect_lushness_at(wp.x, wp.z), 0.28)
@@ -10416,6 +10416,21 @@ func _move_player_swept(step: Vector3) -> void:
 		_resolve_collisions(player, SC.BODY_RADIUS)
 
 
+## Highest walkable top (rock/boulder) under pos within step-up/fall
+## reach, else -INF. Fixes sinking inside rocks: ground = terrain
+## only meant feet went to terrain through the rock mesh.
+func _support_top(pos: Vector3) -> float:
+	var best := -1e9
+	for collider in _nearby_colliders(pos, 4.0):
+		if not collider.has("top"):
+			continue
+		var off: Vector3 = pos - collider.pos
+		off.y = 0
+		if off.length() < float(collider.radius) * 0.92:
+			best = maxf(best, float(collider.top))
+	return best
+
+
 func _resolve_collisions(node: Node3D, body_radius: float) -> void:
 	var nearby := _nearby_colliders(node.position)
 	for pass_index in 4:
@@ -10437,6 +10452,8 @@ func _resolve_collisions_once(node: Node3D, body_radius: float,
 					and str(climbing.id) == str(collider.climb_id))
 				or player.position.y > collider.pos.y + 1.6):
 			continue  # Lane T3: attached to / above this climb face
+		if collider.has("top") and node.position.y >= float(collider.top) - 0.55:
+			continue  # standing/stepping on top, not inside it
 		var cand_offset: Vector3 = node.position - collider.pos
 		cand_offset.y = 0
 		var cand_min_dist: float = collider.radius + body_radius
@@ -10636,6 +10653,10 @@ func _update_player(delta: float) -> void:
 	_smoothed_speed = lerpf(_smoothed_speed, speed_now, 1.0 - exp(-7.0 * delta))
 	# Jump (Space) with gravity on terrain / house floor.
 	var ground_y: float = dungeon.floor_y_at(player.position) if dungeon and dungeon.active else (SC.HOUSE_FLOOR_Y if not inside_house.is_empty() else Terrain.ground_height(player.position.x, player.position.z, player.position.y))
+	if inside_house.is_empty() and not (dungeon and dungeon.active):
+		var sup := _support_top(player.position)
+		if sup > ground_y and (sup - player.position.y <= 0.55 or not grounded):
+			ground_y = sup
 	if swimming and Input.is_key_pressed(KEY_SPACE) and not mounted:
 		if submerged:
 			submerged = false  # surface for air

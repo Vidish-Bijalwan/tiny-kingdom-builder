@@ -347,7 +347,8 @@ static func boulder(parent: Node, pos: Vector3, size: Vector3,
 		maxf(size.x, size.z) * 0.55, 26, height_fn, xfs)
 	_grass_mm(parent, xfs)
 	return {"pos": Vector3(pos.x, ground, pos.z),
-		"radius": maxf(size.x, size.z) * 0.44}
+		"radius": maxf(size.x, size.z) * 0.44,
+		"top": ground + size.y * 0.95}
 
 
 ## Stepped mesa cliff + base grass + sparse tufts on the white top rim.
@@ -371,7 +372,8 @@ static func mesa(parent: Node, pos: Vector3, size: Vector3,
 			Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s), p))
 	_grass_mm(parent, xfs)
 	return {"pos": Vector3(pos.x, ground, pos.z),
-		"radius": maxf(size.x, size.z) * 0.50}
+		"radius": maxf(size.x, size.z) * 0.50,
+		"top": ground + size.y * 0.97}
 
 
 ## Reel composition: one hero boulder, satellites shrinking outward,
@@ -400,9 +402,8 @@ static func cluster(parent: Node, centre: Vector3, count: int = 7,
 			rng.randf() * TAU, "ReelBoulder")
 		_grass_xf(rng, Vector3(p.x, ground, p.z), w * 0.55,
 			22 if i == 0 else 12, height_fn, xfs)
-		if w > 1.6:
-			colliders.append({"pos": Vector3(p.x, ground, p.z),
-				"radius": w * 0.44})
+		colliders.append({"pos": Vector3(p.x, ground, p.z),
+			"radius": w * 0.44, "top": ground + size.y * 0.95})
 	_grass_mm(root, xfs)
 	return colliders
 
@@ -446,9 +447,8 @@ static func scatter(parent: Node, centre: Vector3, radius: float,
 			Vector3(p.x, ground - size.y * 0.05, p.z)))
 		_grass_xf(rng, Vector3(p.x, ground, p.z), w * 0.55, 10,
 			height_fn, xfs)
-		if w > 1.8:
-			colliders.append({"pos": Vector3(p.x, ground, p.z),
-				"radius": w * 0.44})
+		colliders.append({"pos": Vector3(p.x, ground, p.z),
+			"radius": w * 0.44, "top": ground + size.y * 0.95})
 	for variant in per:
 		var list: Array = per[variant]
 		var mm := MultiMesh.new()
