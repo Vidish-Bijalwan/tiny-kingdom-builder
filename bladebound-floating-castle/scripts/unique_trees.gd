@@ -1,5 +1,9 @@
 extends RefCounted
 ## UniqueTrees — every tree unique, like real life (Vidish, 20 Dec 2026).
+## Reel restyle (20 Dec): umbrella/bonsai canopy wider than tall — 4-5
+## flattened foliage pads with air gaps, jagged pointed leaf tufts, lime
+## top / vivid mid / deep-teal underside, smooth honey-tan Y-fork trunk
+## bare for the lower ~40%, root flare, no outlines, no bark detail.
 ##
 ##   const UT = preload("res://scripts/unique_trees.gd")
 ##   var colliders: Array = UT.scatter_unique_forest(self, Vector3.ZERO,
@@ -30,21 +34,24 @@ extends RefCounted
 ## Colliders are returned as {"pos", "radius"} dicts, same contract as
 ## world_visuals.scatter_forest / external_assets.scatter_nature.
 
+const SA = preload("res://scripts/slope_aspect.gd")
+
 const SPECIES := ["oak", "pine", "birch", "willow", "ancient", "dead"]
 const AGES := ["sapling", "mature", "ancient", "dead"]
 
 ## Canopy radius of each unit-height base mesh (fraction of height), and
 ## the canopy-diameter/height ratio used to derive instance XZ scale.
-const CANOPY_R := {"oak": 0.40, "pine": 0.21, "birch": 0.30,
-	"willow": 0.36, "ancient": 0.46, "dead": 0.30}
-const WIDTH_RATIO := {"oak": 0.78, "pine": 0.44, "birch": 0.52,
-	"willow": 0.82, "ancient": 0.98, "dead": 0.62}
+const CANOPY_R := {"oak": 0.57, "pine": 0.44, "birch": 0.48,
+	"willow": 0.62, "ancient": 0.66, "dead": 0.30}
+const WIDTH_RATIO := {"oak": 1.38, "pine": 1.44, "birch": 1.42,
+	"willow": 1.50, "ancient": 1.62, "dead": 0.62}
 ## How strongly each species reacts to season (autumn colour / winter bare).
 const SEASON_SUSC := {"oak": 0.78, "pine": 0.12, "birch": 0.92,
 	"willow": 0.66, "ancient": 0.5, "dead": 0.0}
-const BARK_COL := {"oak": Color(0.36, 0.26, 0.18), "pine": Color(0.34, 0.23, 0.16),
-	"birch": Color(0.83, 0.81, 0.75), "willow": Color(0.38, 0.30, 0.20),
-	"ancient": Color(0.30, 0.22, 0.15), "dead": Color(0.55, 0.52, 0.48)}
+## Smooth warm honey-tan bark (reel); only value varies per species.
+const BARK_COL := {"oak": Color(0.76, 0.55, 0.34), "pine": Color(0.70, 0.48, 0.30),
+	"birch": Color(0.84, 0.65, 0.43), "willow": Color(0.72, 0.50, 0.30),
+	"ancient": Color(0.68, 0.46, 0.28), "dead": Color(0.58, 0.48, 0.38)}
 ## Mature height range (m) per species; age scales it.
 const HEIGHT_RANGE := {"oak": Vector2(6.5, 10.5), "pine": Vector2(8.0, 13.0),
 	"birch": Vector2(6.0, 9.5), "willow": Vector2(5.5, 8.5),
@@ -189,8 +196,8 @@ static func set_season(season: String) -> void:
 	# seasonal susceptibility, so pine stays green while birch turns/bare.
 	match _season:
 		"spring":
-			m.set_shader_parameter("u_leaf_a", Color(0.11, 0.28, 0.09))
-			m.set_shader_parameter("u_leaf_b", Color(0.34, 0.52, 0.17))
+			m.set_shader_parameter("u_leaf_a", Color(0.05, 0.36, 0.30))
+			m.set_shader_parameter("u_leaf_b", Color(0.46, 0.88, 0.24))
 			m.set_shader_parameter("u_autumn_amt", 0.0)
 			m.set_shader_parameter("u_snow_amt", 0.0)
 			m.set_shader_parameter("u_bare_amt", 0.10)
@@ -201,14 +208,14 @@ static func set_season(season: String) -> void:
 			m.set_shader_parameter("u_snow_amt", 0.0)
 			m.set_shader_parameter("u_bare_amt", 0.16)
 		"winter":
-			m.set_shader_parameter("u_leaf_a", Color(0.09, 0.19, 0.10))
-			m.set_shader_parameter("u_leaf_b", Color(0.17, 0.28, 0.14))
+			m.set_shader_parameter("u_leaf_a", Color(0.04, 0.24, 0.24))
+			m.set_shader_parameter("u_leaf_b", Color(0.30, 0.48, 0.22))
 			m.set_shader_parameter("u_autumn_amt", 0.12)
 			m.set_shader_parameter("u_snow_amt", 0.78)
 			m.set_shader_parameter("u_bare_amt", 0.58)
 		_:  # summer
-			m.set_shader_parameter("u_leaf_a", Color(0.06, 0.21, 0.07))
-			m.set_shader_parameter("u_leaf_b", Color(0.19, 0.37, 0.11))
+			m.set_shader_parameter("u_leaf_a", Color(0.05, 0.39, 0.34))
+			m.set_shader_parameter("u_leaf_b", Color(0.33, 0.75, 0.19))
 			m.set_shader_parameter("u_autumn_amt", 0.0)
 			m.set_shader_parameter("u_snow_amt", 0.0)
 			m.set_shader_parameter("u_bare_amt", 0.0)
@@ -281,6 +288,14 @@ static func scatter_unique_forest(parent: Node, centre: Vector3,
 				break
 		if too_close:
 			continue
+		# Slope aspect: living trees thin out on sun-baked south
+		# faces (placement shifts to shaded north faces); dead snags
+		# do the opposite. Flat/authored ground stays neutral.
+		var lush := SA.lushness_at(height_fn, pos.x, pos.z)
+		var keep := SA.keep_probability(lush, 0.65) \
+			if p["species"] != "dead" else 1.0 - 0.35 * maxf(lush, 0.0)
+		if rng.randf() > keep:
+			continue
 		pos.y = (float(height_fn.call(pos.x, pos.z)) if height_fn.is_valid()
 			else centre.y) - 0.06
 		placed.append(pos)
@@ -291,7 +306,11 @@ static func scatter_unique_forest(parent: Node, centre: Vector3,
 		variants_used[int(p["variant_id"])] = true
 		# Instance transform: lean about the axis facing lean_dir, yaw,
 		# non-uniform scale (unit-height mesh -> world height / canopy).
-		var h := float(p["height"])
+		# North-face trees grow larger, south-face trees stunted
+		# (applied to the instance, not params: uniqueness intact).
+		var aspect_sc := SA.scale_factor(lush, 0.20) \
+			if p["species"] != "dead" else 1.0
+		var h := float(p["height"]) * aspect_sc
 		var w := h * float(p["width_ratio"]) * float(p["canopy_scale"]) \
 			* 0.5 / float(CANOPY_R[p["species"]])
 		var lean_axis := Vector3(sin(float(p["lean_dir"])), 0,
@@ -305,13 +324,19 @@ static func scatter_unique_forest(parent: Node, centre: Vector3,
 				"species": p["species"], "variant": int(p["base_variant"])}
 		per_mesh[key]["xf"].append(Transform3D(basis, pos))
 		var v := float(p["value"])
-		per_mesh[key]["col"].append(Color(v * (1.0 + float(p["warm"])), v,
-			v * (1.0 - float(p["warm"]))))
+		per_mesh[key]["col"].append(SA.tint(
+			Color(v * (1.0 + float(p["warm"])), v,
+				v * (1.0 - float(p["warm"]))),
+			# 0.55: instance colour also tints bark; full-strength
+			# dry tint turned south-face trunks orange.
+			lush * 0.55 if p["species"] != "dead" else 0.0))
 		# Custom data: x morph seed, y moss/vine, z damage, w season susc.
 		# Hue shift rides in the seed's fractional neighbourhood via a
 		# second hash in-shader; seed01 already encodes it uniquely.
 		per_mesh[key]["custom"].append(Color(float(p["seed01"]),
-			float(p["moss"]), float(p["damage"]), float(p["season_susc"])))
+			clampf(float(p["moss"]) + 0.30 * maxf(lush, 0.0)
+				- 0.20 * maxf(-lush, 0.0), 0.0, 1.0),
+			float(p["damage"]), float(p["season_susc"])))
 	# Detailed set (<=12 draws) + simplified LOD set (<=6), range-swapped.
 	var detailed_draws := 0
 	var lod_draws := 0
@@ -519,6 +544,80 @@ class Builder:
 					p.z * radii.z))
 			tri(vs[0], vs[1], vs[2], col, 1.0, blob_id)
 
+	## Flattened foliage pad (reel): jagged star rim, pointed tuft spikes
+	## around the edge and on top, flat underside. Colour gradient
+	## (lime top / vivid mid / deep teal under) is done in the shader
+	## from the face normal, so pads need no vertex-colour work.
+	func pad(centre: Vector3, radii: Vector3, yaw: float, col: Color,
+			blob_id: float, rng: RandomNumberGenerator, tufts: bool = true) -> void:
+		var n := 12
+		var upper: Array = []
+		var lower: Array = []
+		for i in n:
+			var a := yaw + TAU * float(i) / float(n)
+			# Alternating long/short rim vertices = jagged pointed edge.
+			var jag := rng.randf_range(1.02, 1.18) if i % 2 == 0 \
+				else rng.randf_range(0.78, 0.92)
+			var dir := Vector3(cos(a), 0, sin(a))
+			upper.append(centre + Vector3(dir.x * radii.x * jag,
+				radii.y * rng.randf_range(0.18, 0.52), dir.z * radii.z * jag))
+			lower.append(centre + Vector3(dir.x * radii.x * jag * 0.86,
+				-radii.y * rng.randf_range(0.5, 0.85),
+				dir.z * radii.z * jag * 0.86))
+		var inner: Array = []
+		for i in n:
+			var a2 := yaw + TAU * (float(i) + 0.5) / float(n)
+			var rr2 := rng.randf_range(0.42, 0.56)
+			inner.append(centre + Vector3(cos(a2) * radii.x * rr2,
+				radii.y * rng.randf_range(0.62, 0.85),
+				sin(a2) * radii.z * rr2))
+		var top_c := centre + Vector3(0, radii.y, 0)
+		var bot_c := centre + Vector3(0, -radii.y * 0.95, 0)
+		for i in n:
+			var j := (i + 1) % n
+			tri(top_c, inner[j], inner[i], col, 1.0, blob_id)
+			quad(inner[i], inner[j], upper[j], upper[i], col, 1.0, blob_id)
+			quad(upper[i], upper[j], lower[j], lower[i], col, 1.0, blob_id)
+			tri(bot_c, lower[i], lower[j], col, 1.0, blob_id)
+		if not tufts:
+			return
+		# Pointed leaf tufts: small closed tetra spikes on the rim,
+		# alternating tilt up/down so the silhouette stays spiky.
+		for i in n:
+			var a := yaw + TAU * float(i) / float(n)
+			var dir := Vector3(cos(a), 0, sin(a))
+			var tang := Vector3(-sin(a), 0, cos(a))
+			var base: Vector3 = upper[i].lerp(lower[i], 0.4)
+			var w := radii.x * 0.21
+			var lft := base - tang * w + Vector3(0, radii.y * 0.3, 0)
+			var rgt := base + tang * w + Vector3(0, radii.y * 0.3, 0)
+			var inn := base - dir * radii.x * 0.30 + Vector3(0, radii.y * 0.9, 0)
+			var tilt := rng.randf_range(0.5, 1.3) if i % 2 == 0 \
+				else rng.randf_range(-0.55, -0.1)
+			var tip := base + dir * radii.x * rng.randf_range(0.15, 0.26) \
+				+ Vector3(0, radii.y * tilt, 0)
+			tri(lft, rgt, tip, col, 1.0, blob_id)
+			tri(rgt, inn, tip, col, 1.0, blob_id)
+			tri(inn, lft, tip, col, 1.0, blob_id)
+		# A few upright tufts on the pad top (lime highlights).
+		for i in 3:
+			var a := rng.randf() * TAU
+			var rr := rng.randf_range(0.25, 0.7)
+			var c := centre + Vector3(cos(a) * radii.x * rr, radii.y * 0.75,
+				sin(a) * radii.z * rr)
+			var w2 := radii.x * 0.13
+			var tip2 := c + Vector3(rng.randf_range(-0.3, 0.3) * w2,
+				radii.y * rng.randf_range(0.55, 0.95),
+				rng.randf_range(-0.3, 0.3) * w2)
+			tri(c + Vector3(-w2, 0, 0), c + Vector3(w2, 0, 0), tip2,
+				col, 1.0, blob_id)
+			tri(c + Vector3(w2, 0, 0), c + Vector3(0, 0, -w2), tip2,
+				col, 1.0, blob_id)
+			tri(c + Vector3(0, 0, -w2), c + Vector3(-w2, 0, 0), tip2,
+				col, 1.0, blob_id)
+			tri(c + Vector3(-w2, 0, 0), c + Vector3(0, 0, w2), tip2,
+				col, 1.0, blob_id)
+
 	## Pine tier: jittered cone with an underside skirt (never see-through).
 	func cone_tier(apex: Vector3, radius: float, drop: float, sides: int,
 			col: Color, blob_id: float, rng: RandomNumberGenerator) -> void:
@@ -562,15 +661,15 @@ static func base_mesh(species: String, variant: int) -> Mesh:
 	var leaf := Color(0.9, 0.95, 0.88)  # value only; hue comes from shader
 	match species:
 		"oak":
-			_broadleaf(b, rng, bark, leaf, 0.035, 7, 0.34, 0.76, 0.125)
+			_umbrella(b, rng, bark, leaf, 0.040, 5, 0.34, 0.86, 0.23)
 		"birch":
-			_broadleaf(b, rng, bark, leaf, 0.021, 6, 0.23, 0.78, 0.115)
+			_umbrella(b, rng, bark, leaf, 0.027, 4, 0.29, 0.88, 0.20)
 		"willow":
-			_willow(b, rng, bark, leaf)
+			_umbrella(b, rng, bark, leaf, 0.044, 5, 0.38, 0.84, 0.24)
 		"ancient":
-			_ancient(b, rng, bark, leaf)
-		"pine":
-			_pine(b, rng, bark, leaf)
+			_umbrella(b, rng, bark, leaf, 0.058, 5, 0.40, 0.85, 0.26)
+		"pine":  # stone-pine umbrella: taller, narrower pads
+			_umbrella(b, rng, bark, leaf, 0.032, 4, 0.26, 0.90, 0.19)
 		"dead":
 			_dead(b, rng, bark)
 	var mesh := b.build()
@@ -589,20 +688,25 @@ static func lod_mesh(species: String) -> Mesh:
 	var b := Builder.new()
 	var bark: Color = BARK_COL[species]
 	var leaf := Color(0.9, 0.95, 0.88)
-	b.tube([Vector3(0, -0.02, 0), Vector3(0, 0.55, 0)],
-		[0.05, 0.028], 5, bark, 0.0, 0.0)
-	if species == "pine":
-		b.cone_tier(Vector3(0, 1.0, 0), 0.20, 0.42, 7, leaf, 0.0, rng)
-		b.cone_tier(Vector3(0, 0.72, 0), 0.27, 0.34, 7, leaf, 1.0, rng)
-	elif species == "dead":
+	b.tube([Vector3(0, -0.02, 0), Vector3(0, 0.42, 0)],
+		[0.055, 0.034], 5, bark, 0.0, 0.0)
+	if species == "dead":
 		for i in 4:
 			var a := rng.randf() * TAU
-			b.tube([Vector3(0, 0.55, 0),
-				Vector3(cos(a) * 0.22, 0.85, sin(a) * 0.22)],
-				[0.02, 0.006], 4, bark, 0.0, float(i))
+			b.tube([Vector3(0, 0.42, 0),
+				Vector3(cos(a) * 0.26, 0.88, sin(a) * 0.26)],
+				[0.022, 0.006], 4, bark, 0.0, float(i))
 	else:
 		var r := float(CANOPY_R[species])
-		b.blob(Vector3(0, 0.74, 0), Vector3(r, 0.27, r), leaf, 0.0, rng, 0)
+		b.tube([Vector3(0, 0.42, 0), Vector3(r * 0.4, 0.78, 0)],
+			[0.03, 0.012], 4, bark, 0.0, 0.0)
+		b.tube([Vector3(0, 0.42, 0), Vector3(-r * 0.45, 0.66, r * 0.2)],
+			[0.03, 0.012], 4, bark, 0.0, 1.0)
+		b.pad(Vector3(r * 0.18, 0.86, 0), Vector3(r * 0.82, 0.075, r * 0.74),
+			rng.randf() * TAU, leaf, 0.0, rng, false)
+		b.pad(Vector3(-r * 0.42, 0.70, r * 0.18),
+			Vector3(r * 0.55, 0.06, r * 0.5), rng.randf() * TAU, leaf,
+			1.0, rng, false)
 	var mesh := b.build()
 	mesh.surface_set_material(0, material())
 	_mesh_cache[key] = mesh
@@ -628,120 +732,79 @@ static func _trunk(b: Builder, rng: RandomNumberGenerator, bark: Color,
 	return pts[2]
 
 
-static func _broadleaf(b: Builder, rng: RandomNumberGenerator, bark: Color,
-		leaf: Color, trunk_r: float, blob_count: int, spread: float,
-		crown_y: float, blob_r: float) -> void:
-	var top := _trunk(b, rng, bark, trunk_r, crown_y - 0.12,
-		rng.randf_range(0.01, 0.045))
-	for i in blob_count:
-		var a := TAU * float(i) / float(blob_count) + rng.randf_range(-0.5, 0.5)
-		var dist := spread * rng.randf_range(0.45, 1.0) if i > 0 else 0.0
-		var centre := Vector3(top.x + cos(a) * dist,
-			crown_y + rng.randf_range(-0.07, 0.13) + (0.08 if i == 0 else 0.0),
-			top.z + sin(a) * dist)
-		if i > 0:
-			var mid := top.lerp(centre, 0.55) + Vector3(0, 0.03, 0)
-			b.tube([top, mid, top.lerp(centre, 0.82)],
-				[trunk_r * 0.46, trunk_r * 0.28, trunk_r * 0.12], 5, bark,
-				0.0, float(i))
-		var r := blob_r * rng.randf_range(0.8, 1.25)
-		b.blob(centre, Vector3(r, r * rng.randf_range(0.72, 0.95), r),
-			leaf, float(i), rng)
-		# Fractal canopy (reelB): 2 satellite sub-blobs per main blob
-		# (subdiv 0 = 20 tris) break the smooth lollipop silhouette.
-		for sat in 2:
-			var sa := rng.randf() * TAU
-			var sr := r * rng.randf_range(0.38, 0.55)
-			var sc := centre + Vector3(cos(sa) * r * 0.78,
-				rng.randf_range(-0.35, 0.55) * r, sin(sa) * r * 0.78)
-			b.blob(sc, Vector3(sr, sr * 0.8, sr), leaf, float(i), rng, 0)
-
-
-static func _willow(b: Builder, rng: RandomNumberGenerator, bark: Color,
-		leaf: Color) -> void:
-	var top := _trunk(b, rng, bark, 0.042, 0.52, rng.randf_range(0.04, 0.09))
-	var vine_col := Color(0.45, 0.58, 0.38)
-	for i in 6:
-		var a := TAU * float(i) / 6.0 + rng.randf_range(-0.4, 0.4)
-		var dist := 0.20 * rng.randf_range(0.4, 1.0) if i > 0 else 0.0
-		var centre := Vector3(top.x + cos(a) * dist,
-			0.74 + rng.randf_range(-0.05, 0.09), top.z + sin(a) * dist)
-		if i > 0:
-			b.tube([top, centre], [0.02, 0.008], 5, bark, 0.0, float(i))
-		var r := 0.145 * rng.randf_range(0.85, 1.2)
-		b.blob(centre, Vector3(r, r * 1.25, r), leaf, float(i), rng)
-	# Hanging vine strands from the canopy rim (part 0.5, moss-tinted).
-	for i in 14:
-		var a := rng.randf() * TAU
-		var rr := rng.randf_range(0.16, 0.32)
-		var start := Vector3(top.x + cos(a) * rr, rng.randf_range(0.62, 0.8),
-			top.z + sin(a) * rr)
-		var len_v := rng.randf_range(0.13, 0.29)
-		b.tube([start, start + Vector3(rng.randf_range(-0.02, 0.02),
-			-len_v * 0.55, rng.randf_range(-0.02, 0.02)),
-			start + Vector3(rng.randf_range(-0.04, 0.04), -len_v,
-			rng.randf_range(-0.04, 0.04))],
-			[0.0032, 0.0022, 0.0008], 3, vine_col, 0.5, float(i))
-
-
-static func _ancient(b: Builder, rng: RandomNumberGenerator, bark: Color,
-		leaf: Color) -> void:
-	var top := _trunk(b, rng, bark, 0.085, 0.5, rng.randf_range(0.03, 0.08))
-	for i in 7:
-		var a := TAU * float(i) / 7.0 + rng.randf_range(-0.45, 0.45)
-		var dist := 0.30 * rng.randf_range(0.5, 1.05) if i > 0 else 0.0
-		var centre := Vector3(top.x + cos(a) * dist,
-			0.76 + rng.randf_range(-0.06, 0.1), top.z + sin(a) * dist)
-		if i > 0:
-			var mid := top.lerp(centre, 0.5) + Vector3(
-				rng.randf_range(-0.04, 0.04), 0.05, rng.randf_range(-0.04, 0.04))
-			b.tube([top, mid, centre], [0.038, 0.026, 0.011], 6, bark,
-				0.0, float(i))
-		var r := 0.165 * rng.randf_range(0.85, 1.3)
-		b.blob(centre, Vector3(r, r * 0.68, r), leaf, float(i), rng)
-		for sat in 2:  # reelB fractal sub-canopy
-			var sa := rng.randf() * TAU
-			var sr := r * rng.randf_range(0.36, 0.52)
-			b.blob(centre + Vector3(cos(sa) * r * 0.82,
-				rng.randf_range(-0.3, 0.5) * r, sin(sa) * r * 0.82),
-				Vector3(sr, sr * 0.75, sr), leaf, float(i), rng, 0)
-	# Moss curtains hanging from the big limbs.
-	var moss_col := Color(0.32, 0.46, 0.26)
-	for i in 8:
-		var a := rng.randf() * TAU
-		var rr := rng.randf_range(0.14, 0.34)
-		var start := Vector3(top.x + cos(a) * rr, rng.randf_range(0.6, 0.76),
-			top.z + sin(a) * rr)
-		b.tube([start, start + Vector3(0, -rng.randf_range(0.12, 0.26), 0)],
-			[0.004, 0.0012], 3, moss_col, 0.5, float(i))
-
-
-static func _pine(b: Builder, rng: RandomNumberGenerator, bark: Color,
-		leaf: Color) -> void:
-	var top := _trunk(b, rng, bark, 0.03, 0.92, rng.randf_range(0.0, 0.02))
-	var tiers := rng.randi_range(4, 5)
-	for i in tiers:
-		var f := float(i) / float(tiers - 1)
-		var apex_y := lerpf(0.50, 1.0, f)
-		var radius := lerpf(0.195, 0.05, f) * rng.randf_range(0.9, 1.1)
-		b.cone_tier(Vector3(top.x * f, apex_y, top.z * f), radius,
-			lerpf(0.23, 0.14, f), 9, leaf, float(i), rng)
-	# A few bare stub branches below the lowest tier.
-	for i in 3:
-		var a := rng.randf() * TAU
-		var y := rng.randf_range(0.2, 0.38)
-		b.tube([Vector3(0, y, 0),
-			Vector3(cos(a) * 0.13, y + rng.randf_range(-0.02, 0.05),
-			sin(a) * 0.13)], [0.011, 0.004], 4, bark, 0.0, float(i))
+## Reel umbrella/bonsai tree: smooth honey trunk bare to the Y-fork at
+## ~40% height, 2 thick + thinner limbs to 4-5 flattened pads at staggered
+## heights with air gaps, canopy biased to one side (asymmetric, wider
+## than tall). Pad layout/sizes/lean all come from the seeded rng, and
+## the shader morphs pads per instance on top of that.
+static func _umbrella(b: Builder, rng: RandomNumberGenerator, bark: Color,
+		leaf: Color, trunk_r: float, pad_count: int, spread: float,
+		top_y: float, pad_r: float) -> void:
+	var lean_a := rng.randf() * TAU
+	var lean := Vector2(cos(lean_a), sin(lean_a))
+	var fork := Vector3(lean.x * rng.randf_range(0.01, 0.04), 0.40,
+		lean.y * rng.randf_range(0.01, 0.04))
+	# Bare smooth trunk to the fork + root flare.
+	b.tube([Vector3(0, -0.03, 0),
+		Vector3(fork.x * 0.35, 0.20, fork.z * 0.35), fork],
+		[trunk_r * 1.22, trunk_r * 1.02, trunk_r * 0.80], 8, bark, 0.0, 0.0)
+	var roots := rng.randi_range(5, 6)
+	for i in roots:
+		var a := TAU * float(i) / float(roots) + rng.randf_range(-0.35, 0.35)
+		var rl := trunk_r * rng.randf_range(3.2, 4.6)
+		b.tube([Vector3(0, 0.055, 0),
+			Vector3(cos(a) * rl * 0.55, 0.012, sin(a) * rl * 0.55),
+			Vector3(cos(a) * rl, -0.025, sin(a) * rl)],
+			[trunk_r * 0.62, trunk_r * 0.34, trunk_r * 0.08], 5, bark,
+			0.0, 0.0)
+	# Pad layout: biggest pad high and pushed to the lean side, the rest
+	# stepped down around it with clear vertical air gaps.
+	var pads: Array = []
+	for i in pad_count:
+		var f := float(i) / float(maxi(pad_count - 1, 1))
+		var a: float
+		var dist: float
+		var y: float
+		var r: float
+		if i == 0:
+			a = lean_a + rng.randf_range(-0.4, 0.4)
+			dist = spread * rng.randf_range(0.35, 0.6)
+			y = top_y
+			r = pad_r * rng.randf_range(0.95, 1.12)
+		else:
+			a = lean_a + TAU * float(i) / float(pad_count) \
+				+ rng.randf_range(-0.55, 0.55)
+			dist = spread * rng.randf_range(0.55, 1.0)
+			y = top_y - lerpf(0.12, 0.36, f) * rng.randf_range(0.85, 1.15)
+			r = pad_r * rng.randf_range(0.58, 0.88)
+		y = maxf(y, 0.54)  # lowest pad stays clear of the bare trunk
+		pads.append({"c": Vector3(fork.x + cos(a) * dist, y,
+			fork.z + sin(a) * dist), "r": r})
+	# Limbs: two thick Y arms to the largest pads, thinner to the rest.
+	var order := [0, 1, 2, 3, 4]
+	for i in pad_count:
+		var c: Vector3 = pads[i]["c"]
+		var thick := trunk_r * (0.62 if i < 2 else 0.42)
+		var mid := fork.lerp(c, 0.45) + Vector3(
+			rng.randf_range(-0.02, 0.02), rng.randf_range(-0.01, 0.035),
+			rng.randf_range(-0.02, 0.02))
+		b.tube([fork, mid, c + Vector3(0, -0.035, 0)],
+			[thick, thick * 0.62, thick * 0.30], 6, bark, 0.0, float(i))
+	for i in pad_count:
+		var c: Vector3 = pads[i]["c"]
+		var r: float = pads[i]["r"]
+		b.pad(c, Vector3(r, r * rng.randf_range(0.46, 0.58),
+			r * rng.randf_range(0.82, 1.0)), rng.randf() * TAU, leaf,
+			float(i), rng)
 
 
 static func _dead(b: Builder, rng: RandomNumberGenerator, bark: Color) -> void:
-	var top := _trunk(b, rng, bark, 0.04, 0.62, rng.randf_range(0.02, 0.07))
+	var top := _trunk(b, rng, bark, 0.045, 0.42, rng.randf_range(0.02, 0.07))
 	_branch(b, rng, bark, top, Vector3(rng.randf_range(-0.25, 0.25), 1.0,
 		rng.randf_range(-0.25, 0.25)).normalized(), 0.34, 0.02, 0)
 	for i in rng.randi_range(4, 6):
 		var a := rng.randf() * TAU
-		var from := Vector3(top.x * 0.6, rng.randf_range(0.38, 0.6),
+		var from := Vector3(top.x * 0.6, rng.randf_range(0.30, 0.42),
 			top.z * 0.6)
 		_branch(b, rng, bark, from, Vector3(cos(a) * rng.randf_range(0.6, 1.0),
 			rng.randf_range(0.35, 0.8), sin(a) * rng.randf_range(0.6, 1.0))
@@ -802,14 +865,14 @@ void vertex() {
 		// Canopy asymmetry + vertical stretch: silhouette never repeats.
 		v.x *= 0.82 + hash1(seed * 127.1) * 0.40;
 		v.z *= 0.82 + hash1(seed * 311.7) * 0.40;
-		v.y = 0.70 + (v.y - 0.70) * (0.86 + hash1(seed * 74.7) * 0.34);
+		v.y = 0.72 + (v.y - 0.72) * (0.92 + hash1(seed * 74.7) * 0.18);
 		// Each blob shifts as a whole, seeded by tree + blob id.
 		float ba = hash1(seed * 53.3 + blob * 17.31) * 6.28318;
 		float br = hash1(seed * 29.9 + blob * 41.17) * 0.045;
 		v.xz += vec2(cos(ba), sin(ba)) * br;
 		v.y += (hash1(seed * 67.9 + blob * 23.77) - 0.5) * 0.05;
 		// Droop: outer canopy sags by a per-tree amount.
-		v.y -= length(v.xz) * hash1(seed * 43.1) * 0.16;
+		v.y -= length(v.xz) * hash1(seed * 43.1) * 0.07;
 		// Winter bare: deciduous canopy deflates toward the crown centre.
 		float bare = u_bare_amt * INSTANCE_CUSTOM.w;
 		v = mix(v, vec3(0.0, 0.72, 0.0), bare * 0.72);
@@ -835,9 +898,16 @@ void fragment() {
 	float blob = v_part.y;
 	vec3 albedo;
 	if (part > 0.75) {
-		// Leaf hue: per-tree + per-blob mix across the season palette.
-		float h = clamp(0.18 + hash1(seed * 37.7) * 0.45 + hash1(seed * 13.9 + blob * 11.13) * 0.37, 0.0, 1.0);
-		albedo = mix(u_leaf_a.rgb, u_leaf_b.rgb, h);
+		// Reel gradient by face direction: deep teal underside, vivid
+		// mid-green flanks, lime top; per-tree/blob drift on top.
+		float up = clamp(v_wnormal.y * 0.5 + 0.5, 0.0, 1.0);
+		vec3 mid = mix(u_leaf_a.rgb, u_leaf_b.rgb, 0.48);
+		mid = mix(mid, vec3(0.08, 0.54, 0.25), 0.45);
+		albedo = mix(u_leaf_a.rgb, mid, smoothstep(0.12, 0.55, up));
+		albedo = mix(albedo, u_leaf_b.rgb, smoothstep(0.55, 0.94, up));
+		float h = hash1(seed * 37.7) * 0.16
+			+ hash1(seed * 13.9 + blob * 11.13) * 0.14;
+		albedo *= 0.92 + h;
 		// Autumn patchwork: susceptible trees turn, blob by blob.
 		float turn = clamp(u_autumn_amt * v_custom.w
 			* (0.45 + hash1(seed * 59.3 + blob * 7.77) * 0.9), 0.0, 1.0);
@@ -856,44 +926,18 @@ void fragment() {
 			+ floor(v_local.z * 55.0) * 131.0) * 0.32;
 		sp += hash1(floor(v_local.x * 130.0) + floor(v_local.y * 130.0) * 57.0
 			+ floor(v_local.z * 130.0) * 131.0) * 0.18;
-		albedo *= 0.80 + sp * 0.42;
+		albedo *= 0.88 + sp * 0.24;
 		// Inner-canopy AO: lower / inward faces darker (contact shade).
-		albedo *= 0.82 + 0.18 * clamp(v_wnormal.y * 0.5 + 0.5, 0.0, 1.0);
+		albedo *= 0.94 + 0.06 * clamp(v_wnormal.y * 0.5 + 0.5, 0.0, 1.0);
+		albedo = max(albedo, vec3(0.015, 0.09, 0.07));
 	} else if (part > 0.25) {
 		// Vines / moss curtains: greener where the tree is mossy.
 		albedo = mix(vec3(0.16, 0.13, 0.08), vec3(0.10, 0.28, 0.09),
 			clamp(v_custom.y * 1.4, 0.0, 1.0)) * COLOR.rgb * 1.6;
 	} else {
-		// Bark: baked species colour x instance value, vertical streaks.
-		albedo = COLOR.rgb;
-		float ang = atan(v_local.z, v_local.x);
-		float streak = hash1(floor(ang * 7.0) * 13.7
-			+ floor(v_local.y * 26.0) * 3.1);
-		albedo *= 0.82 + streak * 0.36;
-		// AO cracks (reelB): dark fissure cores between bark plates.
-		float fiss = smoothstep(0.16, 0.02, abs(fract(ang * 2.2
-			+ streak * 0.8) - 0.5));
-		albedo *= 1.0 - fiss * 0.45;
-		// Pale bark (birch) gets dark horizontal lenticel bands.
-		float lum = dot(COLOR.rgb, vec3(0.333));
-		if (lum > 0.55) {
-			float band = step(0.82, fract(v_local.y * 30.0 + streak * 0.7));
-			albedo *= 1.0 - band * 0.55;
-		}
-		// Moss creeping up the shaded (north) side of the trunk.
-		float north = 0.55 + 0.45 * clamp(-v_wnormal.z, -1.0, 1.0);
-		float moss = v_custom.y * smoothstep(0.55, 0.04, v_hfrac) * north
-			* (0.5 + streak * 0.8);
-		albedo = mix(albedo, vec3(0.09, 0.24, 0.07), clamp(moss, 0.0, 0.85));
-		// Damage scar: pale torn wood band on one side of the trunk.
-		if (v_custom.z > 0.5) {
-			float scar_a = hash1(seed * 113.9) * 6.28318;
-			float da = abs(mod(ang - scar_a + 3.14159, 6.28318) - 3.14159);
-			float scar = smoothstep(0.42, 0.12, da)
-				* smoothstep(0.08, 0.2, v_hfrac)
-				* smoothstep(0.68, 0.45, v_hfrac) * v_custom.z;
-			albedo = mix(albedo, vec3(0.52, 0.42, 0.28), clamp(scar, 0.0, 0.9));
-		}
+		// Smooth honey-tan bark: soft vertical value gradient only,
+		// no streaks / fissures / bands / moss / scar detail (reel).
+		albedo = COLOR.rgb * (0.86 + 0.22 * v_hfrac);
 	}
 	// Snow settling on upward faces (canopy + limbs).
 	float snow = u_snow_amt * smoothstep(0.35, 0.85, v_wnormal.y)
@@ -911,7 +955,7 @@ void light() {
 	vec3 diffuse = ALBEDO * wrap;
 	if (v_part.x > 0.75) {
 		float back = pow(clamp(dot(-LIGHT, NORMAL) * 0.5 + 0.5, 0.0, 1.0), 3.0);
-		diffuse += ALBEDO * vec3(0.55, 0.85, 0.30) * back * 0.85;
+		diffuse += ALBEDO * vec3(0.38, 0.80, 0.30) * back * 0.45;
 	}
 	DIFFUSE_LIGHT += diffuse * LIGHT_COLOR * ATTENUATION;
 }

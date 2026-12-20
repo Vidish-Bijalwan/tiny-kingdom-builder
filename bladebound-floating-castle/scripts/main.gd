@@ -26,6 +26,7 @@ extends Node3D
 
 const WV = preload("res://scripts/world_visuals.gd")
 const ReelB = preload("res://scripts/reel_b.gd")
+const ReelRocks = preload("res://scripts/reel_rocks.gd")  # reel boulders/mesas
 const CombatFXRef = preload("res://scripts/combat_fx.gd")
 const AnimeHitRef = preload("res://scripts/anime_hit.gd")  # crit/finisher 5-step
 const SpellJuiceRef = preload("res://scripts/spell_juice.gd")  # juicy spell 8 beats
@@ -1187,7 +1188,7 @@ func _build_world() -> void:
 	# Terrain heightfield replaces the floating-island disc/cone.
 
 	# Grass trick: 3,200 kit tufts + 3,400 SimpleGrass textured tufts
-	# = 6,600 placed, but bucketed into 24 m instanced chunks with
+	# = 6,600 placed, but bucketed into 32 m instanced chunks with
 	# density-falloff LOD rings around the player (full near, sparse
 	# far, none past ~78 m over colour-matched green ground) and
 	# tight AABBs so off-frustum chunks are culled. See grass_chunks.gd.
@@ -1365,11 +1366,11 @@ func _build_forest_scatter() -> void:
 	var height_fn := func(x: float, z: float) -> float:
 		return Terrain.height(x, z)
 	colliders.append_array(WV.scatter_forest(self, Vector3.ZERO,
-		WORLD_RADIUS - 4.0, 42, 0.60, _forest_avoid, 0.88, "",
+		WORLD_RADIUS - 4.0, 42, 0.60, _forest_avoid, 1.0, "",
 		height_fn))
 	colliders.append_array(ExternalAssetsRef.scatter_nature(self,
 		Vector3.ZERO, WORLD_RADIUS - 6.0, 4242, 0.16, _forest_avoid,
-		height_fn))
+		height_fn, 1.0))
 
 
 func _build_undergrowth() -> void:
@@ -1406,7 +1407,18 @@ func _build_undergrowth() -> void:
 		Vector3(4.6, Terrain.height(4.6, 28.0), 28.0),
 		Vector3(4.6, Terrain.height(4.6, 6.0), 6.0))
 	colliders.append_array(WV.scatter_rocks(self, Vector3.ZERO,
-		WORLD_RADIUS - 6.0, 26, 13))
+		WORLD_RADIUS - 6.0, 14, 13))
+	# Reel rocks: chunky white-to-cobalt boulders + stepped mesa cliffs.
+	colliders.append_array(ReelRocks.cluster(self, Vector3(30, 0, -48),
+		8, 9.0, 421, height_fn))
+	colliders.append_array(ReelRocks.cluster(self, Vector3(-36, 0, 30),
+		6, 7.5, 733, height_fn))
+	colliders.append(ReelRocks.mesa(self, Vector3(-58, 0, -64),
+		Vector3(26, 16, 22), 0.5, 2, height_fn))
+	colliders.append(ReelRocks.mesa(self, Vector3(62, 0, -18),
+		Vector3(22, 13, 19), -0.35, 1, height_fn))
+	colliders.append_array(ReelRocks.scatter(self, Vector3.ZERO,
+		WORLD_RADIUS - 6.0, 36, 99, _forest_avoid, height_fn))
 
 
 ## One env-round category per deferred step (build_part in
@@ -2319,7 +2331,8 @@ func _generate_chunk(coord: Vector2i) -> void:
 		var pts := Terrain.chunk_scatter_points(coord, rng)
 		for wp in pts.trees:
 			var lp: Vector3 = wp - centre
-			var ts := rng.randf_range(1.3, 2.3)
+			var ts := rng.randf_range(1.3, 2.3) * Terrain.SA.scale_factor(
+				Terrain.aspect_lushness_at(wp.x, wp.z), 0.20)
 			trunk_tf.append(Transform3D(Basis.IDENTITY.scaled(Vector3(ts, ts, ts)), lp + Vector3(0, 1.1 * ts, 0)))
 			canopy_tf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(ts, ts * 1.25, ts)), lp + Vector3(0, 3.3 * ts, 0)))
 			chunk.colliders.append({"pos": wp, "radius": 0.7})
@@ -2330,10 +2343,14 @@ func _generate_chunk(coord: Vector2i) -> void:
 			if rs > 0.9:
 				chunk.colliders.append({"pos": wp, "radius": 0.8 * rs})
 		for wp in (pts.tufts if layers.tuft else []):
-			var gs := rng.randf_range(0.7, 1.6)
+			var gs := rng.randf_range(0.7, 1.6) * Terrain.SA.scale_factor(
+				Terrain.aspect_lushness_at(wp.x, wp.z), 0.28)
 			tuft_tf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * gs), wp - centre + Vector3(0, 0.32, 0)))
 		for wp in (pts.flowers if layers.flower else []):
-			flower_tf.append(Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.16), wp - centre + Vector3(0, 0.42, 0)))
+			flower_tf.append(Transform3D(Basis.IDENTITY.scaled(
+				Vector3.ONE * 0.16 * Terrain.SA.scale_factor(
+					Terrain.aspect_lushness_at(wp.x, wp.z), 0.25)),
+				wp - centre + Vector3(0, 0.42, 0)))
 	# B3 compact scatter storage: 5 floats/tree in a PackedFloat32Array
 	# (20 B/instance) kept on the chunk instead of Transform3D dicts.
 	var packed_items: Array = []

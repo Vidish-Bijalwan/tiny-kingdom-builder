@@ -87,6 +87,7 @@ const MUSHROOMS := [
 
 static var _mesh_cache := {}
 static var _grass_globals_ready := false
+static var _grass_singleton_pending := false
 
 
 # ------------------------------------------------------------- mesh utils --
@@ -410,11 +411,20 @@ static func ensure_grass_runtime(tree: SceneTree) -> void:
 			load("res://addons/simplegrasstextured/images/motion.png"))
 		_add_global("sgt_wind_pattern", RenderingServer.GLOBAL_VAR_TYPE_SAMPLER2D,
 			load("res://addons/simplegrasstextured/images/wind_pattern.png"))
-	if tree.root.get_node_or_null("SimpleGrass") == null:
+	if tree.root.get_node_or_null("SimpleGrass") == null \
+			and not _grass_singleton_pending:
 		var singleton: Node = load(
 			"res://addons/simplegrasstextured/singleton.tscn").instantiate()
 		singleton.name = "SimpleGrass"
-		tree.root.add_child(singleton)
+		if tree.root.is_node_ready():
+			tree.root.add_child(singleton)
+		else:
+			# Called during scene setup (root busy): adding now errors
+			# and the singleton never lands, so every grass node's
+			# _ready then fails its /root/SimpleGrass lookup. Defer it;
+			# callers that need it present (grass_chunks) defer too.
+			_grass_singleton_pending = true
+			tree.root.add_child.call_deferred(singleton)
 
 
 static func _add_global(param: String, type: RenderingServer.GlobalShaderParameterType,
@@ -437,7 +447,7 @@ static func grass_runtime_ready() -> bool:
 ## full count on UHD. count 4000 over radius 45 is the sane ceiling.
 ## albedo tints the addon's grass texture toward the game's palette.
 ## One configured SimpleGrass node with no instances yet — the chunk
-## builder (grass_chunks.gd) fills its MultiMesh per 24 m chunk.
+## builder (grass_chunks.gd) fills its MultiMesh per 32 m chunk.
 ## Distance optimisation matches the chunk rings: full size to 30 m,
 ## shrinking to nothing by 74 m (density cutoff ~78 m), so ring
 ## transitions grow/shrink instead of popping.

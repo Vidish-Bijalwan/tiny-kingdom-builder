@@ -62,6 +62,7 @@ extends RefCounted
 ## HeightMapShape3D builder is provided for near-player physics.
 
 const WV = preload("res://scripts/world_visuals.gd")
+const SA = preload("res://scripts/slope_aspect.gd")
 
 const CHUNK_SIZE := 40.0
 const SEED := 7101
@@ -1255,6 +1256,16 @@ static func slope_deg_at(x: float, z: float) -> float:
 	return rad_to_deg(acos(clampf(normal_at(x, z).y, -1.0, 1.0)))
 
 
+## Slope-aspect lushness: +1 saturated north-facing (-Z face, shaded,
+## moist), -1 saturated south-facing (sun-baked, dry), 0 flat or
+## east/west. Vegetation placement/size/colour key off this
+## (scripts/slope_aspect.gd); north = -Z as in the moss splat below.
+static func aspect_lushness_at(x: float, z: float) -> float:
+	var e := 1.6
+	return SA.lushness_from_gz(
+		(height(x, z + e) - height(x, z - e)) / (2.0 * e))
+
+
 ## Water surface Y at (x, z), or -9999 when there is no water here.
 static func water_level_at(x: float, z: float) -> float:
 	var p := Vector2(x, z)
@@ -1391,6 +1402,8 @@ static func surface_at(x: float, z: float) -> Dictionary:
 	elif info[5] > 0.5:
 		biome = "gravel"
 	return {"height": h, "slope_deg": slope, "normal": nrm,
+		"aspect_lushness": SA.lushness_from_gradient(
+			-nrm.x / maxf(nrm.y, 0.05), -nrm.z / maxf(nrm.y, 0.05)),
 		"biome": biome, "surface": biome,
 		"water_depth": depth, "water_level": wl,
 		"road_dist": road_distance(x, z), "river_dist": river_distance(x, z),
@@ -1570,6 +1583,16 @@ void fragment() {
 		smoothstep(0.55, 0.85, patch2) * vcol.b * 0.55);        // lush hollow
 	grass = mix(grass, vec3(dot(grass, vec3(0.333))), 0.14) * 0.94;
 	grass *= season_tint;
+	// Slope aspect: north faces (-Z normal) deeper/moister green,
+	// south faces dry straw; flat ground untouched. Mirrors the
+	// vegetation placement bias in slope_aspect.gd (gz = -wn.z/wn.y).
+	float aspect_gz = -wn.z / max(wn.y, 0.30);
+	float aspect_lush = sign(aspect_gz)
+		* smoothstep(0.04, 0.30, abs(aspect_gz));
+	grass *= mix(vec3(1.0), vec3(0.86, 1.10, 0.88),
+			clamp(aspect_lush, 0.0, 1.0))
+		* mix(vec3(1.0), vec3(1.18, 1.03, 0.70),
+			clamp(-aspect_lush, 0.0, 1.0));
 	// E1 alpine grass: meadow greens out to straw/olive with altitude.
 	grass = mix(grass, grass * vec3(1.22, 1.05, 0.58),
 		smoothstep(17.0, 29.0, wp.y) * 0.75);
@@ -2067,6 +2090,16 @@ static func chunk_scatter_points(coord: Vector2i,
 			var pz := centre.y + rng.randf_range(-entry[3], entry[3])
 			if not scatter_ok(px, pz, entry[1]):
 				continue
+			# Slope aspect: vegetation thins on sun-baked south
+			# faces, full density on shaded north faces (rejection
+			# also shifts placement northward inside mixed chunks).
+			# Rocks/boulders/reeds/deadwood are not aspect-driven.
+			var aspect_strength: float = {"tree": 0.65, "grass": 1.0,
+				"flower": 1.0, "bush": 0.85, "clump": 1.0,
+				"mushroom": 1.0}.get(entry[1], 0.0)
+			if aspect_strength > 0.0 and rng.randf() > SA.keep_probability(
+					aspect_lushness_at(px, pz), aspect_strength):
+				continue
 			if entry[0] == "reeds":
 				var wl := water_level_at(px, pz)
 				var hh := height(px, pz)
@@ -2224,14 +2257,21 @@ static func build_ground_detail(coord: Vector2i, lod: int) -> Node3D:
 			# Biome affinity (rejection): pebbles off lush grass,
 			# clumps off sand/rock/mud, twigs anywhere dry-ish.
 			var keep := 1.0
+			# Slope aspect from the grid gradient (hz spans 8 m):
+			# clumps thin out on dry south faces; dry twig stalks do
+			# the opposite and favour them. Pebbles are neutral.
+			var lush := SA.lushness_from_gz(hz / 8.0)
 			if kind == "pebble":
 				keep = 1.0 if surf in ["gravel", "dirt", "sand", "rock"] \
 					else 0.30
 			elif kind == "clump":
-				keep = 1.0 if surf == "grass" else \
-					(0.35 if surf == "dirt" else 0.05)
+				keep = (1.0 if surf == "grass" else \
+					(0.35 if surf == "dirt" else 0.05)) \
+					* SA.keep_probability(lush)
 			elif surf == "mud" or surf == "water":
 				keep = 0.0
+			else:  # twig: dry stalks favour sun-baked south faces
+				keep = 1.0 - 0.45 * maxf(lush, 0.0)
 			if rng.randf() > keep:
 				continue
 			var py := height(px, pz)
@@ -2253,17 +2293,20 @@ static func build_ground_detail(coord: Vector2i, lod: int) -> Node3D:
 				stone_col.append(Color(g, g * rng.randf_range(0.94, 1.0),
 					g * rng.randf_range(0.85, 0.96)))
 			elif kind == "clump":
-				var sc2 := rng.randf_range(0.55, 1.15)
+				var sc2 := rng.randf_range(0.55, 1.15) \
+					* SA.scale_factor(lush, 0.28)
 				veg_xf.append(Transform3D(
 					Basis(Vector3.UP, rng.randf() * TAU).scaled(
 						Vector3(sc2, sc2 * rng.randf_range(0.8, 1.4), sc2)),
 					local + Vector3(0, -0.02, 0)))
 				var dry := clampf(1.0 - float(info[3]), 0.0, 1.0)
 				var v := rng.randf_range(1.2, 1.7)
-				veg_col.append(Color(v * (0.85 + dry * 0.45), v,
-					v * (0.85 - dry * 0.25)))
+				veg_col.append(SA.tint(Color(
+					v * (0.85 + dry * 0.45), v,
+					v * (0.85 - dry * 0.25)), lush))
 			else:  # twig: thin dry stalk, brown tint, leaning
-				var sc3 := rng.randf_range(0.35, 0.8)
+				var sc3 := rng.randf_range(0.35, 0.8) \
+					* SA.scale_factor(-lush, 0.18)
 				var basis3 := Basis(Vector3.UP, rng.randf() * TAU) \
 					* Basis(Vector3.RIGHT, rng.randf_range(0.5, 1.25))
 				veg_xf.append(Transform3D(basis3.scaled(

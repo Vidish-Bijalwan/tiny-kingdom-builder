@@ -7,7 +7,7 @@ extends Node3D
 ## ~6,600 instances / ~33k tris were vertex-processed always, even
 ## behind the camera or 80 m away as sub-pixel shimmer.
 ##
-## Now: the same placements are bucketed into 24 m chunks, one
+## Now: the same placements are bucketed into 32 m chunks, one
 ## MultiMesh per chunk per grass type, each with a tight custom_aabb
 ## so the engine frustum-culls chunks off-screen/behind the camera.
 ## A throttled ring update (6-7 Hz, only when the focus moved or a
@@ -28,8 +28,9 @@ extends Node3D
 
 const WV = preload("res://scripts/world_visuals.gd")
 const EXT = preload("res://scripts/external_assets.gd")
+const SA = preload("res://scripts/slope_aspect.gd")
 
-const CHUNK := 24.0
+const CHUNK := 32.0  # 32 m: ~28 chunks/type; 24 m cost +15 draws
 ## Density rings (distance from player to nearest chunk edge):
 ## full to NEAR, MID_FRAC at MID, FAR_FRAC at FAR, zero at CUTOFF.
 const RING_NEAR := 26.0
@@ -47,6 +48,7 @@ var _focus_fn := Callable()
 var _timer := 0.0
 var _last_focus := Vector3(1e9, 0, 1e9)
 var _transitioning := false
+var _pending: Array = []  # deferred build args (singleton race)
 
 
 ## Smooth density falloff: 1 near -> MID_FRAC -> FAR_FRAC -> 0.
@@ -69,6 +71,16 @@ func density_for_distance(d: float) -> float:
 func build(centre: Vector3, radius: float, kit_count: int,
 		textured_count: int, seed_v: int, avoid: Array,
 		height_fn: Callable, focus_fn: Callable) -> void:
+	# SimpleGrass nodes look up /root/SimpleGrass in _ready; if the
+	# singleton had to be deferred (build during scene setup), defer
+	# the whole build one frame so it lands first. In game this runs
+	# from deferred world streaming and never defers.
+	EXT.ensure_grass_runtime(get_tree())
+	if get_tree().root.get_node_or_null("SimpleGrass") == null:
+		_pending = [centre, radius, kit_count, textured_count, seed_v,
+			avoid, height_fn, focus_fn]
+		call_deferred("_build_pending")
+		return
 	_focus_fn = focus_fn
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
@@ -90,13 +102,19 @@ func build(centre: Vector3, radius: float, kit_count: int,
 		if rng.randf() > clampf(
 				1.15 - sqrt(nearest) / (radius * 0.42), 0.12, 1.0):
 			continue
+		# Slope aspect: full density + larger/lusher on shaded
+		# north faces, thinned + smaller/straw on baked south faces.
+		var lush := SA.lushness_at(height_fn, pos.x, pos.z)
+		if rng.randf() > SA.keep_probability(lush):
+			continue
 		pos.y = _ground_y(height_fn, pos)
-		var s := rng.randf_range(0.55, 1.45)
+		var s := rng.randf_range(0.55, 1.45) * SA.scale_factor(lush, 0.30)
 		var v := rng.randf_range(0.72, 1.14)
 		var warm := rng.randf_range(-0.08, 0.16)
 		kit.append([pos, rng.randf() * TAU,
 			Vector3(s, s * rng.randf_range(0.65, 1.25), s),
-			Color(v * (0.94 + warm), v, v * (0.84 - warm * 0.4))])
+			SA.tint(Color(v * (0.94 + warm), v,
+				v * (0.84 - warm * 0.4)), lush)])
 	# Textured tufts: uniform softer layer (old textured_grass_field
 	# recipe, radius a touch smaller than the kit layer).
 	var tex: Array = []
@@ -107,8 +125,11 @@ func build(centre: Vector3, radius: float, kit_count: int,
 		var pos2 := _disc_point(rng, centre, radius - 8.0)
 		if _avoided(pos2, avoid):
 			continue
+		var lush2 := SA.lushness_at(height_fn, pos2.x, pos2.z)
+		if rng.randf() > SA.keep_probability(lush2):
+			continue
 		pos2.y = _ground_y(height_fn, pos2)
-		var s2 := rng.randf_range(0.7, 1.25)
+		var s2 := rng.randf_range(0.7, 1.25) * SA.scale_factor(lush2, 0.30)
 		tex.append([pos2, rng.randf() * TAU, Vector3(s2, s2, s2),
 			Color.WHITE])
 	_placed_kit = kit.size()
@@ -116,6 +137,14 @@ func build(centre: Vector3, radius: float, kit_count: int,
 	_bucket(kit, true, rng)
 	_bucket(tex, false, rng)
 	refresh(true)  # snap: no sprinkle-in on first load / respawn
+
+
+func _build_pending() -> void:
+	if _pending.is_empty():
+		return
+	var a := _pending
+	_pending = []
+	build(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7])
 
 
 func stats() -> Dictionary:
@@ -158,7 +187,10 @@ func refresh(snap: bool) -> void:
 			focus.x - rect.end.x), 0.0)
 		var dz := maxf(maxf(rect.position.y - focus.z,
 			focus.z - rect.end.y), 0.0)
-		var d := sqrt(dx * dx + dz * dz)
+		# Closest-edge distance + span bias: a 32 m chunk whose near
+		# edge is at ring distance extends well past it, so thin a
+		# little earlier than the raw edge distance suggests.
+		var d := sqrt(dx * dx + dz * dz) + CHUNK * 0.18
 		var target := int(round(float(c.total)
 			* density_for_distance(d)))
 		c.target = target
