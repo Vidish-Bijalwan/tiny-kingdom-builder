@@ -512,7 +512,13 @@ var death_screen: Control
 var rain_particles: GPUParticles3D
 var stats := {"kills": 0, "villain_kills": 0, "boss_kills": 0, "gold_earned": 0,
 	"level": 1, "floor": 1, "deaths": 0, "pets": 0, "quests_done": 0,
-	"playtime_sec": 0.0, "distance_m": 0.0, "max_combo": 0}
+	"playtime_sec": 0.0, "distance_m": 0.0, "max_combo": 0,
+	"floors_reached": 1, "crits": 0, "casts": 0, "blocks": 0,
+	"gold_spent": 0, "animals_petted": 0, "animal_kills": 0,
+	"bounties_done": 0, "main_quests_done": 0, "villages_visited": 0,
+	"gathers": 0, "meals_cooked": 0, "potions_brewed": 0,
+	"upgrades_bought": 0, "inn_nights": 0, "horse_rides": 0,
+	"lore_stones": 0, "vistas": 0}
 var inventory := {"hp_potion": 2, "mp_potion": 2}
 # Lane U3: gesture main menu / equipment / battle results state.
 var menu_screen: Control
@@ -3846,7 +3852,8 @@ func _interact() -> void:
 				_burst(animal.node.position + Vector3(0, 1.6, 0), Color(1.0, 0.55, 0.7))
 				_play_sfx("loot_gem", 1.2)
 				_spawn_xp_orbs(animal.node.position, 5)
-				_show_message("You pet the %s. +5 XP" % animal.data.species)
+				stats.animals_petted = int(stats.get("animals_petted", 0)) + 1
+			_show_message("You pet the %s. +5 XP" % animal.data.species)
 
 
 # ---- Lane S2: Labyrinth Tower dungeon -----------------------------------------
@@ -8161,6 +8168,7 @@ func _travel_to(from_shrine: Dictionary, dest_id: String) -> void:
 		_play_sfx("ui_click", 0.7)
 		return
 	gold -= cost
+	stats.gold_spent = int(stats.get("gold_spent", 0)) + cost
 	_close_travel_panel()
 	_burst(player.position + Vector3(0, 1.4, 0), Color(1.0, 0.82, 0.4))
 	player.position = dest.pos3 + Vector3(2.6, 0, 2.6)
@@ -10391,6 +10399,7 @@ func _update_swarm(delta: float) -> void:
 	if achievements and game_state == "playing":
 		stats.level = level
 		stats.floor = floor_num
+		stats.floors_reached = maxi(int(stats.get("floors_reached", 1)), floor_num)
 		stats.playtime_sec = elapsed
 		for toast in achievements.check(stats):
 			var toast_text := str(toast.get("toast", "Achievement unlocked!")) if toast is Dictionary else str(toast)
@@ -10676,6 +10685,7 @@ func _update_player(delta: float) -> void:
 			move_velocity += down.normalized() * _env_scree_slide \
 				* 3.2 * delta
 	_move_player_swept(move_velocity * delta)
+	stats.distance_m = float(stats.get("distance_m", 0.0)) + move_velocity.length() * delta
 	var speed_now := move_velocity.length()
 	_smoothed_speed = lerpf(_smoothed_speed, speed_now, 1.0 - exp(-7.0 * delta))
 	# Jump (Space) with gravity on terrain / house floor.
@@ -10927,6 +10937,7 @@ func _damage_enemy(enemy: Dictionary, damage: float, knockback: Vector3,
 		+ float(enemy.get("w2_crit_bonus", 0.0))
 	if crit:
 		damage *= 1.6
+		if by_player: stats.crits = int(stats.get("crits", 0)) + 1
 	if by_player and elapsed <= _riposte_until:
 		damage *= 1.65
 		_riposte_until = -1.0
@@ -12891,6 +12902,7 @@ func _try_cast(key: String, mana_cost: float, cooldown: float) -> bool:
 		_show_message("Not enough mana!")
 		return false
 	mana -= mana_cost
+	stats.casts = int(stats.get("casts", 0)) + 1
 	cooldowns[key] = cooldown
 	cast_timer = 0.5
 	_update_bars()
