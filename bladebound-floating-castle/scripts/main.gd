@@ -6702,7 +6702,21 @@ func _update_party() -> void:
 		party_frames_ui = fresh
 
 
+func _mp_leave() -> void:
+	for peer_id in remote_players.keys():
+		if is_instance_valid(remote_players[peer_id].node):
+			remote_players[peer_id].node.queue_free()
+	remote_players.clear()
+	if mp_peer:
+		mp_peer.close()
+		mp_peer = null
+	multiplayer.multiplayer_peer = null
+	mp_active = false
+	_update_party()
+
+
 func _mp_host() -> void:
+	_mp_leave()
 	mp_peer = ENetMultiplayerPeer.new()
 	var err := mp_peer.create_server(MP_PORT, 16)
 	if err != OK:
@@ -6710,13 +6724,18 @@ func _mp_host() -> void:
 		return
 	multiplayer.multiplayer_peer = mp_peer
 	mp_active = true
-	multiplayer.peer_connected.connect(_on_peer_connected)
-	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	if not multiplayer.peer_connected.is_connected(_on_peer_connected):
+		multiplayer.peer_connected.connect(_on_peer_connected)
+	if not multiplayer.peer_disconnected.is_connected(_on_peer_disconnected):
+		multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	if not multiplayer.server_disconnected.is_connected(_mp_leave):
+		multiplayer.server_disconnected.connect(_mp_leave)
 	_chat_system("Hosting on port %d — friends join with your IP." % MP_PORT)
 	_show_message("Hosting! Share your IP; friends use Join Game.")
 
 
 func _mp_join(ip: String) -> void:
+	_mp_leave()
 	mp_peer = ENetMultiplayerPeer.new()
 	var err := mp_peer.create_client(ip.strip_edges(), MP_PORT)
 	if err != OK:
@@ -6724,14 +6743,26 @@ func _mp_join(ip: String) -> void:
 		return
 	multiplayer.multiplayer_peer = mp_peer
 	mp_active = true
-	multiplayer.peer_connected.connect(_on_peer_connected)
-	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
-	multiplayer.connected_to_server.connect(func() -> void:
-		_chat_system("Connected to host.")
-		_rpc_hello.rpc(player_name, level, appearance.character))
-	multiplayer.connection_failed.connect(func() -> void:
-		_show_message("Connection failed — host offline or IP wrong.")
-		mp_active = false)
+	if not multiplayer.peer_connected.is_connected(_on_peer_connected):
+		multiplayer.peer_connected.connect(_on_peer_connected)
+	if not multiplayer.peer_disconnected.is_connected(_on_peer_disconnected):
+		multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	if not multiplayer.server_disconnected.is_connected(_mp_leave):
+		multiplayer.server_disconnected.connect(_mp_leave)
+	if not multiplayer.connected_to_server.is_connected(_mp_connected):
+		multiplayer.connected_to_server.connect(_mp_connected)
+	if not multiplayer.connection_failed.is_connected(_mp_conn_failed):
+		multiplayer.connection_failed.connect(_mp_conn_failed)
+
+
+func _mp_connected() -> void:
+	_chat_system("Connected to host.")
+	_rpc_hello.rpc(player_name, level, appearance.character)
+
+
+func _mp_conn_failed() -> void:
+	_show_message("Connection failed — host offline or IP wrong.")
+	_mp_leave()
 
 
 func _on_peer_connected(peer_id: int) -> void:
