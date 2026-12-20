@@ -7,8 +7,10 @@ Measurements at the bottom; VM frame-ms are llvmpipe software rendering
 
 Core module: `scripts/perf_core.gd` (`BBPerf`). Tests:
 `tests/chunk_stream_test.gd`. Harness: `tests/perf_harness.gd`
-(`--skip-map-bake` used for both before/after so the 4096px map bake
-does not dominate every frame; see Map bake below).
+(pins render_chunks=3 / sim_distance=75 / fancy leaves / shadows on /
+noon and waits for chunk queue + baked minimap; do NOT use
+`--skip-map-bake` for draw counts — freeing the bake owner forces
+the procedural minimap fallback, +~475 draws at town).
 
 ## Technique mapping
 
@@ -54,26 +56,75 @@ does not dominate every frame; see Map bake below).
 
 ## Measurements
 
-**Measurement status (B3 ship-now round): draw/prim numbers NOT yet
-obtained — do not quote a before/after.** Three attempts (1280×720 and
-960×540 `--quick`, `--spots=town-plaza,forest --skip-map-bake`, before =
-lane-start snapshot in a hardlink copy) timed out at 600–900 s or were
-OOM-killed (exit 137) with 3–4 sibling Godot instances running
-concurrently on the 8 GB VM (available RAM fell to ~0.5 GB). Partial
-evidence only: static batcher merged 1,925 instances into 275 cell
-groups (before, 320 m cells) vs 2,503 into 366 groups (after, 96 m
-cells; merged-count delta includes sibling B1/B2 content landing
-mid-round). Analytic chunk cost: 49 square chunks × up to 8 draws →
-37 circular chunks, far ring 3 draws/chunk (terrain+trunk+canopy),
-sleep ring 1 draw/chunk. Next round must re-run
-`tests/perf_harness.gd --spots=town-plaza,forest --skip-map-bake`
-on a quiet box and fill this table; <800 draws is **unverified**.
+Measured 2026-12-20 on the VM (Godot 4.3, llvmpipe, 640×360 window /
+1280×720 logical viewport, `--quick --frames=12 --warmup=5`, chunk
+queue drained = 37 chunks, baked minimap, noon, shadows on,
+render_chunks=3, sim_distance=75, fancy leaves, AutoQuality pinned
+off — unpinned it drops to Low under llvmpipe within seconds).
+Draws/prims transfer to the laptop; frame ms do not (town ~3.6 s/frame
+here is software rendering + 1.6M prims, not an i3/UHD figure).
+Run-to-run town variance is ±~70 draws (actors/particles/nameplates).
+
+| Spot | Draw calls (avg) | Primitives (avg) | Objects | Nodes | vs <800 |
+|---|---:|---:|---:|---:|---|
+| Town plaza (0,24) | **1,432–1,500** | 1.62–1.65M | ~3,500 | ~5,700 | ❌ ~1.9× |
+| Dungeon L1 entry hall | **1,282–1,378** | 85–94k | ~3,580 | ~6,850 | ❌ ~1.7× |
+| Forest (300,300) | **992–1,059** | 646–683k | ~2,780 | ~6,240–7,575 | ❌ ~1.3× |
+
+**<800 is NOT met at any spot.** Static batcher: 2,503 instances
+merged into 365–366 cell groups. Chunk gen EMA saturates the 50 ms
+clamp under llvmpipe (not a laptop figure).
+
+Town draw attribution (hide-one-category, baseline 1,430 draws /
+1.62M prims; categories overlap, drift ±~50):
+
+| Category | Δ draws | Δ prims |
+|---|---:|---:|
+| Canvas HUD (12 layers, main HUD layer ~480) | 497 | 17k |
+| Sun shadow pass | 314–323 | ~610k |
+| MeshInstance3D (merged cells + actors + terrain) | 721 | 382k |
+| MultiMesh scatter (628 nodes) | 216 | 1.20M |
+| Particles (111 nodes) | 62 | 30k |
+| Label3D (92 nodes) | 50 | 9k |
+
+So town ≈ 497 HUD + 934 3D (incl. 323 shadow). Reaching <800 needs
+both: HUD 497 → ~150 (custom-drawn kit panels/minimap marks/chat;
+164 visible Controls in hud_layer alone) and 3D 934 → ~650 (shadow
+casters, actor parts, scatter layers). Neither is a one-line fix.
+
+Fix applied this round (visual-neutral): legacy alpha-0 HUD nodes
+(frame/bars/hotbar slots/party label, ~78 controls) are now
+`visible=false` and `_set_bars_visible`/`_update_bars` no longer
+re-show them. No measurable draw change within run variance
+(town 1,432→1,500, dungeon 1,378→1,360, forest 1,059→992) — kept
+because alpha-0 canvas items are not guaranteed free and the state
+is now unambiguous.
+
+Caveats found while measuring:
+
+- `--skip-map-bake` inflates town to ~1,959 draws (procedural
+  minimap trees). Never quote skip-bake numbers as game numbers.
+- AutoQuality Low sets `shadow_enabled=false`, but
+  `_update_day_night` forces it back on every frame at noon, so Low
+  does not actually save the ~320-draw shadow pass in daytime.
+- Dungeon spawn (0,21) puts the orbit camera inside the south wall;
+  harness now measures from the entry hall (0,12) like dungeon_test.
+- Zero SCRIPT ERRORs in the measurement runs; process aborts on
+  quit (`corrupted size vs. prev_size`, exit 134) after PERF_DONE —
+  pre-existing, also seen in sibling test runs.
+
+Re-run: `xvfb-run -a -s "-screen 0 640x360x24"
+~/workspace/tools/godot/Godot_v4.3-stable_linux.x86_64 --path .
+--resolution 640x360 res://tests/perf_harness.tscn -- --label=after
+--frames=12 --warmup=5 --quick --spots=town-plaza,dungeon,forest`
+(add `--attribution` for the category split; town-only, slow).
 
 ## Known limits / follow-ups
 
-- Town draw calls are dominated by authored content (actors, labels,
-  UI, merged cells), not chunks; further cuts need actor mesh merging
-  or label atlasing, both visual-risk changes.
+- Town draw calls are dominated by HUD canvas (497) + shadow pass
+  (323) + MeshInstance/actor parts, not chunk count; <800 needs HUD
+  draw batching (bake static kit panels, batch minimap marks) plus
+  shadow-caster and actor-part cuts, all visual-risk changes.
 - Chunk generation is still main-thread (see threading row); a single
   chunk build EMA is reported in `chunk_stats.gen_ms_ema`.
 - `user://map_cache` is not invalidated by terrain changes except via

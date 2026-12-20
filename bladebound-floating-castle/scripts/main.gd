@@ -5943,6 +5943,7 @@ func _build_chat(layer: CanvasLayer) -> void:
 	party_frames_ui.visible = false  # solo: no party frame (lane K)
 	layer.add_child(party_frames_ui)
 	party_label.modulate.a = 0.0
+	party_label.visible = false  # legacy; kit party frames render
 	_chat_system("Welcome. [Enter] chat · [M] map · [E] interact")
 	_update_party()
 	_layout_hud()
@@ -8737,24 +8738,29 @@ func _build_hud() -> void:
 		tray_slots[i].tooltip_text = skill_tips[i]
 	layer.add_child(hotbar_tray_ui)
 	layer.set_meta("ui", ui)
+	# Legacy nodes are kept for state/meta only; the kit UI renders.
+	# visible=false, not just alpha 0 (~78 controls; alpha-0 canvas
+	# items are not guaranteed to skip drawing/batching).
 	for legacy in [hud_frame, hud_label, stamina_label, objective_panel,
 			objective_label, boss_label, portrait, quest_title]:
 		if legacy:
 			legacy.modulate.a = 0.0
+			legacy.visible = false
 	# Legacy bars must not poke out from under the compact kit frame.
 	for fill in [hp_fill, mana_fill, stamina_fill, xp_fill, boss_bar_fill]:
 		if fill:
 			fill.modulate.a = 0.0
+			fill.visible = false
 			for part in ["bg", "border", "ghost", "tick1", "tick2",
 					"tick3", "tick4"]:
 				if fill.has_meta(part):
-					(fill.get_meta(part) as CanvasItem).modulate.a = 0.0
+					var part_node := fill.get_meta(part) as CanvasItem
+					part_node.modulate.a = 0.0
+					part_node.visible = false
 	for slot in hotbar_slots:
-		slot.panel.modulate.a = 0.0
-		slot.icon.modulate.a = 0.0
-		slot.count.modulate.a = 0.0
-		slot.cd.modulate.a = 0.0
-		slot.key.modulate.a = 0.0
+		for part in [slot.panel, slot.icon, slot.count, slot.cd, slot.key]:
+			part.modulate.a = 0.0
+			part.visible = false
 	_layout_hud()
 	_update_hud()
 
@@ -8986,18 +8992,15 @@ func _update_bar_ghost(fill: ColorRect, frac: float, delta: float) -> void:
 
 
 func _set_bars_visible(v: bool) -> void:
-	for node in [hp_fill, stamina_fill, mana_fill, xp_fill, stamina_label, power_label, power_panel,
-			objective_label, compass_label, interact_label, hud_frame, hud_label,
-			objective_panel, message_panel, message_label, interact_panel]:
+	# Legacy frame/bars/slots stay hidden (kit UI renders); only the
+	# live HUD pieces toggle here.
+	for node in [power_label, power_panel, compass_label,
+			interact_label, message_panel, message_label,
+			interact_panel]:
 		if node:
 			node.visible = v
 	if crosshair_node:
 		crosshair_node.visible = v
-	for slot in hotbar_slots:
-		slot.panel.visible = v
-		slot.icon.visible = v
-		slot.cd.visible = v
-		slot.count.visible = v
 	for ui in [player_frame_ui, hotbar_tray_ui, quest_tracker_ui,
 			minimap_frame_ui, chat_panel, compass_panel_ui]:
 		if ui:
@@ -9012,17 +9015,8 @@ func _set_bars_visible(v: bool) -> void:
 		minimap_canvas.visible = v
 	if minimap_hint:
 		minimap_hint.visible = v
-	if party_label:
-		party_label.visible = v
 	if survival:
 		survival.set_hud_visible(v)
-	for fill in [hp_fill, stamina_fill, mana_fill, xp_fill, boss_bar_fill]:
-		if fill and fill.has_meta("bg"):
-			fill.get_meta("bg").visible = v
-			fill.get_meta("border").visible = v
-			fill.get_meta("ghost").visible = v
-			for i in range(1, 5):
-				fill.get_meta("tick%d" % i).visible = v
 
 
 func _update_bars(delta := 0.016) -> void:
@@ -9062,17 +9056,7 @@ func _update_bars(delta := 0.016) -> void:
 				boss = enemy
 	var show_boss: bool = not boss.is_empty() and boss_dist < 42.0 and \
 		(boss.hp < boss.max_hp or boss_dist < 30.0)
-	if boss_bar_fill:
-		boss_bar_fill.visible = show_boss
-	if boss_bar_bg:
-		boss_bar_bg.visible = show_boss
-	if boss_bar_label:
-		boss_bar_label.visible = show_boss
-	if boss_bar_fill and boss_bar_fill.has_meta("border"):
-		boss_bar_fill.get_meta("border").visible = show_boss
-		boss_bar_fill.get_meta("ghost").visible = show_boss
-		for tick_meta in BBConfigRef.BAR_TICK_METAS:
-			boss_bar_fill.get_meta(tick_meta).visible = show_boss
+	# Legacy boss bar/label stay hidden; boss_bar_ui (kit) renders.
 	if show_boss:
 		var boss_frac: float = clampf(boss.hp / boss.max_hp, 0.0, 1.0)
 		_set_bar(boss_bar_fill, boss_frac)
