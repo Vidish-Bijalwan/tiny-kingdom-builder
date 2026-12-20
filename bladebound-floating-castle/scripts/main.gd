@@ -12239,7 +12239,7 @@ func _update_day_night(delta: float) -> void:
 		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.45, 0.55, 0.70), day)  # Reel3 cloud-sea haze
 		sky_material.ground_horizon_color = sky_material.sky_horizon_color
 	if environment_ref:
-		environment_ref.ambient_light_energy = lerpf(0.20, 0.46, day) \
+		environment_ref.ambient_light_energy = lerpf(0.18, 0.38, day) \
 			* (1.0 - 0.22 * _env_storm_dark) + _env_lightning_flash * 0.55
 		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.80, 0.85, 0.92), day).lerp(Color(1.0, 0.72, 0.52), dusk * 0.45)
 		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)

@@ -453,8 +453,8 @@ static func _paint_wood(size: int) -> Image:
 			var late := smoothstep(0.78, 0.97, ring)  # latewood band
 			var t := clampf(ring * 0.34 + ring2 * 0.18 + ring3 * 0.10
 				+ float(fine[i]) / 255.0 * 0.42 - late * 0.30, 0.0, 1.0)
-			var col := _lerp3(Color(0.26, 0.16, 0.085), Color(0.48, 0.32, 0.18),
-				Color(0.66, 0.47, 0.28), t) * float(tones[p])
+			var col := _lerp3(Color(0.20, 0.115, 0.06), Color(0.40, 0.25, 0.135),
+				Color(0.57, 0.39, 0.22), t) * float(tones[p])
 			# AO in the plank gap, feathered; pale edge wear on both
 			# arrises (foot/hand-polished), strongest mid-plank height.
 			var edge := mini(x % pw, pw - 1 - (x % pw))
@@ -1065,7 +1065,7 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_BG
 	env.ambient_light_sky_contribution = 0.85
 	env.ambient_light_color = Color(0.78, 0.85, 0.88)
-	env.ambient_light_energy = 0.42
+	env.ambient_light_energy = 0.36
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.fog_enabled = true
 	# Reel3 aerial perspective: bluer fog, exponential curve keeps the
@@ -1434,7 +1434,7 @@ static func _scatter_undergrowth(parent: Node, centre: Vector3, radius: float,
 	for pos in fern_pts:
 		# Bias a share toward trunks is lost with pure Poisson; keep
 		# blue noise (clearings read natural) and vary everything else.
-		var s := rng.randf_range(0.65, 1.6)
+		var s := rng.randf_range(0.85, 1.9)
 		var v := rng.randi_range(0, 2)
 		fx[v].append(_xf(pos, rng.randf() * TAU,
 			Vector3(s * rng.randf_range(0.75, 1.3),

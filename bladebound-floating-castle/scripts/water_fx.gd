@@ -408,16 +408,17 @@ void fragment() {
 	// ray about the wave-perturbed plane normal; sample an analytic
 	// mirrored environment — zenith/horizon sky gradient, dark shore
 	// silhouette smeared near the horizon, sun disc. No render target.
-	vec3 wn = normalize(vec3((n1 - 0.5) * 0.42, 1.0, (n2 - 0.5) * 0.42));
+	vec3 wn = normalize(vec3((n1 - 0.5) * 0.16, 1.0, (n2 - 0.5) * 0.16));
 	vec3 refl = reflect(normalize(wp - CAMERA_POSITION_WORLD), wn);
 	vec3 zenith = sky_color.rgb * vec3(0.42, 0.62, 1.05);
 	vec3 env = mix(sky_color.rgb, zenith,
 		pow(clamp(refl.y, 0.0, 1.0), 0.55));
 	float shore_n = vnoise(vec2(atan(refl.x, refl.z) * 7.0,
 		(wp.x + wp.z) * 0.035));
-	vec3 shore = mix(vec3(0.08, 0.14, 0.09), vec3(0.24, 0.21, 0.15),
+	vec3 shore = mix(vec3(0.16, 0.24, 0.17), vec3(0.34, 0.32, 0.25),
 		shore_n);
-	env = mix(shore, env, smoothstep(-0.04, 0.24, refl.y));
+	shore = mix(shore, sky_color.rgb, 0.45);  // hazy mirrored shore
+	env = mix(shore, env, smoothstep(-0.02, 0.10, refl.y));
 	env += vec3(1.0, 0.94, 0.80)
 		* pow(max(dot(refl, normalize(vec3(-0.45, 0.60, -0.38))), 0.0), 90.0)
 		* 0.85;

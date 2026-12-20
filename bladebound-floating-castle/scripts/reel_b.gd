@@ -168,8 +168,8 @@ void vertex() { v_col = COLOR; v_uv = UV; }
 void fragment() {
 	float ends = sin(v_uv.y * 3.14159);
 	float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));
-	float body = pow(1.0 - facing, 1.4);
-	float a = ends * ends * body * 0.16 * v_col.a;
+	float body = pow(1.0 - facing, 2.4);
+	float a = ends * ends * body * 0.075 * v_col.a;
 	ALBEDO = v_col.rgb;
 	ALPHA = a;
 }

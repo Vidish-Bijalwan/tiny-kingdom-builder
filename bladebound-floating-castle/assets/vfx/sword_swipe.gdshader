@@ -7,10 +7,10 @@ shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled;
 
 uniform sampler2D slash_tex : filter_linear_mipmap, repeat_enable;
-uniform vec4 swipe_tint : source_color = vec4(1.0, 0.1, 0.0, 1.0);
+uniform vec4 swipe_tint : source_color = vec4(0.65, 0.85, 1.0, 1.0);
 uniform vec4 core_tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
 uniform float pan_speed = 2.6;   // texture x-pan, UV units per second
-uniform float glow = 4.5;        // additive brightness (bloom-less glow)
+uniform float glow = 2.6;        // additive brightness (bloom-less glow)
 uniform float fade = 1.0;        // whole-ribbon fade after the swing ends
 
 void fragment() {
@@ -25,16 +25,17 @@ void fragment() {
 	// Crescent profile across the ribbon: bright near the tip edge
 	// (UV.y -> 1), feathered to nothing at the hilt edge (UV.y -> 0),
 	// with a hot core line just inside the tip edge.
-	float edge = pow(clamp(UV.y, 0.0, 1.0), 1.6);
+	float edge = pow(clamp(UV.y, 0.0, 1.0), 2.6);
 	float core = pow(clamp(1.0 - abs(UV.y - 0.86) * 4.5, 0.0, 1.0), 2.0);
 	// Head flash: newest part of the arc burns brightest.
 	float head = smoothstep(0.55, 1.0, UV.x);
-	vec3 col = swipe_tint.rgb * glow * (0.75 + 0.9 * head)
-			* (0.65 + mask * 0.9)
-			+ core_tint.rgb * core * 2.2;
+	vec3 sat = pow(swipe_tint.rgb, vec3(1.6));
+	vec3 col = sat * glow * (0.8 + 0.9 * head)
+			* (0.7 + mask * 0.9)
+			+ mix(sat, core_tint.rgb, 0.45) * core * 1.1;
 	// COLOR.a = tail fade (0 at tail). Mask + edge shape the crescent.
 	ALBEDO = col;
-	ALPHA = COLOR.a * swipe_tint.a * fade * (0.18 + 0.82 * edge)
+	ALPHA = COLOR.a * swipe_tint.a * fade * (0.05 + 0.95 * edge)
 			* clamp(0.8 + mask * 0.9, 0.0, 1.0);
 	EMISSION = col * ALPHA;
 }
