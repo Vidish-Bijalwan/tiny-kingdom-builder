@@ -3771,6 +3771,8 @@ func _story_choice(_choice_id: String, _option_id: String,
 
 
 func _interact() -> void:
+	if dead:
+		return
 	var target := _nearest_interact()
 	if target.is_empty():
 		return
@@ -5307,6 +5309,8 @@ func _update_enemy_projectiles(delta: float) -> void:
 
 
 func _drink_potion(kind: String) -> void:
+	if dead:
+		return
 	if kind == "hp" and hp_potions > 0 and player_hp < player_max_hp:
 		hp_potions -= 1
 		_bump_stat("potions_drunk")
@@ -6116,6 +6120,78 @@ func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
 	_update_hud()
 
 
+## Clear every transient action/travel state that must not survive
+## death, respawn, quit-to-menu or load: a charged sword skill, aim,
+## lock-on, dash/dodge/attack timers, fall velocity, mount/glide/
+## swim/climb/grapple/vehicle/house contexts. Without this a fall
+## death respawned at the shrine still carrying -38 m/s vertical
+## velocity, and a death while charging left the charge live.
+func _reset_transient_state() -> void:
+	if charging:
+		_cancel_charge()
+	aiming = false
+	charge_power = 0.0
+	charge_pull = 0.0
+	locked_target = {}
+	blocking = false
+	attack_timer = 0.0
+	cast_timer = 0.0
+	dash_timer = 0.0
+	dodge_timer = 0.0
+	hurt_cooldown = 0.0
+	snare_timer = 0.0
+	sprint_toggled = false
+	knockback_vel = Vector3.ZERO
+	move_velocity = Vector3.ZERO
+	vertical_vel = 0.0
+	grounded = true
+	mounted = false
+	horse_hop_y = 0.0
+	horse_hop_vel = 0.0
+	gliding = false
+	climbing = {}
+	grappling = {}
+	active_vehicle = {}
+	inside_house = {}
+	submerged = false
+	breath = 100.0
+	swim_depth_now = -1.0
+
+
+## Close gameplay panels so the death screen never stacks over a
+## shop/dialogue/map and respawn never recaptures the mouse while a
+## panel still owns it (soft-lock: panel open, cursor captured).
+func _close_panels_for_death() -> void:
+	if shop_screen and shop_screen.is_open:
+		shop_screen.close()
+	if crafting_screen and crafting_screen.is_open():
+		crafting_screen.close()
+	if skill_tree_screen and skill_tree_screen.visible:
+		skill_tree_screen.close()
+	if skill_slots_screen and skill_slots_screen.visible:
+		skill_slots_screen.close()
+	if map_open:
+		_toggle_map(false)
+	if lore_open:
+		lore_open = false
+		if lore_panel:
+			lore_panel.visible = false
+		if lore_label:
+			lore_label.visible = false
+	if _chat_active:
+		_close_chat()
+	if story and story.is_open():
+		story.close_dialogue()
+	if traversal and traversal.travel_panel_open():
+		traversal.close_travel_panel()
+	if menu_screen and menu_screen.visible:
+		_close_main_menu()
+	if inventory_layer:
+		inventory_layer.visible = false
+	if skills_layer:
+		skills_layer.visible = false
+
+
 ## B1: the one player-death flow. Idempotent (dead latch), shatters
 ## into SAO-style shards, shows ONE death screen whose buttons all
 ## work, and saves so the death count survives the respawn reload.
@@ -6124,9 +6200,8 @@ func _die_player(cause: String) -> void:
 		return
 	player_hp = 0.0
 	dead = true
-	blocking = false
-	knockback_vel = Vector3.ZERO
-	move_velocity = Vector3.ZERO
+	_reset_transient_state()
+	_close_panels_for_death()
 	if pvp and pvp.duel_busy():
 		_finish_duel("opponent", "Death ends the duel.")
 	stats.deaths = int(stats.deaths) + 1
@@ -6134,14 +6209,17 @@ func _die_player(cause: String) -> void:
 	_death_shards(player.position + Vector3(0, 1.1, 0),
 		Color(0.65, 0.9, 1.0))
 	_play_sfx("frost_shatter", 0.9)
-	if not death_screen:
-		death_screen = UiKitRef.make_death_screen(
-			{"floor": floor_num, "cause": cause,
-			"xp_penalty": 0, "gold_penalty": 0},
-			{"respawn": func() -> void: _respawn_player(),
-			"respawn_shrine": func() -> void: _respawn_player(),
-			"quit_menu": func() -> void: _quit_to_menu()})
-		ui_layer.add_child(death_screen)
+	# Rebuild every death: the cached screen baked in the FIRST
+	# death's floor/cause, so later deaths reported the wrong floor.
+	if death_screen:
+		ui_layer.remove_child(death_screen)
+		death_screen.free()
+	death_screen = UiKitRef.make_death_screen(
+		{"floor": floor_num, "cause": cause,
+		"xp_penalty": 0, "gold_penalty": 0},
+		{"respawn": func() -> void: _respawn_player(),
+		"quit_menu": func() -> void: _quit_to_menu()})
+	ui_layer.add_child(death_screen)
 	death_screen.visible = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	dive_label.visible = false
@@ -6162,29 +6240,49 @@ func _respawn_player() -> void:
 	if _respawning or not dead:
 		return
 	_respawning = true
+	var corpse_pos := player.position
 	dead = false
 	_fall_death_done = false
+	_reset_transient_state()
 	player_hp = player_max_hp
 	mana = mana_max
 	stamina = stamina_max
 	exhausted = false
-	blocking = false
-	snare_timer = 0.0
-	knockback_vel = Vector3.ZERO
-	move_velocity = Vector3.ZERO
 	for key in cooldowns:
 		cooldowns[key] = 0.0
 	if survival:
 		survival.effects.clear()
-	# Reset aggro: damaged enemies near the corpse would re-aggro on
-	# sight (hp < max counts as hostile); send them home at full HP.
+	# Reset only the fight that killed you: enemies engaged near the
+	# corpse go home at full HP with wind-ups/telegraphs/enrage
+	# cleared (a boss kept its enraged speed/damage at full HP
+	# before). Damaged enemies elsewhere keep their damage: dying
+	# must not heal a distant quest target or boss for free.
 	for enemy in enemies:
-		if enemy.has("node") and is_instance_valid(enemy.node):
-			enemy.attack_cd = 0.0
-			if float(enemy.get("hp", 0.0)) < float(enemy.get("max_hp", 0.0)):
-				enemy.hp = enemy.max_hp
-				if enemy.has("home"):
-					enemy.node.position = enemy.home
+		if not (enemy.has("node") and is_instance_valid(enemy.node)):
+			continue
+		var flat: Vector3 = enemy.node.position - corpse_pos
+		flat.y = 0.0
+		if flat.length() > 55.0:
+			continue
+		enemy.attack_cd = maxf(float(enemy.get("attack_cd", 0.0)), 1.2)
+		enemy["windup_timer"] = 0.0
+		enemy["ability_windup"] = 0.0
+		enemy["flee_until"] = -1.0
+		enemy["slow_timer"] = 0.0
+		enemy["stagger_timer"] = 0.0
+		if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
+			enemy.telegraph.finish()
+			enemy.erase("telegraph")
+		if float(enemy.get("hp", 0.0)) < float(enemy.get("max_hp", 0.0)):
+			enemy.hp = enemy.max_hp
+			if enemy.has("home"):
+				enemy.node.position = enemy.home
+		if enemy.get("enraged", false):
+			enemy.enraged = false
+			if enemy.has("base_speed"):
+				enemy.speed = float(enemy.base_speed)
+			if enemy.has("base_damage"):
+				enemy.damage = float(enemy.base_damage)
 		if party:
 			party.clear_enemy(_enemy_key(enemy))
 	if dungeon and dungeon.active:
@@ -6228,9 +6326,11 @@ func _quit_to_menu() -> void:
 	dead = false
 	_respawning = false
 	_fall_death_done = false
+	_reset_transient_state()
 	player_hp = player_max_hp
 	mana = mana_max
 	stamina = stamina_max
+	exhausted = false
 	if survival:
 		survival.effects.clear()
 	game_state = "creator"
@@ -11772,6 +11872,8 @@ func _update_enemies(delta: float) -> void:
 				_play_sfx("lightning_strike", 0.7)
 			if not enemy.enraged and enemy.hp < enemy.max_hp * 0.3:
 				enemy.enraged = true
+				enemy["base_speed"] = float(enemy.speed)
+				enemy["base_damage"] = float(enemy.damage)
 				enemy.speed *= 1.35
 				enemy.damage *= 1.3
 				_show_message("%s is ENRAGED!" % enemy.villain.name)
@@ -12178,6 +12280,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			dive_intro.skip_to("done")
 			return
 	if event is InputEventKey and event.pressed and game_state == "playing":
+		if dead:
+			# Corpse input guard: potions/casts/interact/save/load and
+			# panel keys must not run while dead (R respawn is polled
+			# in _process; death-screen buttons take the mouse).
+			return
 		if _chat_active:
 			if event.keycode == KEY_ESCAPE:
 				_close_chat()
@@ -12601,6 +12708,9 @@ func _toggle_help() -> void:
 
 
 func _save_game() -> void:
+	if dead:
+		_show_message("You cannot save while dead — respawn first.")
+		return
 	# State shape lives in scripts/systems/save_codec.gd (BBSaveCodec);
 	# subsystem dicts are resolved here, in the original order.
 	inventory["hp_potion"] = hp_potions
@@ -12695,6 +12805,7 @@ func _load_game() -> void:
 	dead = false
 	_respawning = false
 	_fall_death_done = false
+	_reset_transient_state()
 	if death_screen:
 		death_screen.visible = false
 	xp_next = scalars.xp_next
