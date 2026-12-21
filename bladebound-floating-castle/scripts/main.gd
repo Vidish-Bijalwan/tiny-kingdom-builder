@@ -1433,9 +1433,14 @@ func _build_forest_scatter() -> void:
 	colliders.append_array(WV.scatter_forest(self, Vector3.ZERO,
 		WORLD_RADIUS - 4.0, 42, 0.60, _forest_avoid, 1.0, "",
 		height_fn))
+	# Tree unification: unique trees are the primary forest (above);
+	# this layer is the textured Quaternius hero accents. It used to
+	# pass unique_mix 1.0, which silently replaced every Quaternius
+	# tree with more unique trees -- the best-looking species in the
+	# project never spawned. 0.0 = Quaternius, same count budget.
 	colliders.append_array(ExternalAssetsRef.scatter_nature(self,
 		Vector3.ZERO, WORLD_RADIUS - 6.0, 4242, 0.16, _forest_avoid,
-		height_fn, 1.0))
+		height_fn, 0.0))
 
 
 func _build_undergrowth() -> void:
@@ -4586,8 +4591,9 @@ func _build_village(v: Dictionary) -> void:
 			for i in 16:
 				var a := randf() * TAU
 				var lp := Vector3(cos(a) * randf_range(28, 48), 0, sin(a) * randf_range(28, 48))
-				_model("res://assets/kaykit/nature/tree_single_A.gltf", centre + lp,
-					randf() * TAU, randf_range(6.0, 8.5))
+				_model("res://assets/external/quaternius-nature/CommonTree_%d.gltf"
+					% (1 + i % 2), centre + lp,
+					randf() * TAU, randf_range(0.95, 1.3))
 				colliders.append({"pos": centre + lp, "radius": 0.7})
 		"mill":
 			# River strip + arched bridge + waterwheel mill house.
@@ -8649,13 +8655,13 @@ func _build_props_range(start: int, end: int) -> void:
 	]
 	# Big nature at the island edge: landmark trees, hills, a mountain.
 	var landmarks := [
-		["trees_A_large", Vector3(-58, 0, -38), 0.5, 3.2],
-		["trees_B_large", Vector3(60, 0, -30), 1.4, 3.2],
-		["trees_A_medium", Vector3(-64, 0, 18), 2.2, 3.0],
-		["trees_B_medium", Vector3(55, 0, 42), 0.2, 3.0],
-		["hills_A_trees", Vector3(-48, 0, -62), 0.8, 4.0],
-		["hills_A_trees", Vector3(50, 0, 62), 2.6, 4.0],
-		["mountain_A_grass_trees", Vector3(38, 0, -68), 0.3, 4.5],
+		["res://assets/external/quaternius-nature/CommonTree_3.gltf", Vector3(-58, 0, -38), 0.5, 1.35],
+		["res://assets/external/quaternius-nature/Pine_5.gltf", Vector3(60, 0, -30), 1.4, 1.3],
+		["res://assets/external/quaternius-nature/CommonTree_1.gltf", Vector3(-64, 0, 18), 2.2, 1.25],
+		["res://assets/external/quaternius-nature/CommonTree_2.gltf", Vector3(55, 0, 42), 0.2, 1.25],
+		["res://assets/props/hills_A_trees.gltf", Vector3(-48, 0, -62), 0.8, 4.0],
+		["res://assets/props/hills_A_trees.gltf", Vector3(50, 0, 62), 2.6, 4.0],
+		["res://assets/props/mountain_A_grass_trees.gltf", Vector3(38, 0, -68), 0.3, 4.5],
 	]
 	var entries: Array = []
 	entries.append_array(props)
@@ -8686,11 +8692,10 @@ func _build_props_range(start: int, end: int) -> void:
 				for offset in [-0.45, 0.0, 0.45]:
 					colliders.append({"pos": centre + dir * offset * float(entry[3]), "radius": 0.42})
 		else:
-			var lm := _model("res://assets/props/%s.gltf" % entry[0], entry[1], entry[2], entry[3])
-			if lm and entry[0].ends_with("_large"):
-				lm.scale = Vector3(3.4, 10.0, 3.4)
-			elif lm and entry[0].ends_with("_medium"):
-				lm.scale = Vector3(3.0, 6.0, 3.0)
+			# Landmarks are real-world-scale models now (Quaternius
+			# trees ~7-9 m at scale 1); entry[3] is the plain
+			# multiplier, no per-name scale override.
+			var lm := _model(entry[0], entry[1], entry[2], entry[3])
 			colliders.append({"pos": entry[1], "radius": 4.5})
 
 func _find_anim(node: Node) -> AnimationPlayer:

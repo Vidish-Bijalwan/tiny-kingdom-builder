@@ -1244,19 +1244,14 @@ static func _xf(pos: Vector3, rot_y: float, scale_v: Vector3) -> Transform3D:
 ## scale = world height multiplier (models are ~1.1-1.7 units tall, dead
 ## tree ~5). weight = relative frequency. tint = instance colour range
 ## (dark, desaturated — the anti-candy fix).
+## Tree unification (environment slice 1): the KayKit tree_single and
+## props trees_A/B "lollipop" species are retired from scatter -- their
+## flat candy canopy silhouette fought both the procedural unique trees
+## (primary) and the textured Quaternius trees (external_assets
+## NATURE_SPECIES, hero accents). What remains here is the conifer /
+## autumn / dead accent layer only; Floor-1 broadleaf comes from
+## unique_trees + Quaternius, never from this table.
 const SPECIES := [
-	{"path": "res://assets/kaykit/nature/tree_single_A.gltf", "weight": 22.0,
-		"smin": 5.8, "smax": 8.3, "col": 0.7, "xz": 1.0},
-	{"path": "res://assets/kaykit/nature/tree_single_B.gltf", "weight": 22.0,
-		"smin": 5.8, "smax": 8.3, "col": 0.7, "xz": 1.0},
-	{"path": "res://assets/props/trees_A_medium.gltf", "weight": 14.0,
-		"smin": 4.6, "smax": 6.5, "col": 0.8, "xz": 0.5},
-	{"path": "res://assets/props/trees_B_medium.gltf", "weight": 14.0,
-		"smin": 5.1, "smax": 7.3, "col": 0.8, "xz": 0.5},
-	{"path": "res://assets/props/trees_A_large.gltf", "weight": 8.0,
-		"smin": 9.7, "smax": 12.9, "col": 0.9, "xz": 0.35},
-	{"path": "res://assets/props/trees_B_large.gltf", "weight": 8.0,
-		"smin": 7.7, "smax": 10.3, "col": 0.9, "xz": 0.4},
 	{"path": "res://assets/floor2/kenney-nature-kit/tree_pineTallA.glb", "weight": 7.0,
 		"smin": 6.5, "smax": 9.2, "col": 0.7, "xz": 1.0},
 	{"path": "res://assets/floor2/kenney-nature-kit/tree_pineRoundA.glb", "weight": 5.0,
@@ -1286,7 +1281,7 @@ static func _pick_species(rng: RandomNumberGenerator) -> Dictionary:
 static func _tree_tint(rng: RandomNumberGenerator) -> Color:
 	# Wide per-instance range (lane K): neighbouring pines must not read
 	# as one stamped cone army — value, warmth and a rare sun-gold tree.
-	var v := rng.randf_range(0.30, 0.60)
+	var v := rng.randf_range(0.38, 0.66)
 	var warm := rng.randf_range(-0.09, 0.17)
 	if rng.randf() < 0.06:
 		warm += 0.22
