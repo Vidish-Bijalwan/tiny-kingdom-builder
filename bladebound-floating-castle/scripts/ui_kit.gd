@@ -3003,27 +3003,316 @@ static func make_pause_screen(callbacks := {}, info := {}) -> Screen:
 ## Accessibility.to_dict() merged with audio volumes as `values`.
 ## Emits value_changed(id, value); action ids: back apply reset
 ## rebind_<action_id> (coordinator captures next key, then rebuilds).
+## ---- Settings concept style (dark navy + thin gold, 21 Dec) -------------
+const NAVY := Color(0.016, 0.045, 0.09, 0.97)
+const NAVY_SOFT := Color(0.03, 0.07, 0.13, 0.88)
+const NAVY_ROW := Color(0.05, 0.10, 0.18, 0.55)
+const SET_GOLD := Color(0.83, 0.65, 0.36)
+const SET_GOLD_B := Color(1.0, 0.86, 0.55)
+const SET_TEXT := Color(0.94, 0.90, 0.80)
+const SET_DIM := Color(0.62, 0.70, 0.84)
+
+static func _navy_style(bg: Color, border: Color, radius := 6,
+		bw := 1, pad_h := 14.0, pad_v := 8.0) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = bg
+	s.border_color = border
+	s.set_border_width_all(bw)
+	s.set_corner_radius_all(radius)
+	s.content_margin_left = pad_h
+	s.content_margin_right = pad_h
+	s.content_margin_top = pad_v
+	s.content_margin_bottom = pad_v
+	s.shadow_color = Color(0, 0, 0, 0.45)
+	s.shadow_size = 6
+	s.shadow_offset = Vector2(0, 2)
+	return s
+
+static func _diamond_tex(bright: bool) -> Texture2D:
+	var key := "set_diamond_b" if bright else "set_diamond"
+	if _tex_cache.has(key):
+		return _tex_cache[key]
+	var S := 28
+	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
+	var c := Vector2(S * 0.5, S * 0.5)
+	for y in S:
+		for x in S:
+			var d := absf(x - c.x) + absf(y - c.y)
+			if d < 12.0:
+				var col := Color(0.10, 0.07, 0.03)
+				if d > 9.5:
+					col = SET_GOLD_B if bright else SET_GOLD
+				elif d > 7.5:
+					col = Color(0.45, 0.32, 0.14)
+				img.set_pixel(x, y, col)
+			if Vector2(x, y).distance_to(c) < 2.2:
+				img.set_pixel(x, y, SET_GOLD_B)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache[key] = tex
+	return tex
+
+class SetOrnament:
+	extends Control
+	var mode := "crest"  # crest | corners | dev | audio | display
+	func _init(p_mode := "crest") -> void:
+		mode = p_mode
+		mouse_filter = MOUSE_FILTER_IGNORE
+		resized.connect(queue_redraw)
+	func _dia(c: Vector2, r: float, col: Color, fill := false) -> void:
+		var pts := PackedVector2Array([c + Vector2(0, -r),
+			c + Vector2(r * 0.72, 0), c + Vector2(0, r),
+			c + Vector2(-r * 0.72, 0)])
+		if fill:
+			draw_colored_polygon(pts, col)
+		for i in 4:
+			draw_line(pts[i], pts[(i + 1) % 4], col, 1.6, true)
+	func _draw() -> void:
+		var g := UiKit.SET_GOLD
+		var gb := UiKit.SET_GOLD_B
+		if mode == "corners":
+			var r := Rect2(Vector2.ZERO, size).grow(-5)
+			draw_rect(r, Color(g, 0.85), false, 1.4)
+			draw_rect(r.grow(-4), Color(g, 0.35), false, 1.0)
+			var cs := [r.position, Vector2(r.end.x, r.position.y),
+				Vector2(r.position.x, r.end.y), r.end]
+			var ds := [Vector2(1, 1), Vector2(-1, 1),
+				Vector2(1, -1), Vector2(-1, -1)]
+			for i in 4:
+				var c: Vector2 = cs[i]
+				var d: Vector2 = ds[i]
+				# Corner flourish: double L + arc + diamond.
+				draw_line(c, c + Vector2(d.x * 46, 0), gb, 2.0, true)
+				draw_line(c, c + Vector2(0, d.y * 46), gb, 2.0, true)
+				draw_line(c + Vector2(d.x * 7, d.y * 7),
+					c + Vector2(d.x * 34, d.y * 7), Color(g, 0.7), 1.2, true)
+				draw_line(c + Vector2(d.x * 7, d.y * 7),
+					c + Vector2(d.x * 7, d.y * 34), Color(g, 0.7), 1.2, true)
+				draw_arc(c + Vector2(d.x * 16, d.y * 16), 10.0,
+					0, TAU, 24, Color(g, 0.75), 1.3, true)
+				_dia(c + Vector2(d.x * 52, d.y * 3), 5.0, gb, true)
+				_dia(c + Vector2(d.x * 3, d.y * 52), 5.0, gb, true)
+			_dia(Vector2(size.x * 0.5, 5), 6.0, gb, true)
+			_dia(Vector2(size.x * 0.5, size.y - 5), 6.0, gb, true)
+			return
+		if mode == "crest":
+			var c := Vector2(size.x * 0.5, size.y * 0.52)
+			# Wing flourishes either side of a shield diamond.
+			for sgn in [-1.0, 1.0]:
+				var pts := PackedVector2Array()
+				for i in 17:
+					var t := float(i) / 16.0
+					pts.append(c + Vector2(sgn * (16.0 + t * 86.0),
+						6.0 - sin(t * PI) * 13.0 + t * 7.0))
+				draw_polyline(pts, g, 1.8, true)
+				var pts2 := PackedVector2Array()
+				for i in 17:
+					var t := float(i) / 16.0
+					pts2.append(c + Vector2(sgn * (16.0 + t * 64.0),
+						12.0 - sin(t * PI) * 8.0 + t * 5.0))
+				draw_polyline(pts2, Color(g, 0.6), 1.2, true)
+				_dia(c + Vector2(sgn * 108, 13), 4.5, gb, true)
+			_dia(c, 17.0, gb)
+			_dia(c, 10.0, g)
+			draw_circle(c, 3.0, gb)
+			draw_line(c + Vector2(0, -24), c + Vector2(0, -17), gb, 2.0)
+			_dia(c + Vector2(0, -27), 4.0, gb, true)
+			return
+		# Section icons in a diamond frame.
+		var c2 := size * 0.5
+		var r2 := minf(size.x, size.y) * 0.46
+		_dia(c2, r2, g)
+		_dia(c2, r2 * 0.82, Color(g, 0.45))
+		if mode == "dev":
+			draw_string(UiKit.title_font(700),
+				Vector2(0, c2.y + 7), "</>",
+				HORIZONTAL_ALIGNMENT_CENTER, size.x, 19, gb)
+		elif mode == "audio":
+			# Speaker + sound arcs.
+			draw_colored_polygon(PackedVector2Array([
+				c2 + Vector2(-11, -4), c2 + Vector2(-5, -4),
+				c2 + Vector2(2, -10), c2 + Vector2(2, 10),
+				c2 + Vector2(-5, 4), c2 + Vector2(-11, 4)]), gb)
+			draw_arc(c2 + Vector2(3, 0), 7.0, -0.9, 0.9, 16, gb, 2.0, true)
+			draw_arc(c2 + Vector2(3, 0), 12.0, -0.9, 0.9, 20, g, 1.8, true)
+		elif mode == "display":
+			draw_rect(Rect2(c2 + Vector2(-12, -9), Vector2(24, 17)),
+				gb, false, 2.0)
+			draw_line(c2 + Vector2(0, 8), c2 + Vector2(0, 13), gb, 2.0)
+			draw_line(c2 + Vector2(-7, 13), c2 + Vector2(7, 13), gb, 2.0)
+		else:  # access: person-ish diamond + dot
+			draw_circle(c2 + Vector2(0, -7), 4.5, gb)
+			draw_arc(c2 + Vector2(0, 12), 10.0, PI * 1.15, PI * 1.85,
+				20, gb, 2.4, true)
+
 static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
-	var s := _screen(callbacks, 0.78)
-	var v := _center_panel(s, Vector2(640, 0))
-	v.add_child(title_label("Settings", 32))
-	v.add_child(gold_rule())
+	var s := _screen(callbacks, 0.16)  # backdrop/world stays visible
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	s.add_child(center)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(920, 686)
+	panel.add_theme_stylebox_override("panel",
+		_navy_style(NAVY, Color(SET_GOLD, 0.9), 8, 1, 36, 14))
+	center.add_child(panel)
+	var corners := SetOrnament.new("corners")
+	corners.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel.add_child(corners)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 7)
+	panel.add_child(v)
+	s.resized.connect(func() -> void:
+		if s.size.x > 100.0:
+			panel.custom_minimum_size = Vector2(
+				minf(920.0, s.size.x - 28.0),
+				minf(686.0, s.size.y - 14.0)))
+	# Crest + title + engraved rule (concept header).
+	var crest := SetOrnament.new("crest")
+	crest.custom_minimum_size = Vector2(280, 28)
+	crest.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	v.add_child(crest)
+	v.add_child(title_label("Settings", 34, SET_GOLD_B, 7.0))
+	var rule := gold_rule(540)
+	rule.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	v.add_child(rule)
+
+	var emit_val := func(id: String, val: Variant) -> void:
+		s.value_changed.emit(id, val)
+		var cb = callbacks.get(id, null)
+		if cb is Callable and cb.is_valid():
+			cb.call(val)
+
+	var make_pill := func(id: String, dflt: bool) -> Button:
+		var b := Button.new()
+		b.toggle_mode = true
+		b.button_pressed = bool(values.get(id, dflt))
+		b.custom_minimum_size = Vector2(96, 34)
+		b.add_theme_font_override("font", title_font(700, 1.5))
+		b.add_theme_font_size_override("font_size", 14)
+		var paint := func() -> void:
+			var on := b.button_pressed
+			b.text = "ON  ●" if on else "○  OFF"
+			b.add_theme_color_override("font_color",
+				Color(0.12, 0.08, 0.02) if on else SET_TEXT)
+			b.add_theme_color_override("font_hover_color",
+				Color(0.12, 0.08, 0.02) if on else SET_GOLD_B)
+			b.add_theme_color_override("font_pressed_color",
+				Color(0.12, 0.08, 0.02))
+			var bg := Color(0.85, 0.66, 0.36, 0.98) if on \
+				else Color(0.05, 0.09, 0.16, 0.95)
+			for st in ["normal", "hover", "pressed", "focus"]:
+				var bd := SET_GOLD_B if st in ["hover", "focus"] \
+					else Color(SET_GOLD, 0.85)
+				b.add_theme_stylebox_override(st,
+					_navy_style(bg, bd, 17, 1, 12, 4))
+		paint.call()
+		b.toggled.connect(func(on: bool) -> void:
+			if ui_sound_hook.is_valid():
+				ui_sound_hook.call("toggle_on" if on else "toggle_off", 1.0)
+			paint.call()
+			emit_val.call(id, on))
+		b.mouse_entered.connect(func() -> void:
+			if ui_sound_hook.is_valid():
+				ui_sound_hook.call("hover", 1.0))
+		return b
+
+	var row_panel := func() -> PanelContainer:
+		var p := PanelContainer.new()
+		p.add_theme_stylebox_override("panel", _navy_style(
+			Color(0, 0, 0, 0), Color(0, 0, 0, 0), 6, 1, 10, 3))
+		p.mouse_entered.connect(func() -> void:
+			p.add_theme_stylebox_override("panel", _navy_style(
+				NAVY_ROW, Color(SET_GOLD, 0.45), 6, 1, 10, 3)))
+		p.mouse_exited.connect(func() -> void:
+			p.add_theme_stylebox_override("panel", _navy_style(
+				Color(0, 0, 0, 0), Color(0, 0, 0, 0), 6, 1, 10, 3)))
+		return p
+
+	var row_label := func(text: String, w: float) -> Label:
+		var l := label(text, 16, SET_TEXT, {"serif": true})
+		l.custom_minimum_size.x = w
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		return l
+
+	# Dev Mode banner (concept top row).
+	var dev_panel := PanelContainer.new()
+	dev_panel.add_theme_stylebox_override("panel", _navy_style(
+		NAVY_SOFT, Color(SET_GOLD, 0.55), 8, 1, 18, 10))
+	v.add_child(dev_panel)
+	var dev_h := HBoxContainer.new()
+	dev_h.add_theme_constant_override("separation", 16)
+	dev_panel.add_child(dev_h)
+	var dev_icon := SetOrnament.new("dev")
+	dev_icon.custom_minimum_size = Vector2(48, 48)
+	dev_h.add_child(dev_icon)
+	var dev_text := VBoxContainer.new()
+	dev_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dev_text.alignment = BoxContainer.ALIGNMENT_CENTER
+	dev_text.add_theme_constant_override("separation", 2)
+	dev_text.add_child(label("Dev Mode", 23, Color(0.97, 0.90, 0.74),
+		{"serif": true}))
+	dev_text.add_child(label(
+		"Creative mode — fly, invincible, F8 panel. "
+		+ "Enable developer tools and debug overlays.",
+		14, SET_DIM, {"serif": true}))
+	dev_h.add_child(dev_text)
+	var dev_pill: Button = make_pill.call("dev_creative", false)
+	dev_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	dev_h.add_child(dev_pill)
+
+	# Scrolling body: Audio | Display columns, then accessibility.
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(596, 430)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size.y = 240
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	v.add_child(scroll)
-	var rows := VBoxContainer.new()
-	rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	rows.add_theme_constant_override("separation", 8)
-	scroll.add_child(rows)
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 10)
+	scroll.add_child(body)
 
-	var add_slider := func(id: String, text: String, lo: float, hi: float,
-			step: float, fmt: String, dflt := -999.0) -> void:
+	var cols_panel := PanelContainer.new()
+	cols_panel.add_theme_stylebox_override("panel", _navy_style(
+		Color(0.02, 0.05, 0.10, 0.72), Color(SET_GOLD, 0.45),
+		8, 1, 20, 14))
+	body.add_child(cols_panel)
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 18)
+	cols_panel.add_child(cols)
+	var audio_col := VBoxContainer.new()
+	audio_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	audio_col.add_theme_constant_override("separation", 5)
+	cols.add_child(audio_col)
+	var vsep := VSeparator.new()
+	vsep.add_theme_stylebox_override("separator", _navy_style(
+		Color(SET_GOLD, 0.35), Color(0, 0, 0, 0), 0, 0, 0, 0))
+	cols.add_child(vsep)
+	var disp_col := VBoxContainer.new()
+	disp_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	disp_col.add_theme_constant_override("separation", 5)
+	cols.add_child(disp_col)
+
+	var section_head := func(col: VBoxContainer, icon: String,
+			text: String) -> void:
 		var h := HBoxContainer.new()
 		h.add_theme_constant_override("separation", 12)
-		var name_l := label(text, 16, TEXT)
-		name_l.custom_minimum_size.x = 210
-		h.add_child(name_l)
+		var ic := SetOrnament.new(icon)
+		ic.custom_minimum_size = Vector2(36, 36)
+		h.add_child(ic)
+		var t := label(text, 25, Color(0.97, 0.90, 0.74),
+			{"serif": true})
+		t.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		h.add_child(t)
+		col.add_child(h)
+		col.add_child(gold_rule())
+
+	var add_slider := func(col: VBoxContainer, id: String, text: String,
+			lo: float, hi: float, step: float, fmt: String,
+			dflt := -999.0, scale := 1.0, label_w := 118.0) -> void:
+		var p: PanelContainer = row_panel.call()
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 10)
+		p.add_child(h)
+		h.add_child(row_label.call(text, label_w))
 		var slider := HSlider.new()
 		slider.min_value = lo
 		slider.max_value = hi
@@ -3031,140 +3320,182 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 		slider.value = float(values.get(id,
 				dflt if dflt > -900.0 else (lo + hi) * 0.5))
 		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		slider.custom_minimum_size.y = 28
-		var track := StyleBoxFlat.new()
-		track.bg_color = Color(0.16, 0.11, 0.07)
-		track.set_corner_radius_all(3)
-		track.content_margin_top = 3.0
-		track.content_margin_bottom = 3.0
-		var filled := track.duplicate() as StyleBoxFlat
-		filled.bg_color = BRONZE
+		slider.custom_minimum_size.y = 26
+		var track := _navy_style(Color(0.04, 0.06, 0.10, 0.95),
+			Color(SET_GOLD, 0.5), 3, 1, 0, 2)
+		var filled := _navy_style(Color(0.78, 0.58, 0.28, 0.98),
+			Color(SET_GOLD_B, 0.8), 3, 1, 0, 2)
 		slider.add_theme_stylebox_override("slider", track)
 		slider.add_theme_stylebox_override("grabber_area", filled)
-		slider.add_theme_stylebox_override("grabber_area_highlight", filled)
+		slider.add_theme_stylebox_override("grabber_area_highlight",
+			_navy_style(Color(0.95, 0.74, 0.38, 1.0), SET_GOLD_B,
+				3, 1, 0, 2))
+		slider.add_theme_icon_override("grabber", _diamond_tex(false))
+		slider.add_theme_icon_override("grabber_highlight",
+			_diamond_tex(true))
 		h.add_child(slider)
-		var val_l := label(fmt % slider.value, 15, GOLD_BRIGHT,
-			{"bold": true})
-		val_l.custom_minimum_size.x = 64
-		h.add_child(val_l)
+		var val_panel := PanelContainer.new()
+		val_panel.add_theme_stylebox_override("panel", _navy_style(
+			Color(0.03, 0.06, 0.12, 0.95), Color(SET_GOLD, 0.6),
+			5, 1, 8, 4))
+		var val_l := label(fmt % (slider.value * scale), 15,
+			Color(0.97, 0.90, 0.74),
+			{"serif": true, "align": HORIZONTAL_ALIGNMENT_CENTER})
+		val_l.custom_minimum_size.x = 38
+		val_panel.add_child(val_l)
+		h.add_child(val_panel)
 		slider.value_changed.connect(func(val: float) -> void:
 			if ui_sound_hook.is_valid():
 				ui_sound_hook.call("slider", 0.8 + val * 0.5)
-			val_l.text = fmt % val
-			s.value_changed.emit(id, val)
-			var cb = callbacks.get(id, null)
-			if cb is Callable and cb.is_valid():
-				cb.call(val))
-		rows.add_child(h)
+			val_l.text = fmt % (val * scale)
+			emit_val.call(id, val))
+		col.add_child(p)
 
-	var add_toggle := func(id: String, text: String,
-			dflt := false) -> void:
+	var add_toggle := func(col: VBoxContainer, id: String, text: String,
+			dflt := false, label_w := 0.0) -> void:
+		var p: PanelContainer = row_panel.call()
 		var h := HBoxContainer.new()
-		var name_l := label(text, 16, TEXT)
-		name_l.custom_minimum_size.x = 210
-		h.add_child(name_l)
-		var check := CheckBox.new()
-		check.button_pressed = bool(values.get(id, dflt))
-		check.add_theme_font_override("font", body_font())
-		check.add_theme_font_size_override("font_size", 15)
-		check.text = "On" if check.button_pressed else "Off"
-		check.toggled.connect(func(on: bool) -> void:
-			if ui_sound_hook.is_valid():
-				ui_sound_hook.call("toggle_on" if on else "toggle_off", 1.0)
-			check.text = "On" if on else "Off"
-			s.value_changed.emit(id, on)
-			var cb = callbacks.get(id, null)
-			if cb is Callable and cb.is_valid():
-				cb.call(on))
-		h.add_child(check)
-		rows.add_child(h)
+		h.add_theme_constant_override("separation", 10)
+		p.add_child(h)
+		var l: Label = row_label.call(text, label_w)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(l)
+		h.add_child(make_pill.call(id, dflt))
+		col.add_child(p)
 
-	var add_choice := func(id: String, text: String, options: Array) -> void:
+	var add_choice := func(col: VBoxContainer, id: String, text: String,
+			options: Array, label_w := 128.0) -> void:
+		var p: PanelContainer = row_panel.call()
 		var h := HBoxContainer.new()
-		h.add_theme_constant_override("separation", 12)
-		var name_l := label(text, 16, TEXT)
-		name_l.custom_minimum_size.x = 210
-		h.add_child(name_l)
+		h.add_theme_constant_override("separation", 10)
+		p.add_child(h)
+		h.add_child(row_label.call(text, label_w))
 		var opt := OptionButton.new()
-		opt.add_theme_font_override("font", body_font())
-		opt.add_theme_font_size_override("font_size", 15)
+		opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		opt.custom_minimum_size.y = 31
+		opt.add_theme_font_override("font", serif_font())
+		opt.add_theme_font_size_override("font_size", 16)
+		opt.add_theme_color_override("font_color", SET_TEXT)
+		opt.add_theme_color_override("font_hover_color", SET_GOLD_B)
+		opt.add_theme_color_override("font_pressed_color", SET_GOLD_B)
+		opt.add_theme_color_override("font_focus_color", SET_GOLD_B)
+		for st in ["normal", "hover", "pressed", "focus"]:
+			var bd := SET_GOLD_B if st in ["hover", "focus"] \
+				else Color(SET_GOLD, 0.6)
+			var bg := Color(0.06, 0.11, 0.20, 0.97) if st == "hover" \
+				else Color(0.03, 0.06, 0.12, 0.97)
+			opt.add_theme_stylebox_override(st,
+				_navy_style(bg, bd, 5, 1, 12, 5))
 		for o in options:
 			opt.add_item(str(o))
 		var cur := str(values.get(id, options[0]))
 		for i in options.size():
 			if str(options[i]).to_lower() == cur.to_lower():
 				opt.selected = i
+		var pop := opt.get_popup()
+		pop.add_theme_font_override("font", serif_font())
+		pop.add_theme_font_size_override("font_size", 16)
+		pop.add_theme_color_override("font_color", SET_TEXT)
+		pop.add_theme_color_override("font_hover_color", SET_GOLD_B)
+		pop.add_theme_stylebox_override("panel", _navy_style(
+			Color(0.02, 0.05, 0.10, 0.98), Color(SET_GOLD, 0.7),
+			6, 1, 6, 6))
+		pop.add_theme_stylebox_override("hover", _navy_style(
+			Color(0.10, 0.16, 0.28, 0.98), Color(SET_GOLD, 0.5),
+			4, 1, 8, 4))
 		opt.item_selected.connect(func(i: int) -> void:
-			s.value_changed.emit(id, str(options[i]))
-			var cb = callbacks.get(id, null)
-			if cb is Callable and cb.is_valid():
-				cb.call(str(options[i])))
+			if ui_sound_hook.is_valid():
+				ui_sound_hook.call("click", 1.0)
+			emit_val.call(id, str(options[i])))
+		opt.mouse_entered.connect(func() -> void:
+			if ui_sound_hook.is_valid():
+				ui_sound_hook.call("hover", 1.0))
 		h.add_child(opt)
-		rows.add_child(h)
+		col.add_child(p)
 
-	rows.add_child(label("DEV MODE", 14, GOLD, {"title": true, "spacing": 2.0}))
-	add_toggle.call("dev_creative", "Creative mode (fly/invincible/F8 panel)")
-	rows.add_child(label("AUDIO", 14, GOLD, {"title": true, "spacing": 2.0}))
-	add_slider.call("master", "Master volume", 0.0, 1.0, 0.01, "%0.2f", 0.9)
-	add_slider.call("music", "Music", 0.0, 1.0, 0.01, "%0.2f", 0.8)
-	add_slider.call("sfx", "Sound effects", 0.0, 1.0, 0.01, "%0.2f", 0.9)
-	add_slider.call("ambient", "Ambience", 0.0, 1.0, 0.01, "%0.2f", 0.8)
-	add_slider.call("ui", "Interface sounds", 0.0, 1.0, 0.01, "%0.2f", 0.8)
-	add_choice.call("audio_preset", "Audio preset",
-		["Balanced", "Music Focus", "Quiet Night", "Combat"])
-	rows.add_child(label("DISPLAY & QUALITY", 14, GOLD,
-		{"title": true, "spacing": 2.0}))
-	add_choice.call("resolution", "Resolution",
+	section_head.call(audio_col, "audio", "Audio")
+	add_slider.call(audio_col, "master", "Master Volume",
+		0.0, 1.0, 0.01, "%d", 0.9, 100.0)
+	add_slider.call(audio_col, "music", "Music",
+		0.0, 1.0, 0.01, "%d", 0.8, 100.0)
+	add_slider.call(audio_col, "sfx", "Sound Effects",
+		0.0, 1.0, 0.01, "%d", 0.9, 100.0)
+	add_slider.call(audio_col, "ambient", "Ambience",
+		0.0, 1.0, 0.01, "%d", 0.8, 100.0)
+	add_slider.call(audio_col, "ui", "Interface",
+		0.0, 1.0, 0.01, "%d", 0.8, 100.0)
+	add_choice.call(audio_col, "audio_preset", "Audio Preset",
+		["Balanced", "Music Focus", "Quiet Night", "Combat"], 118.0)
+
+	section_head.call(disp_col, "display", "Display")
+	add_choice.call(disp_col, "resolution", "Resolution",
 		["1280x720", "1600x900", "1920x1080", "2560x1440"])
-	add_toggle.call("fullscreen", "Fullscreen")
-	add_choice.call("quality", "Quality preset",
+	add_toggle.call(disp_col, "fullscreen", "Fullscreen")
+	add_choice.call(disp_col, "quality", "Graphics Quality",
 		["Auto", "Low", "Medium", "High"])
-	# B3 Minecraft-style split: render distance (visual chunks) vs
-	# simulation distance (entity ticking), leaves fancy/fast, particles.
-	add_slider.call("render_chunks", "Render distance (chunks)",
-		2.0, 5.0, 1.0, "%.0f", 3.0)
-	add_slider.call("sim_distance", "Simulation distance (m)",
-		35.0, 140.0, 5.0, "%.0f", 75.0)
-	add_choice.call("leaves", "Leaves", ["Fancy", "Fast"])
-	add_slider.call("particle_density", "Particle density",
-		0.0, 1.0, 0.1, "%0.1f", 1.0)
-	rows.add_child(label("ACCESSIBILITY & CONTROLS", 14, GOLD,
-		{"title": true, "spacing": 2.0}))
-	add_slider.call("ui_scale", "UI scale", 0.8, 1.4, 0.05, "%0.2f×", 1.0)
-	add_slider.call("text_scale", "Text scale", 0.8, 1.5, 0.05,
-			"%0.2f×", 1.0)
-	add_slider.call("camera_shake", "Camera shake", 0.0, 1.0, 0.05,
-			"%0.2f", 1.0)
-	add_toggle.call("reduce_motion", "Reduce motion (caps shake/flash)")
-	add_slider.call("mouse_sens", "Mouse sensitivity", 0.5, 2.0, 0.05,
-			"%0.2f×", 1.0)
-	add_toggle.call("invert_y", "Invert mouse Y")
-	add_toggle.call("subtitles", "Subtitles & sound captions", true)
-	add_slider.call("subtitle_scale", "Subtitle size", 0.8, 1.6, 0.05,
-			"%0.2f×", 1.0)
-	add_toggle.call("subtitle_background", "Subtitle background plate", true)
-	add_toggle.call("high_contrast_text", "High-contrast caption text")
-	add_toggle.call("colorblind_markers", "Colourblind-safe markers")
-	add_choice.call("colorblind_mode", "Colour vision palette",
-			["Off", "Deuteranopia", "Protanopia", "Tritanopia"])
-	add_toggle.call("rarity_icons", "Rarity shape icons (not colour only)",
-			true)
-	rows.add_child(label("RARITY CODE \u2014 shape + pips, colour optional",
-			12, TEXT_DIM, {"bold": true}))
+	add_slider.call(disp_col, "render_chunks", "Render Distance",
+		2.0, 5.0, 1.0, "%.0f", 3.0, 1.0, 128.0)
+	add_slider.call(disp_col, "sim_distance", "Simulation (m)",
+		35.0, 140.0, 5.0, "%.0f", 75.0, 1.0, 128.0)
+	add_choice.call(disp_col, "leaves", "Leaves", ["Fancy", "Fast"])
+	add_slider.call(disp_col, "particle_density", "Particles",
+		0.0, 1.0, 0.1, "%d", 1.0, 100.0, 128.0)
+
+	# Accessibility & controls (scrolls below, same navy/gold styling).
+	var acc_panel := PanelContainer.new()
+	acc_panel.add_theme_stylebox_override("panel", _navy_style(
+		Color(0.02, 0.05, 0.10, 0.72), Color(SET_GOLD, 0.45),
+		8, 1, 20, 14))
+	body.add_child(acc_panel)
+	var acc := VBoxContainer.new()
+	acc.add_theme_constant_override("separation", 5)
+	acc_panel.add_child(acc)
+	section_head.call(acc, "access", "Accessibility & Controls")
+	var acc_slider := func(id: String, text: String, lo: float, hi: float,
+			step: float, fmt: String, dflt: float) -> void:
+		add_slider.call(acc, id, text, lo, hi, step, fmt, dflt,
+			1.0, 300.0)
+	acc_slider.call("ui_scale", "UI scale", 0.8, 1.4, 0.05, "%0.2f×", 1.0)
+	acc_slider.call("text_scale", "Text scale", 0.8, 1.5, 0.05,
+		"%0.2f×", 1.0)
+	acc_slider.call("camera_shake", "Camera shake", 0.0, 1.0, 0.05,
+		"%0.2f", 1.0)
+	add_toggle.call(acc, "reduce_motion",
+		"Reduce motion (caps shake/flash)", false, 300.0)
+	acc_slider.call("mouse_sens", "Mouse sensitivity", 0.5, 2.0, 0.05,
+		"%0.2f×", 1.0)
+	add_toggle.call(acc, "invert_y", "Invert mouse Y", false, 300.0)
+	add_toggle.call(acc, "subtitles", "Subtitles & sound captions",
+		true, 300.0)
+	acc_slider.call("subtitle_scale", "Subtitle size", 0.8, 1.6, 0.05,
+		"%0.2f×", 1.0)
+	add_toggle.call(acc, "subtitle_background",
+		"Subtitle background plate", true, 300.0)
+	add_toggle.call(acc, "high_contrast_text",
+		"High-contrast caption text", false, 300.0)
+	add_toggle.call(acc, "colorblind_markers",
+		"Colourblind-safe markers", false, 300.0)
+	add_choice.call(acc, "colorblind_mode", "Colour vision palette",
+		["Off", "Deuteranopia", "Protanopia", "Tritanopia"], 300.0)
+	add_toggle.call(acc, "rarity_icons",
+		"Rarity shape icons (not colour only)", true, 300.0)
+	acc.add_child(label("RARITY CODE \u2014 shape + pips, colour optional",
+		12, SET_DIM, {"bold": true}))
 	var legend := make_rarity_legend(
 			str(values.get("colorblind_mode", "off")).to_lower())
 	legend.alignment = BoxContainer.ALIGNMENT_CENTER
-	rows.add_child(legend)
+	acc.add_child(legend)
 	var bindings: Dictionary = values.get("bindings", {})
 	if not bindings.is_empty():
-		rows.add_child(label("KEY BINDINGS  (click to rebind)", 14, GOLD,
-			{"title": true, "spacing": 2.0}))
+		acc.add_child(label("KEY BINDINGS  (click to rebind)", 14,
+			SET_GOLD, {"title": true, "spacing": 2.0}))
 		for action_id in bindings:
+			var p: PanelContainer = row_panel.call()
 			var h := HBoxContainer.new()
 			h.add_theme_constant_override("separation", 12)
-			var name_l := label(str(action_id).replace("_", " ").capitalize(),
-				16, TEXT)
-			name_l.custom_minimum_size.x = 210
+			p.add_child(h)
+			var name_l: Label = row_label.call(
+				str(action_id).replace("_", " ").capitalize(), 300.0)
 			h.add_child(name_l)
 			var b := button(str(bindings[action_id]), Vector2(140, 36),
 				false, 15)
@@ -3172,19 +3503,70 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 			b.pressed.connect(func() -> void:
 				_fire(s, callbacks, "rebind_" + aid))
 			h.add_child(b)
-			rows.add_child(h)
-	var btns := HBoxContainer.new()
-	btns.alignment = BoxContainer.ALIGNMENT_CENTER
-	btns.add_theme_constant_override("separation", 12)
-	v.add_child(btns)
-	for spec in [["Apply", "apply", true], ["Reset Defaults", "reset", false],
-			["Back  [Esc]", "back", false]]:
-		var b := button(spec[0], Vector2(180, 44), bool(spec[2]), 16)
-		var id := str(spec[1])
-		b.pressed.connect(func() -> void: _fire(s, callbacks, id))
-		btns.add_child(b)
-	return s
+			acc.add_child(p)
 
+	# Footer buttons (concept): red Apply, navy Reset / Back.
+	var btns := HBoxContainer.new()
+	btns.add_theme_constant_override("separation", 16)
+	v.add_child(btns)
+	for spec in [["Apply", "apply", true], ["↻  Reset", "reset", false],
+			["←  Back      Esc", "back", false]]:
+		var b := Button.new()
+		b.text = str(spec[0])
+		b.custom_minimum_size = Vector2(0, 44)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.add_theme_font_override("font", title_font(700, 1.5))
+		b.add_theme_font_size_override("font_size", 19)
+		var accent := bool(spec[2])
+		b.add_theme_color_override("font_color",
+			Color(0.98, 0.90, 0.76))
+		b.add_theme_color_override("font_hover_color", SET_GOLD_B)
+		b.add_theme_color_override("font_pressed_color", Color.WHITE)
+		b.add_theme_color_override("font_focus_color", SET_GOLD_B)
+		for st in ["normal", "hover", "pressed", "focus"]:
+			var bg: Color
+			if accent:
+				bg = Color(0.62, 0.14, 0.10, 0.98) if st == "hover" \
+					else Color(0.45, 0.09, 0.07, 0.98)
+				if st == "pressed":
+					bg = Color(0.34, 0.06, 0.05, 0.98)
+			else:
+				bg = Color(0.07, 0.13, 0.24, 0.98) if st == "hover" \
+					else Color(0.03, 0.07, 0.14, 0.98)
+				if st == "pressed":
+					bg = Color(0.02, 0.04, 0.09, 0.98)
+			var bd := SET_GOLD_B if st in ["hover", "focus"] \
+				else Color(SET_GOLD, 0.85)
+			b.add_theme_stylebox_override(st,
+				_navy_style(bg, bd, 6, 1, 16, 8))
+		var id := str(spec[1])
+		b.mouse_entered.connect(func() -> void:
+			if ui_sound_hook.is_valid():
+				ui_sound_hook.call("hover", 1.0)
+			var tw := b.create_tween()
+			b.pivot_offset = b.size * 0.5
+			tw.tween_property(b, "scale", Vector2(1.025, 1.06), 0.12))
+		b.mouse_exited.connect(func() -> void:
+			var tw := b.create_tween()
+			tw.tween_property(b, "scale", Vector2.ONE, 0.12))
+		b.pressed.connect(func() -> void:
+			if ui_sound_hook.is_valid():
+				ui_sound_hook.call("click", 1.0)
+			_fire(s, callbacks, id))
+		btns.add_child(b)
+	var note := label("Changes require confirmation to take effect.",
+		13, SET_DIM, {"serif": true, "italic": true,
+		"align": HORIZONTAL_ALIGNMENT_CENTER})
+	note.custom_minimum_size.y = 22
+	note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	v.add_child(note)
+	# Bottom-left key hints (concept).
+	var hints := label("[Esc]  Back        ◉  Select", 14,
+		Color(0.90, 0.84, 0.70), {"serif": true, "shadow": true})
+	hints.position = Vector2(18, -34)
+	hints.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	s.add_child(hints)
+	return s
 
 ## Default control list for the help screen — mirrors main.gd today.
 ## NOTE conflicts for coordinator: H is horse in main.gd today, so help is
