@@ -1212,7 +1212,7 @@ func _build_water() -> void:
 	for k in 6:
 		var ring := Node3D.new()
 		ring.position = Vector3((k % 3 - 1) * 13.0 + sin(k * 2.4) * 4.0, 0,
-			(k / 3) * 16.0 - 8.0)
+			int(k / 3.0) * 16.0 - 8.0)
 		s.add_child(ring)
 		var xf2: Array = []
 		var cols2: Array = []

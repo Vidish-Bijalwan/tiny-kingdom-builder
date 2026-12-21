@@ -149,10 +149,10 @@ func _build_pending() -> void:
 
 
 func stats() -> Dictionary:
-	var visible := 0
+	var visible_count := 0
 	var visible_chunks := 0
 	for c in _chunks:
-		visible += int(c.current)
+		visible_count += int(c.current)
 		if int(c.current) > 0:
 			visible_chunks += 1
 	return {
@@ -161,7 +161,7 @@ func stats() -> Dictionary:
 		"placed_kit": _placed_kit,
 		"placed_textured": _placed_textured,
 		"placed_total": _placed_kit + _placed_textured,
-		"visible_instances": visible,
+		"visible_instances": visible_count,
 	}
 
 

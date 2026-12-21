@@ -161,7 +161,6 @@ var _sites: Dictionary = {}      # register # -> site Node3D
 var _colliders: Array = []
 var _mat_cache: Dictionary = {}
 var _mesh_cache: Dictionary = {}
-var _rng := RandomNumberGenerator.new()
 
 
 func validate() -> Dictionary:
@@ -604,7 +603,7 @@ func _build_terrain() -> void:
 	cols = []
 	rng.seed = 6401
 	for i in 17:
-		var layer := i / 6
+		var layer := int(i / 6.0)
 		xf.append(_xf(Vector3(rng.randf_range(-3.4, 3.4) * (1.0 - layer * 0.22),
 			0.9 + layer * 1.75, rng.randf_range(-3.0, 3.0)),
 			Vector3(rng.randf_range(2.4, 4.2), 1.9, rng.randf_range(2.2, 3.6)),

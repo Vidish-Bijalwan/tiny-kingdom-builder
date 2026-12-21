@@ -482,7 +482,7 @@ func _gen_buildings(rng: RandomNumberGenerator) -> void:
 		Color(0.72, 0.64, 0.52))
 	_add_landmark(_plaza + Vector2(88, 62), 52, 28, -0.08,
 		Color(0.76, 0.60, 0.42))
-	var mill_p := _river[_river.size() / 3] + Vector2(-46, 6)
+	var mill_p := _river[int(_river.size() / 3.0)] + Vector2(-46, 6)
 	_add_landmark(mill_p, 34, 26, 0.3, Color(0.70, 0.56, 0.44))
 
 
@@ -773,9 +773,9 @@ func _draw_labels(ci: CanvasItem) -> void:
 		INK_SOFT, HORIZONTAL_ALIGNMENT_CENTER)
 	_text(ci, "Market Hall", _plaza + Vector2(88, 98), _font_italic, 16,
 		INK_SOFT, HORIZONTAL_ALIGNMENT_CENTER)
-	_text(ci, "Mill", _river[_river.size() / 3] + Vector2(-46, -22),
+	_text(ci, "Mill", _river[int(_river.size() / 3.0)] + Vector2(-46, -22),
 		_font_italic, 16, INK_SOFT, HORIZONTAL_ALIGNMENT_CENTER)
-	_text(ci, "the Sky-River", _river[_river.size() * 3 / 4]
+	_text(ci, "the Sky-River", _river[int(_river.size() * 3.0 / 4.0)]
 		+ Vector2(-4, 0), _font_italic, 17, Color(0.24, 0.38, 0.42, 0.9),
 		HORIZONTAL_ALIGNMENT_CENTER)
 	for g in _gates:

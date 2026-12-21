@@ -141,7 +141,7 @@ static func face_count(mesh: Mesh, surface: int = 0) -> int:
 	if surface >= mesh.get_surface_count():
 		return 0
 	var arrays := mesh.surface_get_arrays(surface)
-	return (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3
+	return int((arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3.0)
 
 
 ## One fern frond: broad arched leaf ribbon with serrated edges and a

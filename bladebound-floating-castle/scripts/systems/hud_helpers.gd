@@ -17,10 +17,31 @@ extends RefCounted
 ##   compass_heading(cam_yaw) -> float (degrees, 0..360)
 ##   compass_strip(heading) -> String
 ##   compass_arrow(heading, to_obj) -> String
+##   ticker_rect(viewport, tray) -> Rect2 (pouch/armoury chip)
 
 const Cfg = preload("res://scripts/systems/game_config.gd")
 const Party = preload("res://scripts/party_raid.gd")
 const UiKit = preload("res://scripts/ui_kit.gd")
+
+
+## Pouch/armoury ticker chip (issue #5): sits right of the hotbar
+## tray, same baseline, width capped to the space actually free so
+## it can never clip the right edge or overlap the tray. On narrow
+## viewports with <240px free it stacks above the tray instead,
+## right-aligned inside the safe margin. Pure math, unit-tested in
+## tests/hud_layout_test.gd.
+static func ticker_rect(viewport: Vector2, tray: Rect2) -> Rect2:
+	const MARGIN := 16.0
+	const GAP := 8.0
+	const MAX_W := 504.0
+	var free_w := viewport.x - MARGIN - (tray.end.x + GAP)
+	if free_w >= 240.0:
+		var w := minf(MAX_W, free_w)
+		return Rect2(viewport.x - MARGIN - w, tray.position.y,
+			w, tray.size.y)
+	var w2 := minf(MAX_W, viewport.x - MARGIN * 2.0)
+	return Rect2(viewport.x - MARGIN - w2,
+		tray.position.y - GAP - 36.0, w2, 36.0)
 
 
 static func compass_heading(cam_yaw: float) -> float:
