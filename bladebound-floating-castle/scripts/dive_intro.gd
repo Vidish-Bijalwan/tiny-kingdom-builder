@@ -124,6 +124,7 @@ var _on_appearance: Callable = Callable()
 var _title: Label
 var _subtitle: Label
 var _panel: PanelContainer
+var _panel_style: StyleBoxFlat
 var _panel_box: VBoxContainer
 var _hint: Label
 var _hint_panel: PanelContainer
@@ -318,7 +319,7 @@ class BackdropFX:
 			draw_circle(Vector2(sx, sy), 1.6 if i % 7 == 0 else 1.0,
 				Color(0.92, 0.96, 1.0, 0.55 * tw))
 		# Pulsing moon glow, upper right (matches backdrop moon).
-		var moon := Vector2(w * 0.845, h * 0.16)
+		var moon := Vector2(w * 0.815, h * 0.15)
 		var pulse := 0.05 + 0.02 * sin(t * 0.6)
 		draw_circle(moon, h * 0.11, Color(0.75, 0.85, 1.0, pulse))
 		draw_circle(moon, h * 0.065, Color(0.88, 0.93, 1.0, pulse + 0.03))
@@ -339,10 +340,10 @@ class BackdropFX:
 				Color(0.65, 0.85, 1.0, a), 2.0, true)
 		# Bottom vignette: hides the backdrop art's baked-in menu ghost
 		# and grounds the hint plaque.
-		for i in 40:
-			var ft := float(i) / 39.0
-			draw_rect(Rect2(0, h * (0.70 + 0.30 * ft), w, h * 0.30 / 40.0 + 1.0),
-				Color(0.01, 0.02, 0.05, minf(0.96, 1.7 * pow(ft, 1.5))))
+		for i in 24:
+			var ft := float(i) / 23.0
+			draw_rect(Rect2(0, h * (0.88 + 0.12 * ft), w, h * 0.12 / 24.0 + 1.0),
+				Color(0.01, 0.02, 0.05, 0.30 * pow(ft, 1.5)))
 		# Rising gold motes.
 		for i in 26:
 			var mx := _hash01(i * 11 + 4) * w + sin(t * 0.5 + float(i)) * 14.0
@@ -1010,15 +1011,12 @@ func _build_ui() -> void:
 	for child in get_children():
 		child.queue_free()
 	_backdrop = TextureRect.new()
-	# Crop the concept art above its baked-in menu panel (bottom third)
-	# so no ghost options show behind ours.
-	var atlas := AtlasTexture.new()
-	atlas.atlas = load("res://assets/ui/threshold-backdrop.jpg")
-	atlas.region = Rect2(0, 0, 1600, 600)
-	_backdrop.texture = atlas
+	# Full concept plate (menu painted out): castle, moon, waterfalls
+	# and title all visible behind a small translucent panel.
+	_backdrop.texture = load("res://assets/ui/threshold-backdrop-clean.jpg")
 	_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_backdrop.stretch_mode = TextureRect.STRETCH_SCALE
+	_backdrop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_backdrop)
 	_backdrop.resized.connect(func() -> void:
@@ -1045,6 +1043,7 @@ func _build_ui() -> void:
 	add_child(_subtitle)
 	_panel = PanelContainer.new()
 	var panel_style := StyleBoxFlat.new()
+	_panel_style = panel_style
 	panel_style.bg_color = Color(0.015, 0.03, 0.06, 0.90)
 	panel_style.border_color = Color(0.85, 0.68, 0.35, 0.75)
 	panel_style.set_border_width_all(1)
@@ -1142,11 +1141,14 @@ func _enter_state(next: String) -> void:
 	_subtitle.visible = not is_command
 	_panel.visible = state != "tunnel"
 	if is_command:
-		_panel.offset_left = -240
-		_panel.offset_right = 240
-		_panel.offset_top = -145
-		_panel.offset_bottom = 245
+		# Smaller, lower, translucent: backdrop stays the hero.
+		_panel.offset_left = -205
+		_panel.offset_right = 205
+		_panel.offset_top = -95
+		_panel.offset_bottom = 235
+		_panel_style.bg_color = Color(0.015, 0.03, 0.06, 0.44)
 	else:
+		_panel_style.bg_color = Color(0.015, 0.03, 0.06, 0.90)
 		_panel.offset_left = -330
 		_panel.offset_right = 330
 		_panel.offset_top = -150
@@ -1423,7 +1425,7 @@ func _process(delta: float) -> void:
 		# edges never show), FX layer redrawn at 20 Hz. Cheap: one
 		# texture transform + ~150 primitive draws, no shaders.
 		_anim_t += delta
-		var zoom := 1.075 + 0.018 * sin(_anim_t * 0.11)
+		var zoom := 1.03 + 0.010 * sin(_anim_t * 0.11)
 		_backdrop.scale = Vector2.ONE * zoom
 		_backdrop.position = Vector2(sin(_anim_t * 0.07) * 11.0,
 			cos(_anim_t * 0.05) * 7.0)
