@@ -3557,7 +3557,8 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 	var note := label("Changes require confirmation to take effect.",
 		13, SET_DIM, {"serif": true, "italic": true,
 		"align": HORIZONTAL_ALIGNMENT_CENTER})
-	note.custom_minimum_size.y = 22
+	note.custom_minimum_size.y = 28
+	note.clip_text = false
 	note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	v.add_child(note)
 	# Bottom-left key hints (concept).
