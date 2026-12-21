@@ -88,6 +88,7 @@ const BBWorldRef = preload("res://scripts/systems/world_queries.gd")  # structur
 const BBActorRef = preload("res://scripts/systems/actor_helpers.gd")  # structure round 3
 const GrassChunksRef = preload("res://scripts/grass_chunks.gd")  # grass trick: chunked LOD rings
 const BBHudRef = preload("res://scripts/systems/hud_helpers.gd")  # structure round 3
+const BBPaletteRef = preload("res://scripts/systems/palette.gd")  # locked palette/grade
 const ARC_GRAVITY := BBArcRef.GRAVITY
 const CHARACTER_REGISTRY := BBContentRef.CHARACTER_REGISTRY
 const WEAPON_REGISTRY := BBContentRef.WEAPON_REGISTRY
@@ -1204,17 +1205,17 @@ func _build_world() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.9, 0.93, 0.97)
-	env.ambient_light_energy = 0.22
+	env.ambient_light_color = BBPaletteRef.AMBIENT_DAY
+	env.ambient_light_energy = BBPaletteRef.AMBIENT_ENERGY_DAY
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.4, 0.55, 0.72)
-	env.fog_density = 0.0035
+	env.fog_light_color = BBPaletteRef.SKY_HORIZON_DAY
+	env.fog_density = BBPaletteRef.FOG_DENSITY
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 0.66
+	env.tonemap_exposure = BBPaletteRef.TONEMAP_EXPOSURE
 	env.adjustment_enabled = true
-	env.adjustment_brightness = 0.94
-	env.adjustment_contrast = 1.06
-	env.adjustment_saturation = 1.14
+	env.adjustment_brightness = BBPaletteRef.ADJUSTMENT_BRIGHTNESS
+	env.adjustment_contrast = BBPaletteRef.ADJUSTMENT_CONTRAST
+	env.adjustment_saturation = BBPaletteRef.ADJUSTMENT_SATURATION
 	env_node.environment = env
 	environment_ref = env
 	add_child(env_node)
@@ -12946,15 +12947,17 @@ func _update_day_night(delta: float) -> void:
 	var day := clampf(elevation * 2.2 + 0.25, 0.0, 1.0)
 	var dusk := clampf(1.0 - absf(elevation) * 3.5, 0.0, 1.0)
 	if sky_material:
-		sky_material.sky_top_color = Color(0.015, 0.03, 0.09).lerp(Color(0.12, 0.3, 0.6), day)
-		sky_material.sky_horizon_color = Color(0.04, 0.06, 0.13).lerp(Color(0.52, 0.66, 0.8), day).lerp(Color(0.9, 0.45, 0.24), dusk * 0.75)
-		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.45, 0.55, 0.70), day)  # Reel3 cloud-sea haze
+		sky_material.sky_top_color = BBPaletteRef.SKY_TOP_NIGHT.lerp(BBPaletteRef.SKY_TOP_DAY, day)
+		sky_material.sky_horizon_color = BBPaletteRef.SKY_HORIZON_NIGHT.lerp(BBPaletteRef.SKY_HORIZON_DAY, day).lerp(BBPaletteRef.SKY_HORIZON_DUSK, dusk * 0.75)
+		sky_material.ground_bottom_color = BBPaletteRef.GROUND_BOTTOM_NIGHT.lerp(BBPaletteRef.GROUND_BOTTOM_DAY, day)  # Reel3 cloud-sea haze
 		sky_material.ground_horizon_color = sky_material.sky_horizon_color
 	if environment_ref:
-		environment_ref.ambient_light_energy = lerpf(0.18, 0.38, day) \
+		environment_ref.ambient_light_energy = lerpf(BBPaletteRef.AMBIENT_ENERGY_NIGHT, BBPaletteRef.AMBIENT_ENERGY_DAY, day) \
 			* (1.0 - 0.22 * _env_storm_dark) + _env_lightning_flash * 0.55
-		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.80, 0.85, 0.92), day).lerp(Color(1.0, 0.72, 0.52), dusk * 0.45)
-		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
+		environment_ref.ambient_light_color = BBPaletteRef.AMBIENT_NIGHT.lerp(BBPaletteRef.AMBIENT_DAY, day).lerp(BBPaletteRef.AMBIENT_DUSK, dusk * 0.45)
+		# Fog follows the horizon, but never below the night floor:
+		# near-black fog turned distant islands into black cutouts.
+		environment_ref.fog_light_color = (sky_material.sky_horizon_color if sky_material else BBPaletteRef.SKY_HORIZON_DAY).lerp(BBPaletteRef.FOG_NIGHT, (1.0 - day) * 0.55)
 	if star_material:
 		star_material.albedo_color.a = clampf(-elevation * 2.5, 0.0, 0.95)
 		if stars_node:
