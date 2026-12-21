@@ -121,6 +121,22 @@ var _fx_acc: float = 0.0
 var _redraw_acc: float = 0.0
 var _preview: AppearancePreview
 var _welcome_enter: MenuOption
+# Creator ("Your Reflection") full-screen concept plate + live overlay.
+var _creator_root: Control
+var _creator_stage: Control
+var _creator_hero: TextureRect
+var _creator_hero_mat: ShaderMaterial
+var _creator_drag: float = 0.0
+var _creator_dragging: bool = false
+var _c_hair_value: Label
+var _c_style_value: Label
+var _c_eye_value: Label
+var _c_height_value: Label
+var _c_pager: Label
+var _c_hair_btns: Array = []
+var _c_eye_btns: Array = []
+var _c_thumb_btns: Array = []
+var _c_height_slider: CreatorHeight
 
 
 class DiveView:
@@ -451,6 +467,217 @@ class MenuOption:
 			draw_line(Vector2(24, h - 1), Vector2(w - 24, h - 1),
 				Color(gold, 0.65 if _hovered else 0.32), 1.2, true)
 
+
+
+class CreatorSwatch:
+	extends Button
+	## Circular glossy hair swatch / eye disc (concept creator panel).
+	var swatch_color: Color = Color.WHITE
+	var eye_tex: Texture2D
+	var selected: bool = false:
+		set(v):
+			selected = v
+			queue_redraw()
+	var _hovered: bool = false
+
+	func _init() -> void:
+		focus_mode = Control.FOCUS_ALL
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		for st in ["normal", "hover", "pressed", "focus", "disabled"]:
+			add_theme_stylebox_override(st, StyleBoxEmpty.new())
+		mouse_entered.connect(func() -> void:
+			_hovered = true
+			queue_redraw())
+		mouse_exited.connect(func() -> void:
+			_hovered = false
+			queue_redraw())
+		focus_entered.connect(queue_redraw)
+		focus_exited.connect(queue_redraw)
+
+	func _draw() -> void:
+		var c := size * 0.5
+		var r := minf(size.x, size.y) * 0.5 - 3.0
+		var gold := Color(0.92, 0.72, 0.40)
+		var bright := Color(1.0, 0.88, 0.52)
+		if selected or _hovered or has_focus():
+			draw_arc(c, r + 2.5, 0, TAU, 48,
+				bright if selected else Color(gold, 0.75),
+				2.4 if selected else 1.6, true)
+		if eye_tex:
+			# Eye art cropped from the concept, clipped to a disc by
+			# drawing it then ringing it; corners are panel-navy.
+			draw_texture_rect(eye_tex, Rect2(c - Vector2(r, r),
+				Vector2(r, r) * 2.0), false)
+			draw_arc(c, r, 0, TAU, 48, Color(gold, 0.55), 1.4, true)
+		else:
+			draw_circle(c, r, swatch_color.darkened(0.32))
+			draw_circle(c + Vector2(-r * 0.14, -r * 0.20), r * 0.84,
+				swatch_color)
+			draw_circle(c + Vector2(-r * 0.30, -r * 0.38), r * 0.42,
+				Color(1, 1, 1, 0.30))
+			draw_circle(c + Vector2(-r * 0.38, -r * 0.48), r * 0.18,
+				Color(1, 1, 1, 0.55))
+			draw_arc(c, r - 1.5, PI * 0.15, PI * 0.85, 24,
+				Color(1, 1, 1, 0.28), 2.0, true)
+			draw_arc(c, r, 0, TAU, 48, Color(gold, 0.45), 1.2, true)
+		if selected and not eye_tex:
+			# Concept check mark on the chosen hair colour.
+			var ink := Color(0.10, 0.08, 0.05, 0.85) \
+				if swatch_color.get_luminance() > 0.45 \
+				else Color(1.0, 0.94, 0.80, 0.95)
+			draw_polyline(PackedVector2Array([
+				c + Vector2(-r * 0.42, 0), c + Vector2(-r * 0.12, r * 0.34),
+				c + Vector2(r * 0.48, -r * 0.38)]), ink, 3.2, true)
+
+
+class CreatorThumb:
+	extends Button
+	## Hair-style thumbnail cropped from the concept art.
+	var thumb_tex: Texture2D
+	var selected: bool = false:
+		set(v):
+			selected = v
+			queue_redraw()
+	var _hovered: bool = false
+
+	func _init() -> void:
+		focus_mode = Control.FOCUS_ALL
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		for st in ["normal", "hover", "pressed", "focus", "disabled"]:
+			add_theme_stylebox_override(st, StyleBoxEmpty.new())
+		mouse_entered.connect(func() -> void:
+			_hovered = true
+			queue_redraw())
+		mouse_exited.connect(func() -> void:
+			_hovered = false
+			queue_redraw())
+		focus_entered.connect(queue_redraw)
+		focus_exited.connect(queue_redraw)
+
+	func _draw() -> void:
+		var gold := Color(0.92, 0.72, 0.40)
+		var bright := Color(1.0, 0.88, 0.52)
+		if thumb_tex:
+			draw_texture_rect(thumb_tex, Rect2(Vector2.ZERO, size), false,
+				Color.WHITE if selected or _hovered
+				else Color(0.72, 0.74, 0.82, 0.92))
+		if selected:
+			draw_rect(Rect2(Vector2.ZERO, size), bright, false, 2.4, true)
+			draw_rect(Rect2(Vector2(3, 3), size - Vector2(6, 6)),
+				Color(gold, 0.55), false, 1.0, true)
+		elif _hovered or has_focus():
+			draw_rect(Rect2(Vector2.ZERO, size), Color(gold, 0.85),
+				false, 1.8, true)
+		else:
+			draw_rect(Rect2(Vector2.ZERO, size), Color(gold, 0.35),
+				false, 1.0, true)
+
+
+class CreatorHeight:
+	extends Control
+	## Concept height slider: gold track, diamond knob, drag/click.
+	signal value_changed(v: float)
+	var min_value: float = 1.50
+	var max_value: float = 1.95
+	var value: float = 1.80:
+		set(v):
+			value = clampf(v, min_value, max_value)
+			queue_redraw()
+	var _dragging: bool = false
+
+	func _init() -> void:
+		mouse_filter = MOUSE_FILTER_STOP
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		focus_mode = Control.FOCUS_ALL
+
+	func _frac() -> float:
+		return (value - min_value) / (max_value - min_value)
+
+	func _set_from_x(x: float) -> void:
+		var v := min_value + clampf(x / maxf(size.x, 1.0), 0.0, 1.0) \
+			* (max_value - min_value)
+		v = snappedf(v, 0.01)
+		if absf(v - value) > 0.0001:
+			value = v
+			value_changed.emit(value)
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				_dragging = mb.pressed
+				if mb.pressed:
+					_set_from_x(mb.position.x)
+				accept_event()
+		elif event is InputEventMouseMotion and _dragging:
+			_set_from_x((event as InputEventMouseMotion).position.x)
+			accept_event()
+		elif event is InputEventKey and event.pressed:
+			var k := (event as InputEventKey).keycode
+			if k in [KEY_LEFT, KEY_RIGHT]:
+				value = snappedf(value + (0.01 if k == KEY_RIGHT
+					else -0.01), 0.01)
+				value_changed.emit(value)
+				accept_event()
+
+	func _draw() -> void:
+		var gold := Color(0.92, 0.72, 0.40)
+		var bright := Color(1.0, 0.88, 0.52)
+		var y := size.y * 0.5
+		draw_line(Vector2(0, y), Vector2(size.x, y),
+			Color(gold, 0.35), 2.0, true)
+		var kx := size.x * _frac()
+		draw_line(Vector2(0, y), Vector2(kx, y), bright, 2.6, true)
+		for i in 9:  # ruler ticks
+			var tx := size.x * float(i) / 8.0
+			draw_line(Vector2(tx, y - 4), Vector2(tx, y + 4),
+				Color(gold, 0.45), 1.0, true)
+		var c := Vector2(kx, y)
+		draw_colored_polygon(PackedVector2Array([
+			c + Vector2(0, -10), c + Vector2(7, 0), c + Vector2(0, 10),
+			c + Vector2(-7, 0)]), Color(0.16, 0.10, 0.04))
+		draw_polyline(PackedVector2Array([
+			c + Vector2(0, -10), c + Vector2(7, 0), c + Vector2(0, 10),
+			c + Vector2(-7, 0), c + Vector2(0, -10)]), bright, 1.8, true)
+		draw_circle(c, 2.4, bright)
+
+
+class CreatorHotspot:
+	extends Button
+	## Transparent live button over baked concept art (Step Through
+	## banner, Random/Reset, gear). Hover/focus = warm gold glow.
+	var glow_rect: bool = false
+	var _hovered: bool = false
+
+	func _init(p_glow_rect := false) -> void:
+		glow_rect = p_glow_rect
+		focus_mode = Control.FOCUS_ALL
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		for st in ["normal", "hover", "pressed", "focus", "disabled"]:
+			add_theme_stylebox_override(st, StyleBoxEmpty.new())
+		mouse_entered.connect(func() -> void:
+			_hovered = true
+			queue_redraw())
+		mouse_exited.connect(func() -> void:
+			_hovered = false
+			queue_redraw())
+		focus_entered.connect(queue_redraw)
+		focus_exited.connect(queue_redraw)
+		button_down.connect(queue_redraw)
+		button_up.connect(queue_redraw)
+
+	func _draw() -> void:
+		if not (_hovered or has_focus() or is_pressed()):
+			return
+		var bright := Color(1.0, 0.88, 0.52)
+		if glow_rect:
+			draw_rect(Rect2(Vector2(2, 2), size - Vector2(4, 4)),
+				Color(1.0, 0.62, 0.25, 0.20 if is_pressed() else 0.13))
+			draw_rect(Rect2(Vector2(2, 2), size - Vector2(4, 4)),
+				Color(bright, 0.85), false, 1.8, true)
+		else:
+			draw_arc(size * 0.5, minf(size.x, size.y) * 0.5 - 2.0,
+				0, TAU, 40, Color(bright, 0.80), 1.8, true)
 
 
 class AppearancePreview:
@@ -1066,6 +1293,7 @@ func _build_ui() -> void:
 	_panel_box = VBoxContainer.new()
 	_panel_box.add_theme_constant_override("separation", 12)
 	_panel.add_child(_panel_box)
+	_build_creator()
 
 
 
@@ -1096,7 +1324,7 @@ func _clear_panel() -> void:
 	for child in _panel_box.get_children():
 		_panel_box.remove_child(child)
 		child.queue_free()
-	_preview = null
+	# _preview is the creator's hidden sync preview; keep it alive.
 
 
 func _enter_state(next: String) -> void:
@@ -1115,16 +1343,18 @@ func _enter_state(next: String) -> void:
 	if _backdrop_fx:
 		_backdrop_fx.visible = is_command
 	if _frame:
-		_frame.visible = state != "tunnel"
+		_frame.visible = state in ["command", "welcome"]
 		_frame.queue_redraw()
-	_tunnel.visible = not is_command
+	if _creator_root:
+		_creator_root.visible = state == "appearance"
+	_tunnel.visible = not is_command and state != "appearance"
 	_tunnel.welcome_art = state == "welcome"
 	_tunnel.fade = 0.96 if state == "welcome" else 0.0
 	_tunnel.queue_redraw()
 	# Welcome title is baked into the concept art; hide ours there.
-	_title.visible = not is_command and state != "welcome"
-	_subtitle.visible = not is_command and state != "welcome"
-	_panel.visible = state != "tunnel"
+	_title.visible = false
+	_subtitle.visible = false
+	_panel.visible = state in ["command", "welcome"]
 	if is_command:
 		# Smaller, lower, translucent: backdrop stays the hero.
 		_panel.offset_left = -205
@@ -1223,12 +1453,13 @@ func _enter_state(next: String) -> void:
 			add_child(_welcome_enter)
 			_set_hint("")
 		"appearance":
-			_title.text = "YOUR REFLECTION"
-			_subtitle.text = "This is how the castle will know you."
-			_panel_box.add_child(build_appearance_panel(appearance,
-				_on_appearance_changed,
-				str(_opts.get("model_path",
-					_opts.get("character_path", "")))))
+			# Concept creator screen: plate + live overlay (title,
+			# hero and class are baked into the art).
+			if _preview and is_instance_valid(_preview):
+				_preview.set_model_path(str(_opts.get("model_path",
+					_opts.get("character_path", ""))))
+				_preview.set_appearance(appearance)
+			_creator_refresh()
 			_set_hint("Shape yourself, then step through")
 		"done":
 			_title.text = ""
@@ -1250,15 +1481,6 @@ func _enter_state(next: String) -> void:
 		pstyle.content_margin_top = inset - 2.0
 		pstyle.content_margin_bottom = inset - 2.0
 	match state:
-		"appearance":
-			_panel.offset_left = -478
-			_panel.offset_right = 478
-			_panel.offset_top = -208
-			_panel.offset_bottom = 268
-			_title.offset_top = 34
-			_title.offset_bottom = 90
-			_subtitle.offset_top = 92
-			_subtitle.offset_bottom = 122
 		"welcome":
 			_panel.offset_left = -300
 			_panel.offset_right = 300
@@ -1342,13 +1564,9 @@ func set_appearance(data: Dictionary, notify := true) -> void:
 		HEIGHT_RANGE.x, HEIGHT_RANGE.y)
 	merged.height_scale = float(merged.height_m) / REFERENCE_HEIGHT_M
 	appearance = merged
-	if _started and state == "appearance" and _panel_box:
-		_clear_panel()
-		_panel_box.add_child(build_appearance_panel(appearance,
-			_on_appearance_changed,
-			str(_opts.get("model_path",
-				_opts.get("character_path", "")))))
-	elif _preview:
+	if _started and state == "appearance":
+		_creator_refresh()
+	if _preview and is_instance_valid(_preview):
 		_preview.set_appearance(appearance)
 	if notify:
 		_on_appearance_changed(appearance)
@@ -1356,7 +1574,7 @@ func set_appearance(data: Dictionary, notify := true) -> void:
 
 func _on_appearance_changed(data: Dictionary) -> void:
 	appearance = data.duplicate()
-	if _preview:
+	if _preview and is_instance_valid(_preview):
 		_preview.set_appearance(appearance)
 	appearance_changed.emit(appearance.duplicate())
 	if _on_appearance.is_valid():
@@ -1413,6 +1631,30 @@ func _process(delta: float) -> void:
 			if absf(f - _tunnel.fade) > 0.001:
 				_tunnel.fade = f
 				_tunnel.queue_redraw()
+	if state == "appearance" and _creator_root and _creator_root.visible:
+		_anim_t += delta
+		# Fit the 1280x720 stage into the window (letterboxed).
+		var vp := get_viewport_rect().size
+		var fit := minf(vp.x / 1280.0, vp.y / 720.0)
+		_creator_stage.scale = Vector2.ONE * fit
+		# Living hero: breathing + sway + drag-turn + mouse parallax
+		# + height-slider scale, all about his feet on the platform.
+		if not _creator_dragging:
+			_creator_drag = lerpf(_creator_drag, 0.0, minf(delta * 0.7, 1.0))
+		var mp := get_global_mouse_position()
+		var target := Vector2(
+			clampf(mp.x / maxf(vp.x, 1.0), 0.0, 1.0) - 0.5,
+			clampf(mp.y / maxf(vp.y, 1.0), 0.0, 1.0) - 0.5) * 2.0
+		_parallax = _parallax.lerp(target, minf(delta * 2.5, 1.0))
+		var height_factor := 1.0 + (float(appearance.height_m)
+			- REFERENCE_HEIGHT_M) * 0.14
+		var breath := 1.0 + 0.0035 * sin(_anim_t * 1.55)
+		_creator_hero.scale = Vector2.ONE * height_factor * breath
+		_creator_hero.rotation = 0.0028 * sin(_anim_t * 0.62) \
+			+ _creator_drag
+		_creator_hero.position = Vector2(
+			-_parallax.x * 5.0 + _creator_drag * 260.0,
+			-_parallax.y * 3.0 + 1.6 * sin(_anim_t * 1.55))
 	match state:
 		"tunnel":
 			if _elapsed >= float(DURATIONS.tunnel):
@@ -1436,6 +1678,373 @@ func _unhandled_input(event: InputEvent) -> void:
 			_skipped = true
 			advance()
 			get_viewport().set_input_as_handled()
+		elif state == "appearance" and key == KEY_R:
+			_creator_randomize()
+			get_viewport().set_input_as_handled()
+		elif state == "appearance" and key == KEY_ESCAPE:
+			_enter_state("welcome")  # baked "Esc Back" hint
+			get_viewport().set_input_as_handled()
+		elif state == "appearance" and key in [KEY_ENTER, KEY_KP_ENTER]:
+			advance()
+			get_viewport().set_input_as_handled()
+
+
+## --- Creator ("Your Reflection") concept screen -------------------
+## Full-bleed plate from the generated concept art (panel interior
+## repainted navy; hero/title/class/APPEARANCE header/Step Through
+## banner kept) with live controls at the concept's exact positions.
+## Stage is authored at 1280x720 and scaled to fit, so overlay and
+## plate never drift apart. Hero layer = same plate masked to the
+## swordsman, breathing/swaying/parallaxing over the identical base.
+const CREATOR_HAIR_DISPLAY := {"Silver": "Silver White",
+	"Raven": "Raven Black", "Chestnut": "Chestnut", "Ember": "Ember",
+	"Wheat": "Wheat Gold", "Verdant": "Verdant", "Sky": "Sky Blue",
+	"Violet": "Violet"}
+const CREATOR_STYLE_DISPLAY := {"Long": "Flowing Long",
+	"Swept": "Swept", "Braided": "Braided", "Topknot": "Topknot",
+	"Crop": "Crop", "Wild": "Wild"}
+const CREATOR_EYE_DISPLAY := {"Blue": "Moon Blue", "Brown": "Umber",
+	"Amber": "Amber", "Green": "Verdant", "Grey": "Moon Grey",
+	"Violet": "Violet"}
+## Thumbnail order (concept crops) -> hair styles; Topknot is reached
+## with the pager arrows, which cycle all six styles.
+const CREATOR_THUMB_STYLES: Array = ["Long", "Braided", "Swept",
+	"Crop", "Wild"]
+## Eye crops in atlas order: blue, grey, amber, green, red, purple,
+## near-black. Map each game eye colour to its closest crop.
+const CREATOR_HAIR_ORDER: Array = [4, 0, 1, 2, 3, 6, 7, 5]
+const CREATOR_EYE_ORDER: Array = [3, 4, 1, 2, 5, 0]
+const CREATOR_EYE_CROP := {"Blue": 0, "Grey": 1, "Amber": 2,
+	"Green": 3, "Violet": 5, "Brown": 6}
+
+const CREATOR_HERO_SHADER := """
+shader_type canvas_item;
+uniform vec4 hair_tint : source_color = vec4(0.82, 0.84, 0.88, 1.0);
+uniform float tint_strength = 0.0;
+float feather(float v, float a, float b) {
+	return smoothstep(a, b, v);
+}
+void fragment() {
+	vec4 col = texture(TEXTURE, UV);
+	// Mask to the swordsman (feathered box, title zone excluded).
+	float m = feather(UV.x, 0.055, 0.10) * (1.0 - feather(UV.x, 0.50, 0.555));
+	m *= feather(UV.y, 0.075, 0.13) * (1.0 - feather(UV.y, 0.965, 0.995));
+	// Keep baked title (top-left) and CLASS block (bottom-left)
+	// out of the moving layer so they never ghost.
+	m *= mix(feather(UV.y, 0.24, 0.295), 1.0, feather(UV.x, 0.25, 0.315));
+	m *= mix(1.0 - feather(UV.y, 0.585, 0.65), 1.0, feather(UV.x, 0.195, 0.265));
+	// Hair tint: bright, desaturated pixels inside the hair zones
+	// (flowing hair + head; white shirt sits outside both).
+	bool hair_zone = (UV.x > 0.125 && UV.x < 0.318 && UV.y > 0.165 && UV.y < 0.50)
+		|| (UV.x > 0.29 && UV.x < 0.39 && UV.y > 0.085 && UV.y < 0.24);
+	// Never tint the moon.
+	if (distance(UV * vec2(1.778, 1.0), vec2(0.24 * 1.778, 0.10)) < 0.108) {
+		hair_zone = false;
+	}
+	if (hair_zone && tint_strength > 0.001) {
+		float lum = dot(col.rgb, vec3(0.299, 0.587, 0.114));
+		float sat = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+		float w = smoothstep(0.32, 0.72, lum) * (1.0 - smoothstep(0.10, 0.30, sat));
+		vec3 tinted = hair_tint.rgb * (0.35 + lum * 1.05);
+		col.rgb = mix(col.rgb, tinted, w * tint_strength);
+	}
+	col.a *= m;
+	COLOR = col;
+}
+"""
+
+
+func _c_label(text: String, pos: Vector2, width: float,
+		align := HORIZONTAL_ALIGNMENT_LEFT, serif := false,
+		font_size := 14) -> Label:
+	var l := UiKitRef.label(text, font_size,
+		Color(0.95, 0.91, 0.82),
+		{"serif": serif, "title": not serif, "spacing": 2.0,
+		"align": align, "outline": 4})
+	l.position = pos
+	l.size = Vector2(width, 24)
+	_creator_stage.add_child(l)
+	return l
+
+
+func _c_atlas(path: String, region: Rect2) -> AtlasTexture:
+	var at := AtlasTexture.new()
+	at.atlas = load(path)
+	at.region = region
+	return at
+
+
+func _build_creator() -> void:
+	_creator_root = Control.new()
+	_creator_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_creator_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_creator_root.visible = false
+	add_child(_creator_root)
+	# Letterbox fill: same plate, dimmed, covered.
+	var fill := TextureRect.new()
+	fill.texture = load("res://assets/ui/creator-reflection.jpg")
+	fill.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fill.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	fill.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	fill.modulate = Color(0.35, 0.38, 0.48)
+	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_creator_root.add_child(fill)
+	_creator_stage = Control.new()
+	_creator_stage.size = Vector2(1280, 720)
+	_creator_stage.set_anchors_preset(Control.PRESET_CENTER)
+	_creator_stage.offset_left = -640
+	_creator_stage.offset_right = 640
+	_creator_stage.offset_top = -360
+	_creator_stage.offset_bottom = 360
+	_creator_stage.pivot_offset = Vector2(640, 360)
+	_creator_stage.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_creator_root.add_child(_creator_stage)
+	var plate := TextureRect.new()
+	plate.texture = load("res://assets/ui/creator-reflection.jpg")
+	plate.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	plate.set_anchors_preset(Control.PRESET_FULL_RECT)
+	plate.stretch_mode = TextureRect.STRETCH_SCALE
+	plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_creator_stage.add_child(plate)
+	# Living hero layer over the identical base plate.
+	_creator_hero = TextureRect.new()
+	_creator_hero.texture = plate.texture
+	_creator_hero.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_creator_hero.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_creator_hero.stretch_mode = TextureRect.STRETCH_SCALE
+	_creator_hero.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_creator_hero.pivot_offset = Vector2(405, 662)
+	var shader := Shader.new()
+	shader.code = CREATOR_HERO_SHADER
+	_creator_hero_mat = ShaderMaterial.new()
+	_creator_hero_mat.shader = shader
+	_creator_hero.material = _creator_hero_mat
+	_creator_stage.add_child(_creator_hero)
+	# Drag on the hero = "rotate" sway (baked hint, bottom-left).
+	var drag := Control.new()
+	drag.position = Vector2(70, 90)
+	drag.size = Vector2(620, 590)
+	drag.mouse_default_cursor_shape = Control.CURSOR_DRAG
+	drag.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				_creator_dragging = mb.pressed
+		elif event is InputEventMouseMotion and _creator_dragging:
+			_creator_drag = clampf(_creator_drag
+				+ (event as InputEventMouseMotion).relative.x * 0.0016,
+				-0.055, 0.055))
+	_creator_stage.add_child(drag)
+	# --- APPEARANCE panel controls (concept positions, 1280x720) ---
+	_c_label("HAIR COLOUR", Vector2(752, 114), 220)
+	_c_hair_value = _c_label("", Vector2(972, 112), 232,
+		HORIZONTAL_ALIGNMENT_RIGHT, true, 16)
+	_c_hair_btns.clear()
+	for i in CREATOR_HAIR_ORDER.size():
+		var entry: Dictionary = HAIR_COLOURS[CREATOR_HAIR_ORDER[i]]
+		var btn := CreatorSwatch.new()
+		btn.set_meta("entry_name", entry.name)
+		btn.swatch_color = entry.color
+		btn.position = Vector2(752 + i * 58.5, 143)
+		btn.size = Vector2(50, 50)
+		btn.tooltip_text = entry.name
+		var captured: Dictionary = entry
+		btn.pressed.connect(func() -> void:
+			appearance.hair_colour = captured.color
+			appearance.hair_colour_name = captured.name
+			_creator_commit())
+		_creator_stage.add_child(btn)
+		_c_hair_btns.append(btn)
+	_c_label("HAIR STYLE", Vector2(752, 220), 220)
+	_c_style_value = _c_label("", Vector2(972, 218), 232,
+		HORIZONTAL_ALIGNMENT_RIGHT, true, 16)
+	_c_thumb_btns.clear()
+	for i in CREATOR_THUMB_STYLES.size():
+		var style_name: String = CREATOR_THUMB_STYLES[i]
+		var btn := CreatorThumb.new()
+		btn.thumb_tex = _c_atlas(
+			"res://assets/ui/creator-hair-thumbs.jpg",
+			Rect2(i * 80, 0, 80, 70))
+		btn.position = Vector2(752 + i * 92, 248)
+		btn.size = Vector2(80, 72)
+		btn.tooltip_text = style_name
+		var captured_style := style_name
+		btn.pressed.connect(func() -> void:
+			appearance.hair_style = captured_style
+			_creator_commit())
+		_creator_stage.add_child(btn)
+		_c_thumb_btns.append(btn)
+	_c_label("EYE COLOUR", Vector2(752, 340), 220)
+	_c_eye_value = _c_label("", Vector2(972, 338), 232,
+		HORIZONTAL_ALIGNMENT_RIGHT, true, 16)
+	_c_eye_btns.clear()
+	for i in CREATOR_EYE_ORDER.size():
+		var entry: Dictionary = EYE_COLOURS[CREATOR_EYE_ORDER[i]]
+		var btn := CreatorSwatch.new()
+		btn.set_meta("entry_name", entry.name)
+		btn.eye_tex = _c_atlas("res://assets/ui/creator-eyes.png",
+			Rect2(int(CREATOR_EYE_CROP.get(entry.name, 0)) * 56, 0, 56, 56))
+		btn.position = Vector2(753 + i * 82, 368)
+		btn.size = Vector2(52, 52)
+		btn.tooltip_text = entry.name
+		var captured: Dictionary = entry
+		btn.pressed.connect(func() -> void:
+			appearance.eye_colour = captured.color
+			appearance.eye_colour_name = captured.name
+			_creator_commit())
+		_creator_stage.add_child(btn)
+		_c_eye_btns.append(btn)
+	_c_label("HEIGHT", Vector2(752, 442), 220)
+	_c_height_value = _c_label("", Vector2(972, 440), 232,
+		HORIZONTAL_ALIGNMENT_RIGHT, true, 16)
+	_c_label("Short", Vector2(752, 466), 60,
+		HORIZONTAL_ALIGNMENT_LEFT, true, 14)
+	_c_label("Tall", Vector2(1144, 466), 60,
+		HORIZONTAL_ALIGNMENT_RIGHT, true, 14)
+	_c_height_slider = CreatorHeight.new()
+	_c_height_slider.position = Vector2(812, 464)
+	_c_height_slider.size = Vector2(330, 26)
+	_c_height_slider.min_value = HEIGHT_RANGE.x
+	_c_height_slider.max_value = HEIGHT_RANGE.y
+	_c_height_slider.value_changed.connect(func(v: float) -> void:
+		appearance.height_m = v
+		_creator_commit())
+	_creator_stage.add_child(_c_height_slider)
+	var sil := TextureRect.new()
+	sil.texture = load("res://assets/ui/creator-silhouettes.png")
+	sil.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	sil.position = Vector2(838, 492)
+	sil.size = Vector2(204, 54)
+	sil.stretch_mode = TextureRect.STRETCH_SCALE
+	sil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_creator_stage.add_child(sil)
+	# Pager: cycles all six hair styles.
+	var prev_btn := CreatorHotspot.new()
+	prev_btn.position = Vector2(854, 546)
+	prev_btn.size = Vector2(30, 30)
+	prev_btn.tooltip_text = "Previous hair style"
+	prev_btn.pressed.connect(func() -> void: _creator_cycle_style(-1))
+	_creator_stage.add_child(prev_btn)
+	_c_label("‹", Vector2(854, 546), 30,
+		HORIZONTAL_ALIGNMENT_CENTER, true, 22)
+	_c_pager = _c_label("", Vector2(888, 550), 84,
+		HORIZONTAL_ALIGNMENT_CENTER, true, 16)
+	var next_btn := CreatorHotspot.new()
+	next_btn.position = Vector2(976, 546)
+	next_btn.size = Vector2(30, 30)
+	next_btn.tooltip_text = "Next hair style"
+	next_btn.pressed.connect(func() -> void: _creator_cycle_style(1))
+	_creator_stage.add_child(next_btn)
+	_c_label("›", Vector2(976, 546), 30,
+		HORIZONTAL_ALIGNMENT_CENTER, true, 22)
+	# Baked-art hotspots: Random / Reset / Step Through / gear / help.
+	var random_btn := CreatorHotspot.new()
+	random_btn.position = Vector2(1104, 44)
+	random_btn.size = Vector2(54, 56)
+	random_btn.tooltip_text = "Randomize appearance (R)"
+	random_btn.pressed.connect(_creator_randomize)
+	_creator_stage.add_child(random_btn)
+	var reset_btn := CreatorHotspot.new()
+	reset_btn.position = Vector2(1164, 44)
+	reset_btn.size = Vector2(54, 56)
+	reset_btn.tooltip_text = "Reset appearance"
+	reset_btn.pressed.connect(func() -> void:
+		appearance = default_appearance()
+		_creator_commit())
+	_creator_stage.add_child(reset_btn)
+	var step_btn := CreatorHotspot.new(true)
+	step_btn.position = Vector2(762, 586)
+	step_btn.size = Vector2(436, 58)
+	step_btn.tooltip_text = "Step Through"
+	step_btn.pressed.connect(func() -> void:
+		if state == "appearance":
+			advance())
+	_creator_stage.add_child(step_btn)
+	var gear_btn := CreatorHotspot.new()
+	gear_btn.position = Vector2(1146, 6)
+	gear_btn.size = Vector2(38, 38)
+	gear_btn.tooltip_text = "Settings"
+	gear_btn.pressed.connect(func() -> void:
+		menu_action.emit("settings"))
+	_creator_stage.add_child(gear_btn)
+	var help_btn := CreatorHotspot.new()
+	help_btn.position = Vector2(1190, 6)
+	help_btn.size = Vector2(38, 38)
+	help_btn.tooltip_text = "Drag the swordsman to turn him. " \
+		+ "R randomizes, Esc goes back."
+	_creator_stage.add_child(help_btn)
+	# Hidden 3D preview kept in sync (coordinator/tests may read it);
+	# the concept hero is the visible figure on this screen.
+	_preview = AppearancePreview.new()
+	_preview.visible = false
+	_preview.process_mode = Node.PROCESS_MODE_DISABLED
+	_creator_root.add_child(_preview)
+	_creator_refresh()
+
+
+func _creator_cycle_style(dir: int) -> void:
+	var i := HAIR_STYLES.find(appearance.hair_style)
+	appearance.hair_style = HAIR_STYLES[
+		posmod(i + dir, HAIR_STYLES.size())]
+	_creator_commit()
+
+
+func _creator_randomize() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var hair: Dictionary = HAIR_COLOURS[rng.randi_range(
+		0, HAIR_COLOURS.size() - 1)]
+	var eye: Dictionary = EYE_COLOURS[rng.randi_range(
+		0, EYE_COLOURS.size() - 1)]
+	appearance.hair_colour = hair.color
+	appearance.hair_colour_name = hair.name
+	appearance.eye_colour = eye.color
+	appearance.eye_colour_name = eye.name
+	appearance.hair_style = HAIR_STYLES[rng.randi_range(
+		0, HAIR_STYLES.size() - 1)]
+	appearance.height_m = snappedf(rng.randf_range(1.60, 1.92), 0.01)
+	_creator_commit()
+
+
+func _creator_commit() -> void:
+	appearance.height_m = clampf(float(appearance.height_m),
+		HEIGHT_RANGE.x, HEIGHT_RANGE.y)
+	appearance.height_scale = float(appearance.height_m) \
+		/ REFERENCE_HEIGHT_M
+	_creator_refresh()
+	_on_appearance_changed(appearance)
+
+
+func _creator_refresh() -> void:
+	if _creator_root == null:
+		return
+	_c_hair_value.text = str(CREATOR_HAIR_DISPLAY.get(
+		appearance.hair_colour_name, appearance.hair_colour_name))
+	_c_style_value.text = str(CREATOR_STYLE_DISPLAY.get(
+		appearance.hair_style, appearance.hair_style))
+	_c_eye_value.text = str(CREATOR_EYE_DISPLAY.get(
+		appearance.eye_colour_name, appearance.eye_colour_name))
+	_c_height_value.text = "%d cm" % int(round(
+		float(appearance.height_m) * 100.0))
+	_c_pager.text = "%02d  /  %02d" % [
+		HAIR_STYLES.find(appearance.hair_style) + 1, HAIR_STYLES.size()]
+	for btn in _c_hair_btns:
+		(btn as CreatorSwatch).selected = \
+			btn.get_meta("entry_name") == appearance.hair_colour_name
+	for btn in _c_eye_btns:
+		(btn as CreatorSwatch).selected = \
+			btn.get_meta("entry_name") == appearance.eye_colour_name
+	for i in _c_thumb_btns.size():
+		(_c_thumb_btns[i] as CreatorThumb).selected = \
+			CREATOR_THUMB_STYLES[i] == appearance.hair_style
+	if absf(_c_height_slider.value - float(appearance.height_m)) > 0.0001:
+		_c_height_slider.value = float(appearance.height_m)
+	# Hair tint feedback on the hero (silver = untinted concept).
+	var hair_col: Color = appearance.hair_colour
+	_creator_hero_mat.set_shader_parameter("hair_tint",
+		hair_col.lightened(0.25))
+	_creator_hero_mat.set_shader_parameter("tint_strength",
+		0.0 if appearance.hair_colour_name == "Silver" else 0.62)
 
 
 ## Standalone appearance customisation panel (also used inside the dive):

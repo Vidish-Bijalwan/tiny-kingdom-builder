@@ -8811,16 +8811,85 @@ func _stage_creator_preview() -> void:
 		light.position = player.position + Vector3(2.2, 3.2, 2.6)
 
 
+## --- Concept-matched class select (premium anime RPG concept) ---
+## Full-bleed plate (assets/ui/select-class-plate.jpg, cropped from the
+## approved concept) carries the floating-castle dusk art, tall silver
+## knight on the glowing platform, red Dive In banner and bottom-left
+## menu icons; live navy/gold panels are laid exactly over the baked
+## left/right panels, transparent live buttons over Dive In / icons.
+## All 18 roster entries scroll in the left cards (wheel + ‹ › counter
+## arrows); gear/name/host/join live in a compact drawer opened from
+## the bottom-left icons, so the resting screen matches the concept.
+
+func _sel_style(bg: Color, border: Color, bw := 1) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = bg
+	s.border_color = border
+	s.set_border_width_all(bw)
+	s.set_corner_radius_all(2)
+	s.content_margin_left = 14.0
+	s.content_margin_right = 14.0
+	s.content_margin_top = 12.0
+	s.content_margin_bottom = 12.0
+	return s
+
+
+func _sel_portrait(char_name: String) -> Texture2D:
+	var n := char_name.to_lower()
+	var file := "portrait-knight.jpg"
+	if "barbarian" in n or "dwarf" in n or "mercenary" in n:
+		file = "portrait-barbarian.jpg"
+	elif "mage" in n or "sorceress" in n:
+		file = "portrait-mage.jpg"
+	elif "rogue" in n or "ranger" in n or "gunner" in n \
+			or "ronin" in n or "rapier" in n or "catfolk" in n \
+			or "elf" in n:
+		file = "portrait-rogue.jpg"
+	return load("res://assets/ui/" + file) as Texture2D
+
+
+func _sel_subtitle(c: Dictionary) -> String:
+	match str(c.name):
+		"Knight": return "Balanced • Noble • Sword"
+		"Barbarian": return "High Power • Melee"
+		"Mage": return "High Magic • AoE"
+		"Ranger": return "Swift • Critical"
+		"Rogue": return "Swift • Critical"
+		_: return str(c.class)
+
+
+func _sel_epithet(c: Dictionary) -> String:
+	match str(c.name):
+		"Knight": return "The Oathbound Blade"
+		"Barbarian": return "The Emberfall Brute"
+		"Mage": return "The Azure Arcanist"
+		"Ranger": return "The Skywatch Archer"
+		"Rogue": return "The Silent Fang"
+		_: return str(c.class)
+
+
+func _sel_desc(c: Dictionary) -> String:
+	match str(c.name):
+		"Knight":
+			return "A disciplined knight of the Azure Order.\nMaster of the sword, guardian of the vow."
+		"Barbarian":
+			return "A mountain of muscle and fury.\nLittle mana, enormous staying power."
+		"Mage":
+			return "Fragile frame, enormous mana pool.\nBends fire, frost and storm to her will."
+		"Ranger":
+			return "Fast feet and sharper eyes.\nStrikes first from the castle spires."
+		"Rogue":
+			return "Quick blades, quicker exits.\nCrits hard, then vanishes."
+		_:
+			return "%s.\nA climber of the Floating Castle, ready to dive." \
+				% str(c.class)
+
+
 func _build_creator() -> void:
 	_stage_creator_preview()
 	if not creator_layer:
 		creator_layer = CanvasLayer.new()
 		add_child(creator_layer)
-	# Responsive ancient select (Valkyrie batch6): roster plaques left,
-	# live preview centre, medallion stats + gear right, CHOOSE banner
-	# bottom-centre. Every rect is computed in _layout_creator() from
-	# the live viewport size (stretch=canvas_items/aspect=expand in
-	# project.godot), so nothing clips at any window size/aspect.
 	var root := Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -8828,225 +8897,407 @@ func _build_creator() -> void:
 	root.visible = game_state != "dive_intro"
 	var ui := {}
 	ui["root"] = root
-	# Warm dim over the 3D backdrop + bronze corner frame.
-	var dim := ColorRect.new()
-	dim.color = Color(0.01, 0.03, 0.08, 0.38)
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(dim)
-	ui["dim"] = dim
-	# Ribbon title + subtitle.
-	var ribbon := UiKitRef.make_title_ribbon("Select Your Climber", 520.0, false, 30)
-	root.add_child(ribbon)
-	ui["ribbon"] = ribbon
-	var sub := UiKitRef.label("Bladebound — Floating Castle", 16,
-		Color(1.0, 0.88, 0.58),
-		{"serif": true, "italic": true,
-		"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true,
-		"outline": 4})
-	root.add_child(sub)
-	ui["sub"] = sub
-	# --- Left: roster panel with scrolling ancient plaques ---
-	var roster_panel := UiKitRef.make_ancient_panel("navy", 0.96)
-	var rp_style := roster_panel.get_theme_stylebox("panel") as StyleBox
-	rp_style.content_margin_left = 18.0
-	rp_style.content_margin_right = 14.0
-	rp_style.content_margin_top = 16.0
-	rp_style.content_margin_bottom = 16.0
+	var navy := Color(0.016, 0.043, 0.094, 1.0)
+	var navy_soft := Color(0.027, 0.071, 0.141, 0.92)
+	var gold := Color(0.83, 0.68, 0.38)
+	var gold_bright := Color(1.0, 0.88, 0.55)
+	var cream := Color(0.96, 0.92, 0.82)
+	var dim_text := Color(0.78, 0.80, 0.84)
+	# Full-bleed concept plate (knight / castle / platform / banner).
+	var plate := TextureRect.new()
+	plate.texture = load("res://assets/ui/select-class-plate.jpg")
+	plate.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	plate.stretch_mode = TextureRect.STRETCH_SCALE
+	plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(plate)
+	ui["plate"] = plate
+	# Drifting gold motes over the platform (subtle life).
+	var motes := CPUParticles2D.new()
+	motes.amount = 42
+	motes.lifetime = 7.0
+	motes.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	motes.emission_rect_extents = Vector2(300, 240)
+	motes.direction = Vector2(0.25, -1)
+	motes.spread = 24.0
+	motes.initial_velocity_min = 6.0
+	motes.initial_velocity_max = 18.0
+	motes.scale_amount_min = 1.2
+	motes.scale_amount_max = 2.6
+	motes.color = Color(1.0, 0.84, 0.45, 0.55)
+	root.add_child(motes)
+	ui["motes"] = motes
+	# Pulsing warm glow over the baked red Dive In banner.
+	var dive_glow := ColorRect.new()
+	dive_glow.color = Color(1.0, 0.32, 0.16, 0.0)
+	dive_glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(dive_glow)
+	ui["dive_glow"] = dive_glow
+	# --- Left: SELECT CLASS portrait cards (all 18, scrolling) ---
+	var roster_panel := PanelContainer.new()
+	roster_panel.add_theme_stylebox_override("panel",
+		_sel_style(navy, Color(gold, 0.75), 1))
 	root.add_child(roster_panel)
 	ui["roster_panel"] = roster_panel
 	var roster_v := VBoxContainer.new()
-	roster_v.add_theme_constant_override("separation", 6)
+	roster_v.add_theme_constant_override("separation", 7)
 	roster_panel.add_child(roster_v)
-	roster_v.add_child(UiKitRef.label("SELECT CLASS", 16,
-		UiKitRef.GOLD_BRIGHT, {"title": true, "weight": 800,
-		"spacing": 2.0, "align": HORIZONTAL_ALIGNMENT_CENTER,
-		"shadow": true, "outline": 3}))
+	roster_v.add_child(UiKitRef.label("SELECT CLASS", 16, cream,
+		{"title": true, "weight": 700, "spacing": 2.0,
+		"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true}))
 	roster_v.add_child(UiKitRef.gold_rule())
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	roster_v.add_child(scroll)
 	ui["roster_scroll"] = scroll
-	var vbar := scroll.get_v_scroll_bar()
-	var track := StyleBoxFlat.new()
-	track.bg_color = Color(0.10, 0.07, 0.04, 0.9)
-	track.set_corner_radius_all(3)
-	track.content_margin_left = 5.0
-	track.content_margin_right = 5.0
-	vbar.add_theme_stylebox_override("scroll", track)
-	var grab := StyleBoxFlat.new()
-	grab.bg_color = UiKitRef.BRONZE
-	grab.border_color = UiKitRef.BRONZE_LIGHT
-	grab.set_border_width_all(1)
-	grab.set_corner_radius_all(3)
-	grab.content_margin_left = 5.0
-	grab.content_margin_right = 5.0
-	vbar.add_theme_stylebox_override("grabber", grab)
-	vbar.add_theme_stylebox_override("grabber_highlight", grab)
-	vbar.add_theme_stylebox_override("grabber_pressed", grab)
 	var roster_box := VBoxContainer.new()
-	roster_box.add_theme_constant_override("separation", 6)
+	roster_box.add_theme_constant_override("separation", 8)
 	roster_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(roster_box)
 	ui["roster_box"] = roster_box
-	var roster_plaques: Array = []
+	var roster_cards: Array = []
 	for i in roster.size():
-		var rb := UiKitRef.make_roster_plaque(str(roster[i].name),
-			_creator_glyph(str(roster[i].name)),
-			i == appearance.character, 15)
-		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var c: Dictionary = roster[i]
+		var card := Button.new()
+		card.custom_minimum_size = Vector2(0, 96)
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card.clip_contents = true
+		card.tooltip_text = "%s — %s" % [str(c.name), str(c.class)]
+		var h := HBoxContainer.new()
+		h.set_anchors_preset(Control.PRESET_FULL_RECT)
+		h.add_theme_constant_override("separation", 12)
+		h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_child(h)
+		var portrait := TextureRect.new()
+		portrait.texture = _sel_portrait(str(c.name))
+		portrait.custom_minimum_size = Vector2(76, 0)
+		portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		h.add_child(portrait)
+		var texts := VBoxContainer.new()
+		texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		texts.add_theme_constant_override("separation", 4)
+		texts.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		h.add_child(texts)
+		var name_l := UiKitRef.label(str(c.name), 23, cream,
+			{"serif": true, "shadow": true, "wrap": true})
+		texts.add_child(name_l)
+		texts.add_child(UiKitRef.label(_sel_subtitle(c), 11, dim_text,
+			{"serif": true, "shadow": true, "wrap": true}))
+		var dia := UiKitRef.label("◆", 15, gold_bright,
+			{"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true})
+		dia.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h.add_child(dia)
+		card.set_meta("name_label", name_l)
+		card.set_meta("diamond", dia)
 		var idx := i
-		rb.pressed.connect(func() -> void:
+		card.pressed.connect(func() -> void:
 			appearance.character = idx
 			_build_player()
 			_refresh_creator_info()
 			hud_layer.visible = false
 			_play_sfx("ui_click"))
-		roster_box.add_child(rb)
-		roster_plaques.append(rb)
-	ui["roster_plaques"] = roster_plaques
-	# --- Right: medallion stats / skills / gear panel ---
-	var info_panel := UiKitRef.make_ancient_panel("navy", 0.96)
-	var ip_style := info_panel.get_theme_stylebox("panel") as StyleBox
-	ip_style.content_margin_left = 20.0
-	ip_style.content_margin_right = 20.0
-	ip_style.content_margin_top = 16.0
-	ip_style.content_margin_bottom = 16.0
+		roster_box.add_child(card)
+		roster_cards.append(card)
+	ui["roster_cards"] = roster_cards
+	roster_v.add_child(UiKitRef.gold_rule())
+	roster_v.add_child(UiKitRef.label("CLASS RANK", 13, cream,
+		{"title": true, "weight": 700, "spacing": 2.0,
+		"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true}))
+	var rank_stars := UiKitRef.label("★★★★☆", 19, gold_bright,
+		{"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true})
+	roster_v.add_child(rank_stars)
+	ui["rank_stars"] = rank_stars
+	# --- Right: class detail panel ---
+	var info_panel := PanelContainer.new()
+	var ip := _sel_style(navy, Color(gold, 0.75), 1)
+	ip.content_margin_left = 24.0
+	ip.content_margin_right = 24.0
+	ip.content_margin_top = 18.0
+	ip.content_margin_bottom = 16.0
+	info_panel.add_theme_stylebox_override("panel", ip)
 	root.add_child(info_panel)
 	ui["info_panel"] = info_panel
 	var info_v := VBoxContainer.new()
-	info_v.add_theme_constant_override("separation", 6)
+	info_v.add_theme_constant_override("separation", 3)
 	info_panel.add_child(info_v)
 	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 12)
+	head.add_theme_constant_override("separation", 10)
 	info_v.add_child(head)
-	var medallion := UiKitRef.make_medallion("⚔", 1, 58.0)
-	medallion.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	head.add_child(medallion)
-	ui["medallion"] = medallion
 	var head_v := VBoxContainer.new()
-	head_v.add_theme_constant_override("separation", 2)
 	head_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head_v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head_v.add_theme_constant_override("separation", 2)
 	head.add_child(head_v)
-	var info_name := UiKitRef.label("", 19, UiKitRef.GOLD_BRIGHT,
-		{"title": true, "weight": 800, "spacing": 1.0,
-		"shadow": true, "outline": 4, "wrap": true})
+	var info_name := UiKitRef.label("KNIGHT", 33, gold_bright,
+		{"title": true, "weight": 800, "spacing": 1.0, "shadow": true})
 	head_v.add_child(info_name)
 	ui["info_name"] = info_name
-	var info_class := UiKitRef.label("", 12, UiKitRef.TEXT_DIM,
-		{"serif": true, "italic": true, "wrap": true, "shadow": true})
+	var info_class := UiKitRef.label("", 15, Color(0.62, 0.76, 1.0),
+		{"serif": true, "shadow": true, "wrap": true})
 	head_v.add_child(info_class)
 	ui["info_class"] = info_class
+	var crest := TextureRect.new()
+	crest.texture = load("res://assets/ui/crest-knight.png")
+	crest.custom_minimum_size = Vector2(72, 64)
+	crest.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	crest.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	crest.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_child(crest)
+	var info_desc := UiKitRef.label("", 14, cream,
+		{"serif": true, "shadow": true, "wrap": true})
+	info_desc.autowrap_mode = TextServer.AUTOWRAP_OFF
+	info_v.add_child(info_desc)
+	ui["info_desc"] = info_desc
 	info_v.add_child(UiKitRef.gold_rule())
-	# Medallion stat chips: diamond glyph + value, two columns.
-	var stat_grid := GridContainer.new()
-	stat_grid.columns = 2
-	stat_grid.add_theme_constant_override("h_separation", 14)
-	stat_grid.add_theme_constant_override("v_separation", 4)
-	info_v.add_child(stat_grid)
-	var stat_labels: Array = []
-	for glyph in ["❤", "◆", "⚔", "◈", "»"]:
-		var chip := HBoxContainer.new()
-		chip.add_theme_constant_override("separation", 7)
-		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var dia := UiKitRef.make_diamond_icon(glyph, false, 25.0)
-		dia.custom_minimum_size = Vector2(25, 25)
-		dia.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		dia.focus_mode = Control.FOCUS_NONE
-		dia.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		chip.add_child(dia)
-		var sl := UiKitRef.label("", 14, UiKitRef.TEXT,
-			{"bold": true, "shadow": true, "outline": 3})
-		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		chip.add_child(sl)
-		stat_grid.add_child(chip)
-		stat_labels.append(sl)
-	ui["stat_labels"] = stat_labels
-	info_panel.clip_contents = true
-	var info_scroll := ScrollContainer.new()
-	info_scroll.horizontal_scroll_mode = \
-		ScrollContainer.SCROLL_MODE_DISABLED
-	info_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	info_scroll.custom_minimum_size = Vector2(0, 60)
-	info_v.add_child(info_scroll)
-	ui["info_scroll"] = info_scroll
-	creator_info = UiKitRef.label("", 13, Color(0.94, 0.89, 0.78),
-		{"wrap": true, "shadow": true})
-	creator_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# Stat rows: glyph · name · bar · value (real game stats).
+	var stat_defs := [["♥", "HP", Color(0.90, 0.16, 0.14)],
+		["◆", "MP", Color(0.16, 0.55, 0.98)],
+		["⚔", "Attack", Color(0.96, 0.55, 0.14)],
+		["⛨", "Defense", Color(0.10, 0.72, 0.78)]]
+	var stat_fills: Array = []
+	var stat_values: Array = []
+	for sd in stat_defs:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 9)
+		info_v.add_child(row)
+		var glyph := UiKitRef.label(sd[0], 15, cream, {"shadow": true})
+		glyph.custom_minimum_size = Vector2(20, 0)
+		row.add_child(glyph)
+		var sname := UiKitRef.label(sd[1], 15, cream,
+			{"serif": true, "shadow": true})
+		sname.custom_minimum_size = Vector2(66, 0)
+		row.add_child(sname)
+		var track := Panel.new()
+		track.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		track.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		track.custom_minimum_size = Vector2(60, 7)
+		track.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var ts := StyleBoxFlat.new()
+		ts.bg_color = Color(0.05, 0.07, 0.11, 0.95)
+		ts.border_color = Color(gold, 0.35)
+		ts.set_border_width_all(1)
+		ts.set_corner_radius_all(2)
+		track.add_theme_stylebox_override("panel", ts)
+		row.add_child(track)
+		var fill := ColorRect.new()
+		fill.color = sd[2]
+		fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		fill.set_anchors_preset(Control.PRESET_CENTER_LEFT)
+		fill.offset_top = -3.0
+		fill.offset_bottom = 3.0
+		track.add_child(fill)
+		stat_fills.append(fill)
+		var val := UiKitRef.label("0", 16, cream,
+			{"serif": true, "shadow": true,
+			"align": HORIZONTAL_ALIGNMENT_RIGHT})
+		val.custom_minimum_size = Vector2(48, 0)
+		row.add_child(val)
+		stat_values.append(val)
+	ui["stat_fills"] = stat_fills
+	ui["stat_values"] = stat_values
+	info_v.add_child(UiKitRef.gold_rule())
+	info_v.add_child(UiKitRef.label("◆  SWORD SKILLS", 16, cream,
+		{"title": true, "weight": 700, "spacing": 1.5, "shadow": true}))
+	var skills := [
+		["skill-1.jpg", "Ember Blade",
+			"A swift, burning strike. 180% ATK", "20 MP"],
+		["skill-2.jpg", "Glacial Arc",
+			"Frost arc that slows nearby foes.", "30 MP"],
+		["skill-3.jpg", "Storm Edge",
+			"Lightning-charged sweeping slash.", "35 MP"],
+		["skill-4.jpg", "Dash Slash",
+			"Dash through foes with holy light.", "10 MP"]]
+	for sk in skills:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 12)
+		info_v.add_child(row)
+		var icon := TextureRect.new()
+		icon.texture = load("res://assets/ui/" + sk[0])
+		icon.custom_minimum_size = Vector2(40, 40)
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(icon)
+		var texts := VBoxContainer.new()
+		texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		texts.add_theme_constant_override("separation", 2)
+		texts.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(texts)
+		texts.add_child(UiKitRef.label(sk[1], 17, cream,
+			{"serif": true, "shadow": true}))
+		var sk_desc := UiKitRef.label(sk[2], 12, dim_text,
+			{"serif": true, "shadow": true})
+		texts.add_child(sk_desc)
+		var mp := UiKitRef.label(sk[3], 15, Color(0.45, 0.68, 1.0),
+			{"serif": true, "shadow": true,
+			"align": HORIZONTAL_ALIGNMENT_RIGHT})
+		mp.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(mp)
+		var hair := ColorRect.new()
+		hair.color = Color(gold, 0.28)
+		hair.custom_minimum_size = Vector2(0, 1)
+		hair.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		info_v.add_child(hair)
+	creator_info = UiKitRef.label("", 11, Color(0.82, 0.80, 0.72),
+		{"serif": true, "italic": true, "shadow": true})
 	creator_info.clip_text = true
-	creator_info.add_theme_font_size_override("font_size", 12)
-	info_scroll.add_child(creator_info)
-	# --- Centre-bottom: gear plaques (3x2) + CHOOSE banner ---
+	info_v.add_child(creator_info)
+	# Pin rows to natural height: VBox stretch distribution was
+	# squashing the last skill rows/icons.
+	for child in info_v.get_children():
+		(child as Control).size_flags_vertical = \
+			Control.SIZE_SHRINK_BEGIN
+	# --- Compact drawer: gear / name / host / join (icon-opened) ---
+	var drawer := PanelContainer.new()
+	drawer.add_theme_stylebox_override("panel",
+		_sel_style(Color(0.016, 0.043, 0.094, 0.96),
+			Color(gold, 0.85), 1))
+	drawer.visible = false
+	root.add_child(drawer)
+	ui["drawer"] = drawer
+	ui["drawer_mode"] = ""
+	var drawer_v := VBoxContainer.new()
+	drawer_v.add_theme_constant_override("separation", 8)
+	drawer.add_child(drawer_v)
+	var drawer_title := UiKitRef.label("Equipment", 19, gold_bright,
+		{"title": true, "weight": 800, "spacing": 1.5, "shadow": true})
+	drawer_v.add_child(drawer_title)
+	ui["drawer_title"] = drawer_title
+	var drawer_body := UiKitRef.label("", 13, cream,
+		{"serif": true, "shadow": true, "wrap": true})
+	drawer_v.add_child(drawer_body)
+	ui["drawer_body"] = drawer_body
 	var gear_box := GridContainer.new()
 	gear_box.columns = 3
 	gear_box.add_theme_constant_override("h_separation", 8)
 	gear_box.add_theme_constant_override("v_separation", 8)
-	root.add_child(gear_box)
+	drawer_v.add_child(gear_box)
 	ui["gear_box"] = gear_box
 	creator_buttons.clear()
 	var rows := [["Character", "character"], ["Weapon", "weapon"],
 		["Shield", "shield"], ["Helmet", "helmet"],
 		["Cape", "cape"], ["Pauldrons", "pauldrons"]]
 	for i in rows.size():
-		var button := UiKitRef.button(rows[i][0], Vector2(170, 52),
-			false, 13)
+		var button := UiKitRef.button(rows[i][0], Vector2(150, 40),
+			false, 12)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.clip_text = true
-		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		button.autowrap_mode = TextServer.AUTOWRAP_OFF
 		var key: String = rows[i][1]
 		button.pressed.connect(func() -> void: _cycle_appearance(key))
 		gear_box.add_child(button)
 		creator_buttons.append(button)
-	# --- Right-bottom: name + host/join plaques & fields ---
 	var name_field := LineEdit.new()
 	name_field.placeholder_text = "Your name"
-	UiKitRef.style_line_edit(name_field, 15)
+	UiKitRef.style_line_edit(name_field, 14)
 	name_field.text_changed.connect(func(t: String) -> void:
 		player_name = t.strip_edges() if t.strip_edges() != "" else "Climber")
-	root.add_child(name_field)
+	drawer_v.add_child(name_field)
 	ui["name_field"] = name_field
-	var host_button := UiKitRef.button("Host Game", Vector2(140, 38),
-		false, 15)
+	var mp_row := HBoxContainer.new()
+	mp_row.add_theme_constant_override("separation", 8)
+	drawer_v.add_child(mp_row)
+	var host_button := UiKitRef.button("Host Game", Vector2(140, 36),
+		false, 14)
+	host_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	host_button.pressed.connect(_mp_host)
-	root.add_child(host_button)
+	mp_row.add_child(host_button)
 	ui["host_button"] = host_button
 	var ip_field := LineEdit.new()
 	ip_field.placeholder_text = "Host IP"
-	UiKitRef.style_line_edit(ip_field, 15)
-	root.add_child(ip_field)
+	ip_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiKitRef.style_line_edit(ip_field, 14)
+	mp_row.add_child(ip_field)
 	ui["ip_field"] = ip_field
-	var join_button := UiKitRef.button("◆ Join Game ◆", Vector2(280, 42),
-		true, 16)
+	var join_button := UiKitRef.button("◆ Join Game ◆", Vector2(280, 38),
+		true, 15)
 	join_button.pressed.connect(func() -> void: _mp_join(ip_field.text))
-	root.add_child(join_button)
+	drawer_v.add_child(join_button)
 	ui["join_button"] = join_button
-	var mp_hint := UiKitRef.label("Host: share your IP · Join: enter host IP",
-		12, Color(0.92, 0.85, 0.68),
+	drawer_v.add_child(UiKitRef.label(
+		"Host: share your IP · Join: enter host IP", 11,
+		Color(0.92, 0.85, 0.68),
 		{"serif": true, "italic": true,
-		"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true,
-		"outline": 3})
-	root.add_child(mp_hint)
-	ui["mp_hint"] = mp_hint
-	var start := UiKitRef.button("Dive In  »", Vector2(420, 54),
-		true, 23)
+		"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true}))
+	# --- Transparent live buttons over baked banner / icons ---
+	var start := Button.new()
+	start.tooltip_text = "Dive In"
+	start.focus_mode = Control.FOCUS_ALL
+	var empty := StyleBoxEmpty.new()
+	start.add_theme_stylebox_override("normal", empty)
+	start.add_theme_stylebox_override("pressed", empty)
+	start.add_theme_stylebox_override("focus", empty)
+	var hover := StyleBoxFlat.new()
+	hover.bg_color = Color(1.0, 0.35, 0.18, 0.14)
+	hover.border_color = gold_bright
+	hover.set_border_width_all(2)
+	hover.set_corner_radius_all(4)
+	start.add_theme_stylebox_override("hover", hover)
 	start.pressed.connect(_start_dive)
 	root.add_child(start)
 	ui["start"] = start
-	# Bronze corner frame over everything (mouse-transparent).
-	var frame := UiKitRef.corner_brackets()
-	frame.set_anchors_preset(Control.PRESET_FULL_RECT)
-	frame.offset_left = 10.0
-	frame.offset_top = 10.0
-	frame.offset_right = -10.0
-	frame.offset_bottom = -10.0
-	root.add_child(frame)
-	ui["frame"] = frame
+	var icon_modes := ["Inventory", "Equipment", "Appearance", "Lore"]
+	var icon_buttons: Array = []
+	for mode in icon_modes:
+		var b := Button.new()
+		b.tooltip_text = mode
+		b.focus_mode = Control.FOCUS_ALL
+		b.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		b.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+		var ih := StyleBoxFlat.new()
+		ih.bg_color = Color(1.0, 0.85, 0.45, 0.10)
+		ih.border_color = Color(gold_bright, 0.8)
+		ih.set_border_width_all(1)
+		ih.set_corner_radius_all(28)
+		b.add_theme_stylebox_override("hover", ih)
+		var m: String = mode
+		b.pressed.connect(func() -> void: _toggle_creator_drawer(m))
+		root.add_child(b)
+		icon_buttons.append(b)
+	ui["icon_buttons"] = icon_buttons
+	# Counter pill with ‹ › roster arrows (covers baked 01 / 04).
+	var counter := PanelContainer.new()
+	var cs := _sel_style(Color(0.016, 0.043, 0.094, 0.97),
+		Color(gold, 0.55), 1)
+	cs.content_margin_left = 6.0
+	cs.content_margin_right = 6.0
+	cs.content_margin_top = 2.0
+	cs.content_margin_bottom = 2.0
+	cs.set_corner_radius_all(14)
+	counter.add_theme_stylebox_override("panel", cs)
+	root.add_child(counter)
+	ui["counter"] = counter
+	var counter_h := HBoxContainer.new()
+	counter_h.add_theme_constant_override("separation", 10)
+	counter.add_child(counter_h)
+	for dir in [-1, 1]:
+		var arrow := Button.new()
+		arrow.text = "‹" if dir < 0 else "›"
+		arrow.custom_minimum_size = Vector2(34, 28)
+		arrow.add_theme_font_size_override("font_size", 22)
+		arrow.add_theme_color_override("font_color", gold_bright)
+		arrow.add_theme_color_override("font_hover_color", Color.WHITE)
+		arrow.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		arrow.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+		arrow.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+		arrow.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+		var d: int = dir
+		arrow.pressed.connect(func() -> void: _step_creator_roster(d))
+		counter_h.add_child(arrow)
+		if dir < 0:
+			var counter_label := UiKitRef.label("01 / 18", 15, cream,
+				{"serif": true, "shadow": true,
+				"align": HORIZONTAL_ALIGNMENT_CENTER})
+			counter_label.size_flags_vertical = \
+				Control.SIZE_SHRINK_CENTER
+			counter_h.add_child(counter_label)
+			ui["counter_label"] = counter_label
 	creator_layer.set_meta("ui", ui)
-	# Warm preview light so the climber reads against the town backdrop
-	# (no shadow; stays as a soft spawn-town glow after the dive).
 	var preview_light := OmniLight3D.new()
 	preview_light.name = "CreatorPreviewLight"
 	preview_light.light_color = Color(1.0, 0.85, 0.62)
@@ -9076,74 +9327,103 @@ func _build_creator() -> void:
 	hud_layer.visible = false
 
 
+func _toggle_creator_drawer(mode: String) -> void:
+	if not creator_layer or not creator_layer.has_meta("ui"):
+		return
+	var ui: Dictionary = creator_layer.get_meta("ui")
+	var drawer := ui.drawer as Control
+	if drawer.visible and str(ui.drawer_mode) == mode:
+		drawer.visible = false
+		ui["drawer_mode"] = ""
+	else:
+		drawer.visible = true
+		ui["drawer_mode"] = mode
+		(ui.drawer_title as Label).text = mode
+		match mode:
+			"Inventory":
+				(ui.drawer_body as Label).text = \
+					"Your pack travels with you into the castle. " \
+					+ "Gear below is what you dive with."
+			"Equipment":
+				(ui.drawer_body as Label).text = \
+					"Tap a slot to cycle it. Weapon, shield and " \
+					+ "helmet change your build in the dive."
+			"Appearance":
+				(ui.drawer_body as Label).text = \
+					"Cycle climber, cape and pauldrons — the " \
+					+ "preview updates as you choose."
+			"Lore":
+				(ui.drawer_body as Label).text = \
+					"The Floating Castle hangs above the clouds " \
+					+ "of Emberfall. Clear each floor, climb " \
+					+ "toward the spires, and do not fall."
+	creator_layer.set_meta("ui", ui)
+	_play_sfx("ui_click")
+
+
+func _step_creator_roster(dir: int) -> void:
+	if roster.is_empty():
+		return
+	appearance.character = posmod(appearance.character + dir,
+		roster.size())
+	_build_player()
+	_refresh_creator_info()
+	hud_layer.visible = false
+	_play_sfx("ui_click")
+
+
 func _on_viewport_resized() -> void:
 	_layout_creator()
 	_layout_hud()
 
 
-## All creator rects derive from the live viewport (logical canvas
-## size under stretch/expand, always >= 1280x720) with >= 24px logical
-## margins, so panels/fields never crop at 1024x600 .. 1920x1080+.
+## Concept geometry as viewport fractions (2048x1152 concept), so the
+## live panels stay registered over the plate at any window size.
 func _layout_creator() -> void:
 	if not creator_layer or not creator_layer.has_meta("ui"):
 		return
 	var ui: Dictionary = creator_layer.get_meta("ui")
 	var v := get_viewport().get_visible_rect().size
-	var m := 24.0
-	var ribbon_w := clampf(v.x * 0.42, 440.0, 640.0)
-	(ui.ribbon as Control).position = Vector2((v.x - ribbon_w) * 0.5, m - 8.0)
-	(ui.ribbon as Control).size = Vector2(ribbon_w, 54)
-	(ui.sub as Control).position = Vector2((v.x - ribbon_w) * 0.5, m + 48.0)
-	(ui.sub as Control).size = Vector2(ribbon_w, 24)
-	var compact := v.y < 760.0
-	var top := m + (72.0 if compact else 84.0)
-	var bottom := v.y - m
-	var choose_h := 46.0 if compact else 54.0
-	var gear_h := 112.0
-	var gear_y := bottom - choose_h - 10.0 - gear_h
-	var col_bottom := gear_y + gear_h
-	var left_w := clampf(v.x * 0.245, 272.0, 348.0)
-	var right_w := clampf(v.x * 0.255, 288.0, 368.0)
-	var center_x := m + left_w + 16.0
-	var center_w := v.x - center_x - right_w - m - 16.0
-	var right_x := v.x - m - right_w
-	(ui.roster_panel as Control).position = Vector2(m, top)
-	(ui.roster_panel as Control).size = Vector2(left_w, col_bottom - top)
-	# Right column stack, bottom-aligned with the gear grid.
-	var hint_h := 18.0
-	var join_h := 36.0 if compact else 42.0
-	var row_h := 32.0 if compact else 38.0
-	var hint_y := col_bottom - hint_h
-	var join_y := hint_y - 6.0 - join_h
-	var host_y := join_y - 8.0 - row_h
-	var name_y := host_y - 8.0 - row_h
-	(ui.info_panel as Control).position = Vector2(right_x, top)
-	(ui.info_panel as Control).size = Vector2(right_w,
-		maxf(180.0, name_y - 10.0 - top))
-	if creator_info:
-		creator_info.custom_minimum_size.x = right_w - 58.0
-		_size_creator_info()
-	(ui.name_field as Control).position = Vector2(right_x, name_y)
-	(ui.name_field as Control).size = Vector2(right_w, row_h)
-	var half := (right_w - 8.0) * 0.5
-	(ui.host_button as Control).position = Vector2(right_x, host_y)
-	(ui.host_button as Control).size = Vector2(half, row_h)
-	(ui.ip_field as Control).position = Vector2(right_x + half + 8.0, host_y)
-	(ui.ip_field as Control).size = Vector2(half, row_h)
-	(ui.join_button as Control).position = Vector2(right_x, join_y)
-	(ui.join_button as Control).size = Vector2(right_w, join_h)
-	(ui.mp_hint as Control).position = Vector2(right_x, hint_y)
-	(ui.mp_hint as Control).size = Vector2(right_w, hint_h)
-	# Centre gear grid + CHOOSE banner.
-	(ui.gear_box as Control).position = Vector2(center_x, gear_y)
-	(ui.gear_box as Control).size = Vector2(center_w, gear_h)
-	var cell_w := (center_w - 16.0) / 3.0
-	for b in creator_buttons:
-		(b as Button).custom_minimum_size = Vector2(cell_w, 52.0)
-	var choose_w := clampf(center_w, 340.0, 460.0)
-	(ui.start as Control).position = Vector2(
-		center_x + (center_w - choose_w) * 0.5, bottom - choose_h)
-	(ui.start as Control).size = Vector2(choose_w, choose_h)
+	var plate := ui.plate as Control
+	plate.position = Vector2(-v.x * 0.008, -v.y * 0.008)
+	plate.size = v * 1.016
+	ui["plate_base"] = plate.position
+	var motes := ui.motes as CPUParticles2D
+	motes.position = Vector2(v.x * 0.485, v.y * 0.62)
+	motes.emission_rect_extents = Vector2(v.x * 0.20, v.y * 0.34)
+	var left := Rect2(v.x * 0.0137, v.y * 0.030,
+		v.x * 0.199, v.y * 0.810)
+	(ui.roster_panel as Control).position = left.position
+	(ui.roster_panel as Control).size = left.size
+	var card_h := maxf(64.0, (left.size.y - 168.0) / 4.0)
+	for card in ui.roster_cards:
+		(card as Button).custom_minimum_size.y = card_h
+	var right := Rect2(v.x * 0.700, v.y * 0.028,
+		v.x * 0.284, v.y * 0.822)
+	(ui.info_panel as Control).position = right.position
+	(ui.info_panel as Control).size = right.size
+	# Drawer floats over the platform's left edge, above the icons.
+	var drawer := ui.drawer as Control
+	drawer.position = Vector2(v.x * 0.225, v.y * 0.400)
+	drawer.size = Vector2(v.x * 0.375, v.y * 0.440)
+	# Baked red Dive In banner + its glow.
+	var dive := Rect2(v.x * 0.712, v.y * 0.860,
+		v.x * 0.256, v.y * 0.098)
+	(ui.start as Control).position = dive.position
+	(ui.start as Control).size = dive.size
+	(ui.dive_glow as Control).position = dive.position + Vector2(14, 8)
+	(ui.dive_glow as Control).size = dive.size - Vector2(28, 16)
+	# Baked bottom-left menu icons.
+	var icon_cx := [0.0415, 0.1025, 0.1636, 0.2246]
+	for i in ui.icon_buttons.size():
+		var b := ui.icon_buttons[i] as Control
+		b.position = Vector2(v.x * icon_cx[i] - v.x * 0.026,
+			v.y * 0.898 - v.y * 0.047)
+		b.size = Vector2(v.x * 0.052, v.y * 0.094)
+	# Counter pill bottom-centre.
+	var counter := ui.counter as Control
+	counter.position = Vector2(v.x * 0.500 - 88.0, v.y * 0.943)
+	counter.size = Vector2(176, 34)
 	if respawn_button:
 		respawn_button.position = Vector2((v.x - 300.0) * 0.5, v.y - 160.0)
 		respawn_button.size = Vector2(300, 54)
@@ -9172,25 +9452,53 @@ func _refresh_creator_info() -> void:
 	var def := int(c.hp * 0.11)
 	if creator_layer and creator_layer.has_meta("ui"):
 		var ui: Dictionary = creator_layer.get_meta("ui")
-		(ui.info_name as Label).text = str(c.name)
-		(ui.info_class as Label).text = str(c.class)
-		(ui.medallion as Control).set("glyph",
-			_creator_glyph(str(c.name)))
-		(ui.medallion as Control).queue_redraw()
-		var stat_texts := ["HP  %d" % int(c.hp), "MP  %d" % int(c.mana),
-			"Attack  %d" % atk, "Defense  %d" % def,
-			"Speed  %d%%" % int(c.speed * 100.0)]
-		var labels: Array = ui.stat_labels
-		for i in mini(stat_texts.size(), labels.size()):
-			(labels[i] as Label).text = stat_texts[i]
-		var plaque_list: Array = ui.roster_plaques
-		for i in plaque_list.size():
-			UiKitRef.set_roster_plaque_selected(plaque_list[i],
-				i == appearance.character)
+		(ui.info_name as Label).text = str(c.name).to_upper()
+		(ui.info_class as Label).text = "Lv. 01 — %s" % _sel_epithet(c)
+		(ui.info_desc as Label).text = _sel_desc(c)
+		var values := [int(c.hp), int(c.mana), atk, def]
+		var fracs := [c.hp / 160.0, c.mana / 170.0,
+			float(atk) / 40.0, float(def) / 20.0]
+		for i in values.size():
+			(ui.stat_values[i] as Label).text = str(values[i])
+			var fill := ui.stat_fills[i] as ColorRect
+			fill.anchor_right = clampf(fracs[i], 0.04, 1.0)
+			fill.offset_right = 0.0
+		var stars := 5 if c.hp + c.mana >= 230.0 \
+			else (4 if c.hp + c.mana >= 200.0 else 3)
+		(ui.rank_stars as Label).text = "★".repeat(stars) \
+			+ "☆".repeat(5 - stars)
+		(ui.counter_label as Label).text = "%02d / %02d" % [
+			appearance.character + 1, roster.size()]
+		var gold := Color(0.83, 0.68, 0.38)
+		for i in ui.roster_cards.size():
+			var card := ui.roster_cards[i] as Button
+			var sel: bool = i == appearance.character
+			var bg := Color(0.055, 0.115, 0.235, 0.98) if sel \
+				else Color(0.020, 0.055, 0.115, 0.96)
+			var border := Color(1.0, 0.85, 0.45) if sel \
+				else Color(gold, 0.38)
+			for state in ["normal", "hover", "pressed", "focus"]:
+				var s := _sel_style(
+					bg.lightened(0.06) if state == "hover" else bg,
+					border, 2 if sel else 1)
+				s.content_margin_left = 0.0
+				s.content_margin_right = 8.0
+				s.content_margin_top = 0.0
+				s.content_margin_bottom = 0.0
+				if sel:
+					s.shadow_color = Color(1.0, 0.78, 0.30, 0.45)
+					s.shadow_size = 6
+				card.add_theme_stylebox_override(state, s)
+			(card.get_meta("name_label") as Label) \
+				.add_theme_color_override("font_color",
+					Color(1.0, 0.90, 0.62) if sel
+					else Color(0.96, 0.92, 0.82))
+			(card.get_meta("diamond") as Label).visible = sel
 		if appearance.character >= 0 \
-				and appearance.character < plaque_list.size():
-			(ui.roster_scroll as ScrollContainer).ensure_control_visible(
-				plaque_list[appearance.character])
+				and appearance.character < ui.roster_cards.size():
+			(ui.roster_scroll as ScrollContainer) \
+				.ensure_control_visible(
+					ui.roster_cards[appearance.character])
 		var gear_names := [str(c.name),
 			str(WEAPON_REGISTRY[appearance.weapon].name),
 			str(SHIELD_REGISTRY[appearance.shield].name),
@@ -9202,28 +9510,17 @@ func _refresh_creator_info() -> void:
 		for i in mini(gear_names.size(), creator_buttons.size()):
 			(creator_buttons[i] as Button).text = "%s\n%s" % [
 				gear_titles[i], gear_names[i]]
-	creator_info.text = "◆ SWORD SKILLS\n⚔ Ember Blade · ❄ Glacial Arc\n⚡ Storm Edge · ➤ Dash Slash\nHold RMB: aim sword skill\n◆ GEAR\n⚔ %s\n%s\n◈ %s · ▲ %s\n%s\nCape %s · Pauldrons %s" % [
-		WEAPON_REGISTRY[appearance.weapon].name,
-		BBWeaponsArmourRef.moveset_line(str(WEAPON_REGISTRY[appearance.weapon].kind)),
-		SHIELD_REGISTRY[appearance.shield].name,
-		HELMET_REGISTRY[appearance.helmet].name,
-		BBWeaponsArmourRef.shield_line(_shield_key()),
-		"On" if appearance.cape == 1 else "Off",
-		"On" if appearance.pauldrons == 1 else "Off"]
-	_size_creator_info()
+	if creator_info:
+		creator_info.text = "⚔ %s · ◈ %s · ▲ %s · Cape %s" % [
+			WEAPON_REGISTRY[appearance.weapon].name,
+			SHIELD_REGISTRY[appearance.shield].name,
+			HELMET_REGISTRY[appearance.helmet].name,
+			"On" if appearance.cape == 1 else "Off"]
 
 
-## Wrapped label inside a ScrollContainer reports min height ~0, so
-## size it from the font's multiline measure at the panel width.
 func _size_creator_info() -> void:
-	if not creator_info or creator_info.text == "":
-		return
-	var w := maxf(creator_info.custom_minimum_size.x, 240.0)
-	var font := creator_info.get_theme_font("font")
-	var fs := creator_info.get_theme_font_size("font_size")
-	creator_info.custom_minimum_size = Vector2(w,
-		font.get_multiline_string_size(creator_info.text,
-			HORIZONTAL_ALIGNMENT_LEFT, w, fs).y + 8.0)
+	pass  # concept panel sizes itself; kept for legacy callers
+
 
 
 ## Round 4 dive intro: shown once on first start, before the creator.
@@ -10182,6 +10479,18 @@ func _process(delta: float) -> void:
 		# arc south of it is always clear and lit.
 		_creator_sway_t += delta
 		cam_yaw = 0.45 * sin(_creator_sway_t * 0.45 + 1.15)
+		# Concept plate parallax: knight/castle sway a few px behind
+		# the fixed live panels; Dive In banner glow breathes.
+		if game_state == "creator" and creator_layer \
+				and creator_layer.has_meta("ui"):
+			var cui: Dictionary = creator_layer.get_meta("ui")
+			if cui.has("plate") and cui.has("plate_base"):
+				(cui.plate as Control).position = cui.plate_base \
+					+ Vector2(sin(_creator_sway_t * 0.45) * 5.0,
+						cos(_creator_sway_t * 0.32) * 3.0)
+			if cui.has("dive_glow"):
+				(cui.dive_glow as ColorRect).color.a = \
+					0.03 + 0.025 * sin(_creator_sway_t * 2.2)
 		cam_distance = 3.2
 		cam_pitch = 0.14
 	elif game_state == "dive":
