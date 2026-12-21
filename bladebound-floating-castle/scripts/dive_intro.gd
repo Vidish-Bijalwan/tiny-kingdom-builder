@@ -284,14 +284,16 @@ class TunnelView:
 
 
 class BackdropFX:
-	## Living menu backdrop overlays (cheap primitives, 30 Hz redraw,
-	## command state only): layered drifting clouds, flowing waterfall
-	## streaks + mist at the real falls, swaying foreground plants,
-	## twinkling stars, pulsing moon glow, rising motes. Mouse
-	## parallax shifts each layer by its depth.
+	## Subtle living-menu layer. NO drawn shapes: the clouds are real
+	## pixels cropped from the backdrop art (menu-cloud-layer.png,
+	## luminance alpha, feathered edges) drifting slowly, and the
+	## waterfalls get thin falling streaks inside the painted falls.
+	## No ovals, no foliage silhouettes, no glow circles, no motes.
 	extends Control
 	var t: float = 0.0
 	var parallax: Vector2 = Vector2.ZERO
+	var _cloud_tex: Texture2D = preload(
+		"res://assets/ui/menu-cloud-layer.png")
 
 	func _init() -> void:
 		set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -301,119 +303,52 @@ class BackdropFX:
 		var x := sin(float(n) * 127.1) * 43758.5453
 		return x - floorf(x)
 
-	func _cloud(c: Vector2, w: float, col: Color) -> void:
-		draw_set_transform(c, 0.0, Vector2(1.0, 0.30))
-		draw_circle(Vector2.ZERO, w * 0.30, col)
-		draw_circle(Vector2(w * 0.34, w * 0.05), w * 0.24, col)
-		draw_circle(Vector2(-w * 0.34, w * 0.04), w * 0.22, col)
-		draw_circle(Vector2(w * 0.12, -w * 0.06), w * 0.20, col)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-
-	func _leaf(c: Vector2, r: float, ang: float, col: Color) -> void:
-		draw_set_transform(c, ang, Vector2(1.0, 0.45))
-		draw_circle(Vector2.ZERO, r, col)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-
-	## Swaying foreground foliage: overlapping leaf silhouettes
-	## clustered at a corner, whole cluster breathing with wind.
-	func _foliage(base: Vector2, width: float, height: float,
-			phase: float, col: Color, seed_i: int) -> void:
-		for i in 95:
-			var fx := _hash01(seed_i * 41 + i * 3 + 1)
-			var fy := pow(_hash01(seed_i * 41 + i * 3 + 2), 1.9)
-			var sway := sin(t * 0.9 + phase + fy * 2.2) * width * 0.05 * fy \
-				+ sin(t * 2.4 + float(i) * 1.3) * 2.0 * fy
-			var c := base + Vector2((fx - 0.5) * width + sway,
-				-fy * height)
-			var r := height * (0.055 + 0.065 * _hash01(seed_i * 41 + i * 3 + 3)) \
-				* (1.15 - fy * 0.45)
-			_leaf(c, r, fx * 2.4 - 1.2 + sway * 0.01, col)
-
-
-	## One waterfall: falling bright streaks + foam mist at its base.
+	## One painted waterfall: short bright streaks falling inside the
+	## fall's own column (fx/width are fractions of the backdrop art).
 	func _fall(fx: float, top: float, bottom: float, width: float,
 			seed_i: int, strength: float) -> void:
 		var w := size.x
 		var h := size.y
-		for i in 16:
-			var off := (_hash01(seed_i * 31 + i * 5 + 1) - 0.5) * width
-			var fall := fmod(_hash01(seed_i * 31 + i * 5 + 2) + t * 0.30, 1.0)
+		for i in 10:
+			var off := (_hash01(seed_i * 31 + i * 5 + 1) - 0.5) * width * w
+			var fall := fmod(_hash01(seed_i * 31 + i * 5 + 2) + t * 0.22, 1.0)
 			var y0 := h * lerpf(top, bottom, fall)
-			var a := strength * 0.34 * sin(fall * PI) \
-				* (0.65 + 0.35 * sin(t * 4.0 + float(i) * 1.3))
+			var a := strength * 0.16 * sin(fall * PI)
 			draw_line(Vector2(w * fx + off, y0),
-				Vector2(w * fx + off, y0 + h * 0.055),
-				Color(0.72, 0.88, 1.0, a), 2.2, true)
-		# Mist pulsing where the fall lands.
-		var mist := 0.10 + 0.045 * sin(t * 1.7 + float(seed_i))
-		_cloud(Vector2(w * fx, h * bottom), w * width * 3.2,
-			Color(0.75, 0.86, 1.0, mist * strength))
-		_cloud(Vector2(w * fx + sin(t * 0.8 + float(seed_i)) * 8.0,
-			h * (bottom - 0.035)), w * width * 2.2,
-			Color(0.82, 0.90, 1.0, mist * 0.7 * strength))
+				Vector2(w * fx + off, y0 + h * 0.04),
+				Color(0.78, 0.90, 1.0, a), 1.6, true)
 
 	func _draw() -> void:
 		var w := size.x
 		var h := size.y
 		if w < 10.0:
 			return
-		# Twinkling stars, upper sky (far layer: tiny parallax).
-		var far := parallax * 4.0
-		for i in 110:
-			var sx := _hash01(i * 3 + 1) * w + far.x
-			var sy := pow(_hash01(i * 3 + 2), 1.5) * h * 0.55 + far.y
-			var tw := 0.35 + 0.65 * (0.5 + 0.5 * sin(t * (1.2 + _hash01(i) * 2.0) + float(i)))
-			draw_circle(Vector2(sx, sy), 1.7 if i % 7 == 0 else 1.0,
-				Color(0.92, 0.96, 1.0, 0.65 * tw))
-		# Pulsing moon glow + halo, upper right (backdrop moon).
-		var moon := Vector2(w * 0.815, h * 0.15) + far
-		var pulse := 0.07 + 0.03 * sin(t * 0.6)
-		draw_circle(moon, h * 0.16, Color(0.70, 0.82, 1.0, pulse * 0.55))
-		draw_circle(moon, h * 0.11, Color(0.75, 0.85, 1.0, pulse))
-		draw_circle(moon, h * 0.065, Color(0.88, 0.93, 1.0, pulse + 0.04))
-		# Cloud layers: far slow/faint, mid, near faster/brighter.
-		for layer in 3:
-			var depth: float = [5.0, 11.0, 20.0][layer]
-			var speed: float = [5.0, 11.0, 19.0][layer]
-			var alpha: float = [0.05, 0.085, 0.13][layer]
-			var count: int = [5, 5, 4][layer]
-			for i in count:
-				var cx := fmod(_hash01(layer * 101 + i * 7 + 3) * (w + 600.0)
-					+ t * speed, w + 600.0) - 300.0 + parallax.x * depth
-				var cy := h * (0.34 + 0.15 * float(layer)
-					+ 0.10 * _hash01(layer * 101 + i * 7 + 4)) \
-					+ parallax.y * depth * 0.6 \
-					+ sin(t * 0.25 + float(i + layer * 3)) * 5.0
-				_cloud(Vector2(cx, cy),
-					w * (0.24 + 0.07 * float(layer) + 0.04 * _hash01(i * 3 + layer)),
-					Color(0.66, 0.77, 0.95, alpha))
-		# Waterfalls at their real spots in the backdrop art.
-		_fall(0.738, 0.42, 0.86, 0.030, 1, 1.0)
-		_fall(0.845, 0.44, 0.78, 0.014, 2, 0.85)
-		_fall(0.315, 0.63, 0.90, 0.012, 3, 0.7)
-		_fall(0.945, 0.60, 0.86, 0.010, 4, 0.65)
-		# Island tree canopies shimmer (right island + left isle).
-		for i in 22:
-			var tx := w * (0.835 + 0.075 * _hash01(i * 13 + 1))
-			var ty := h * (0.40 + 0.045 * _hash01(i * 13 + 2))
-			var sh := 0.10 + 0.08 * sin(t * 1.6 + float(i) * 2.1)
-			draw_circle(Vector2(tx + sin(t * 0.9 + float(i)) * 2.0, ty),
-				3.2, Color(0.55, 0.85, 0.65, sh))
-		# Swaying foreground plants, bottom corners (nearest layer).
-		var near := parallax * 26.0
-		var plant := Color(0.015, 0.05, 0.06, 0.82)
-		_foliage(Vector2(w * 0.045 + near.x, h + 10.0 + near.y),
-			w * 0.19, h * 0.20, 0.0, plant, 7)
-		_foliage(Vector2(w * 0.965 + near.x, h + 10.0 + near.y),
-			w * 0.16, h * 0.17, 3.1, plant, 11)
-		# Rising gold motes.
-		for i in 34:
-			var mx := _hash01(i * 11 + 4) * w + sin(t * 0.5 + float(i)) * 16.0 \
-				+ parallax.x * 14.0
-			var my := h - fmod(_hash01(i * 11 + 5) * h + t * (10.0 + _hash01(i) * 12.0), h)
-			draw_circle(Vector2(mx, my), 1.6,
-				Color(1.0, 0.85, 0.50, 0.20 + 0.16 * sin(t * 2.0 + float(i) * 1.7)))
-
+		# Genuine cloud texture drifting over the painted cloud sea:
+		# two copies at different scales/speeds, wrapping seamlessly.
+		# Kept low and faint so it reads as mist moving, not a shape.
+		for layer in 2:
+			var cw: float = w * [1.05, 0.78][layer]
+			var ch: float = cw * 168.0 / 760.0
+			var speed: float = [7.0, 12.0][layer]
+			var alpha: float = [0.20, 0.14][layer]
+			var base_y: float = h * [0.80, 0.86][layer] - ch * 0.5
+			var drift := fmod(t * speed + float(layer) * cw * 0.55, cw)
+			for k in 2:
+				var x := drift - cw + float(k) * cw \
+					+ parallax.x * (3.0 + float(layer) * 3.0)
+				draw_texture_rect(_cloud_tex,
+					Rect2(x, base_y + parallax.y * 2.0, cw, ch),
+					false, Color(1, 1, 1, alpha))
+		# Waterfall streaks aligned to the falls in the backdrop art
+		# (x measured on threshold-backdrop-clean.jpg, 1600x900).
+		_fall(0.327, 0.40, 0.78, 0.012, 1, 0.8)
+		_fall(0.424, 0.43, 0.80, 0.016, 2, 1.0)
+		_fall(0.575, 0.40, 0.82, 0.013, 3, 1.0)
+		_fall(0.602, 0.40, 0.82, 0.014, 4, 1.0)
+		_fall(0.676, 0.58, 0.84, 0.008, 5, 0.7)
+		_fall(0.752, 0.40, 0.80, 0.015, 6, 1.0)
+		_fall(0.782, 0.40, 0.76, 0.011, 7, 0.85)
+		_fall(0.822, 0.42, 0.72, 0.008, 8, 0.7)
 
 class MenuFrame:
 	extends Control
@@ -1473,11 +1408,14 @@ func _process(delta: float) -> void:
 			clampf(mp.x / maxf(vp.x, 1.0), 0.0, 1.0) - 0.5,
 			clampf(mp.y / maxf(vp.y, 1.0), 0.0, 1.0) - 0.5) * 2.0
 		_parallax = _parallax.lerp(target, minf(delta * 3.0, 1.0))
-		var zoom := 1.045 + 0.010 * sin(_anim_t * 0.11)
+		# Breathing zoom about the centre + a whisper of vertical
+		# drift only. NO horizontal pan/parallax: the title is baked
+		# into the backdrop, so any x shift knocks it off the menu
+		# panel's centre axis (user defect, 21 Dec).
+		var zoom := 1.035 + 0.008 * sin(_anim_t * 0.11)
 		_backdrop.scale = Vector2.ONE * zoom
-		_backdrop.position = Vector2(
-			sin(_anim_t * 0.07) * 11.0 - _parallax.x * 14.0,
-			cos(_anim_t * 0.05) * 7.0 - _parallax.y * 9.0)
+		_backdrop.position = Vector2(0.0,
+			cos(_anim_t * 0.05) * 4.0 - _parallax.y * 3.0)
 		_fx_acc += delta
 		if _fx_acc >= 1.0 / 30.0 and _backdrop_fx:
 			_fx_acc = 0.0
