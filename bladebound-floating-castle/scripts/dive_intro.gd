@@ -54,6 +54,7 @@ signal finished(result: Dictionary)
 signal menu_action(action: String)  # "settings" | "exit_title"
 
 const UiKitRef = preload("res://scripts/ui_kit.gd")
+const SC = preload("res://scripts/scale_config.gd")
 
 const STATES: Array = ["command", "tunnel", "welcome",
 	"appearance", "done"]
@@ -1001,10 +1002,12 @@ class AppearancePreview:
 			return
 		var height_m := float(_appearance.get("height_m", 1.80))
 		var factor := height_m / _native_height()
-		# De-chibi: tall + slender (concept proportions), not a
-		# uniform scale-up of the chibi KayKit figure.
-		_base_scale = Vector3(factor * 0.66, factor * 1.34, factor * 0.66)
+		# De-chibi: slender body + head-bone shrink on the real model
+		# (docs/HERO-MODEL.md). Height stays true: factor * 1.18 with
+		# the head shrink lands near height_m, not 2.4 m.
+		_base_scale = Vector3(factor, factor, factor) * SC.BODY_SLENDER
 		_model.scale = _base_scale
+		SC.dechibi(_model)
 		_rebuild_hair_and_eyes()
 
 	## Parametric hair shell: a smooth dome whose hairline is high at

@@ -1,7 +1,6 @@
 class_name UiKit
 extends RefCounted
 const HudIconRef := preload("res://scripts/hud_icons.gd")
-const PaletteRef := preload("res://scripts/systems/palette.gd")
 ## Bladebound ANCIENT-FANTASY UI kit (Lane 7 redesign).
 ##
 ## Design standard = Vidish's references (references/REFERENCES.md):
@@ -75,11 +74,9 @@ const PaletteRef := preload("res://scripts/systems/palette.gd")
 ##      main_menu/credits_screen(...) -> Screen (action/value_changed)
 ##  make_theme(ui_scale) / AutoQuality / make_fps_widget    [compat]
 
-# Shared identity colours live in systems/palette.gd (BBPalette);
-# names kept here so existing call sites are unchanged.
-const GOLD := PaletteRef.GOLD
-const GOLD_BRIGHT := PaletteRef.GOLD_BRIGHT
-const GOLD_DIM := PaletteRef.GOLD_DIM
+const GOLD := Color(0.85, 0.68, 0.35)
+const GOLD_BRIGHT := Color(1.0, 0.88, 0.52)
+const GOLD_DIM := Color(0.55, 0.43, 0.24)
 const BRONZE := Color(0.66, 0.47, 0.24)
 const BRONZE_DARK := Color(0.38, 0.26, 0.13)
 const BRONZE_LIGHT := Color(0.92, 0.72, 0.40)
@@ -88,16 +85,16 @@ const WOOD_DARK := Color(0.20, 0.12, 0.06)
 const LEATHER := Color(0.17, 0.12, 0.085)
 const WAX := Color(0.55, 0.13, 0.11)
 const WAX_LIGHT := Color(0.78, 0.26, 0.20)
-const INK := PaletteRef.INK
-const INK_SOFT := PaletteRef.INK_SOFT
-const PARCHMENT := PaletteRef.PARCHMENT
-const PARCHMENT_DARK := PaletteRef.PARCHMENT_DARK
-const PANEL_BG := PaletteRef.PANEL_BG
-const PANEL_BG_SOFT := PaletteRef.PANEL_BG_SOFT
-const TEXT := PaletteRef.TEXT
-const TEXT_DIM := PaletteRef.TEXT_DIM
-const DANGER := PaletteRef.DANGER
-const GOOD := PaletteRef.GOOD
+const INK := Color(0.23, 0.16, 0.09)
+const INK_SOFT := Color(0.42, 0.30, 0.16)
+const PARCHMENT := Color(0.90, 0.81, 0.61)
+const PARCHMENT_DARK := Color(0.78, 0.66, 0.45)
+const PANEL_BG := Color(0.075, 0.065, 0.055, 0.96)
+const PANEL_BG_SOFT := Color(0.10, 0.09, 0.075, 0.88)
+const TEXT := Color(0.96, 0.92, 0.83)
+const TEXT_DIM := Color(0.78, 0.74, 0.66)
+const DANGER := Color(0.85, 0.30, 0.24)
+const GOOD := Color(0.45, 0.85, 0.45)
 
 const BAR_COLORS := {
 	"hp": Color(0.82, 0.18, 0.14), "mp": Color(0.22, 0.50, 0.95),

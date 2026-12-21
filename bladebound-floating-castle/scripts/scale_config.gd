@@ -113,3 +113,22 @@ static func apply_height(model: Node3D, path: String,
 ## Player/roster: 1.80 m, dwarf entry keeps its 0.78 relative scale.
 static func character_scale(path: String, roster_scale: float = 1.0) -> float:
 	return scale_for(path, HUMAN_H) * roster_scale
+
+
+## De-chibi proportions (2026-12-21 model evaluation, docs/HERO-MODEL.md):
+## no free licence-clean fantasy-anime animated model exists that can
+## replace KayKit's 76-clip rig, so proportions are pushed on the real
+## model: slender body scale + head-bone shrink. Hair/helmet attached
+## to the head bone inherits the shrink. Verified vs Idle animation.
+const HEAD_SHRINK := 0.62
+const BODY_SLENDER := Vector3(0.72, 1.18, 0.72)
+
+static func dechibi(model: Node3D) -> void:
+	var sk := model.find_child("Skeleton3D", true, false) as Skeleton3D
+	if sk == null:
+		return
+	for bone in ["head", "Head"]:
+		var idx := sk.find_bone(bone)
+		if idx >= 0:
+			sk.set_bone_pose_scale(idx, Vector3.ONE * HEAD_SHRINK)
+			return

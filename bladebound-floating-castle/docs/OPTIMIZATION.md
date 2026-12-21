@@ -327,25 +327,3 @@ ERRORs in harness/test runs; exit 134 abort on quit and map-bake
 "mesh is null" ERRORs are pre-existing. Screenshots town/forest
 checked element-by-element vs before: HUD, actors, minimap marks
 and enemy bars unchanged.
-
-## Omni light cap (issue #2)
-
-Budget: **at most 12 live non-lamp OmniLight3D** (`BBPerf.MAX_ACTIVE_OMNI`)
-within 42 m of the player, selected by distance relative to each
-light's own range (`BBPerf.omni_active_mask`, applied in the batcher's
-distance cull). Town lamps stay main-managed (night-only, 65 m,
-5 per village), so worst-case town total is 12 + 5 lamps + sun/moon.
-Losers hide only the light node; emissive bulb/flame meshes stay, so
-distant glow survives and the night look is preserved. Zero-energy
-omnis (daytime lanterns) never eat a cap slot.
-
-Why: QA-AUDIT §3 measured 51 live lights at town plaza; the old rule
-only culled non-lamp omnis past 42 m, so everything inside 42 m
-stayed live at once. Measurements (Godot 4.3 headless, no FPS claim):
-synthetic 51-omni town census in `tests/light_cap_test.gd` goes
-51 live (old rule) → 12 live (capped), 12/12 checks pass. A real
-headless town boot census (player at plaza, 48 omni nodes total)
-measured 8 live at night / 1 at noon before and 7 / 0 after — the
-cap is a ceiling for streamed-in zones, not binding at fresh spawn.
-Draw calls are unchanged by this slice (lights cost shading, not
-draws); the <800 draw budget above is unaffected.

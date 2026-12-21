@@ -88,7 +88,6 @@ const BBWorldRef = preload("res://scripts/systems/world_queries.gd")  # structur
 const BBActorRef = preload("res://scripts/systems/actor_helpers.gd")  # structure round 3
 const GrassChunksRef = preload("res://scripts/grass_chunks.gd")  # grass trick: chunked LOD rings
 const BBHudRef = preload("res://scripts/systems/hud_helpers.gd")  # structure round 3
-const BBPaletteRef = preload("res://scripts/systems/palette.gd")  # locked palette/grade
 const ARC_GRAVITY := BBArcRef.GRAVITY
 const CHARACTER_REGISTRY := BBContentRef.CHARACTER_REGISTRY
 const WEAPON_REGISTRY := BBContentRef.WEAPON_REGISTRY
@@ -1205,17 +1204,17 @@ func _build_world() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = BBPaletteRef.AMBIENT_DAY
-	env.ambient_light_energy = BBPaletteRef.AMBIENT_ENERGY_DAY
+	env.ambient_light_color = Color(0.9, 0.93, 0.97)
+	env.ambient_light_energy = 0.22
 	env.fog_enabled = true
-	env.fog_light_color = BBPaletteRef.SKY_HORIZON_DAY
-	env.fog_density = BBPaletteRef.FOG_DENSITY
+	env.fog_light_color = Color(0.4, 0.55, 0.72)
+	env.fog_density = 0.0035
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = BBPaletteRef.TONEMAP_EXPOSURE
+	env.tonemap_exposure = 0.66
 	env.adjustment_enabled = true
-	env.adjustment_brightness = BBPaletteRef.ADJUSTMENT_BRIGHTNESS
-	env.adjustment_contrast = BBPaletteRef.ADJUSTMENT_CONTRAST
-	env.adjustment_saturation = BBPaletteRef.ADJUSTMENT_SATURATION
+	env.adjustment_brightness = 0.94
+	env.adjustment_contrast = 1.06
+	env.adjustment_saturation = 1.14
 	env_node.environment = env
 	environment_ref = env
 	add_child(env_node)
@@ -3772,8 +3771,6 @@ func _story_choice(_choice_id: String, _option_id: String,
 
 
 func _interact() -> void:
-	if dead:
-		return
 	var target := _nearest_interact()
 	if target.is_empty():
 		return
@@ -5310,8 +5307,6 @@ func _update_enemy_projectiles(delta: float) -> void:
 
 
 func _drink_potion(kind: String) -> void:
-	if dead:
-		return
 	if kind == "hp" and hp_potions > 0 and player_hp < player_max_hp:
 		hp_potions -= 1
 		_bump_stat("potions_drunk")
@@ -6121,78 +6116,6 @@ func _hurt_player(amount: float, from_dir: Vector3, source := "") -> void:
 	_update_hud()
 
 
-## Clear every transient action/travel state that must not survive
-## death, respawn, quit-to-menu or load: a charged sword skill, aim,
-## lock-on, dash/dodge/attack timers, fall velocity, mount/glide/
-## swim/climb/grapple/vehicle/house contexts. Without this a fall
-## death respawned at the shrine still carrying -38 m/s vertical
-## velocity, and a death while charging left the charge live.
-func _reset_transient_state() -> void:
-	if charging:
-		_cancel_charge()
-	aiming = false
-	charge_power = 0.0
-	charge_pull = 0.0
-	locked_target = {}
-	blocking = false
-	attack_timer = 0.0
-	cast_timer = 0.0
-	dash_timer = 0.0
-	dodge_timer = 0.0
-	hurt_cooldown = 0.0
-	snare_timer = 0.0
-	sprint_toggled = false
-	knockback_vel = Vector3.ZERO
-	move_velocity = Vector3.ZERO
-	vertical_vel = 0.0
-	grounded = true
-	mounted = false
-	horse_hop_y = 0.0
-	horse_hop_vel = 0.0
-	gliding = false
-	climbing = {}
-	grappling = {}
-	active_vehicle = {}
-	inside_house = {}
-	submerged = false
-	breath = 100.0
-	swim_depth_now = -1.0
-
-
-## Close gameplay panels so the death screen never stacks over a
-## shop/dialogue/map and respawn never recaptures the mouse while a
-## panel still owns it (soft-lock: panel open, cursor captured).
-func _close_panels_for_death() -> void:
-	if shop_screen and shop_screen.is_open:
-		shop_screen.close()
-	if crafting_screen and crafting_screen.is_open():
-		crafting_screen.close()
-	if skill_tree_screen and skill_tree_screen.visible:
-		skill_tree_screen.close()
-	if skill_slots_screen and skill_slots_screen.visible:
-		skill_slots_screen.close()
-	if map_open:
-		_toggle_map(false)
-	if lore_open:
-		lore_open = false
-		if lore_panel:
-			lore_panel.visible = false
-		if lore_label:
-			lore_label.visible = false
-	if _chat_active:
-		_close_chat()
-	if story and story.is_open():
-		story.close_dialogue()
-	if traversal and traversal.travel_panel_open():
-		traversal.close_travel_panel()
-	if menu_screen and menu_screen.visible:
-		_close_main_menu()
-	if inventory_layer:
-		inventory_layer.visible = false
-	if skills_layer:
-		skills_layer.visible = false
-
-
 ## B1: the one player-death flow. Idempotent (dead latch), shatters
 ## into SAO-style shards, shows ONE death screen whose buttons all
 ## work, and saves so the death count survives the respawn reload.
@@ -6201,8 +6124,9 @@ func _die_player(cause: String) -> void:
 		return
 	player_hp = 0.0
 	dead = true
-	_reset_transient_state()
-	_close_panels_for_death()
+	blocking = false
+	knockback_vel = Vector3.ZERO
+	move_velocity = Vector3.ZERO
 	if pvp and pvp.duel_busy():
 		_finish_duel("opponent", "Death ends the duel.")
 	stats.deaths = int(stats.deaths) + 1
@@ -6210,17 +6134,14 @@ func _die_player(cause: String) -> void:
 	_death_shards(player.position + Vector3(0, 1.1, 0),
 		Color(0.65, 0.9, 1.0))
 	_play_sfx("frost_shatter", 0.9)
-	# Rebuild every death: the cached screen baked in the FIRST
-	# death's floor/cause, so later deaths reported the wrong floor.
-	if death_screen:
-		ui_layer.remove_child(death_screen)
-		death_screen.free()
-	death_screen = UiKitRef.make_death_screen(
-		{"floor": floor_num, "cause": cause,
-		"xp_penalty": 0, "gold_penalty": 0},
-		{"respawn": func() -> void: _respawn_player(),
-		"quit_menu": func() -> void: _quit_to_menu()})
-	ui_layer.add_child(death_screen)
+	if not death_screen:
+		death_screen = UiKitRef.make_death_screen(
+			{"floor": floor_num, "cause": cause,
+			"xp_penalty": 0, "gold_penalty": 0},
+			{"respawn": func() -> void: _respawn_player(),
+			"respawn_shrine": func() -> void: _respawn_player(),
+			"quit_menu": func() -> void: _quit_to_menu()})
+		ui_layer.add_child(death_screen)
 	death_screen.visible = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	dive_label.visible = false
@@ -6241,49 +6162,29 @@ func _respawn_player() -> void:
 	if _respawning or not dead:
 		return
 	_respawning = true
-	var corpse_pos := player.position
 	dead = false
 	_fall_death_done = false
-	_reset_transient_state()
 	player_hp = player_max_hp
 	mana = mana_max
 	stamina = stamina_max
 	exhausted = false
+	blocking = false
+	snare_timer = 0.0
+	knockback_vel = Vector3.ZERO
+	move_velocity = Vector3.ZERO
 	for key in cooldowns:
 		cooldowns[key] = 0.0
 	if survival:
 		survival.effects.clear()
-	# Reset only the fight that killed you: enemies engaged near the
-	# corpse go home at full HP with wind-ups/telegraphs/enrage
-	# cleared (a boss kept its enraged speed/damage at full HP
-	# before). Damaged enemies elsewhere keep their damage: dying
-	# must not heal a distant quest target or boss for free.
+	# Reset aggro: damaged enemies near the corpse would re-aggro on
+	# sight (hp < max counts as hostile); send them home at full HP.
 	for enemy in enemies:
-		if not (enemy.has("node") and is_instance_valid(enemy.node)):
-			continue
-		var flat: Vector3 = enemy.node.position - corpse_pos
-		flat.y = 0.0
-		if flat.length() > 55.0:
-			continue
-		enemy.attack_cd = maxf(float(enemy.get("attack_cd", 0.0)), 1.2)
-		enemy["windup_timer"] = 0.0
-		enemy["ability_windup"] = 0.0
-		enemy["flee_until"] = -1.0
-		enemy["slow_timer"] = 0.0
-		enemy["stagger_timer"] = 0.0
-		if enemy.has("telegraph") and is_instance_valid(enemy.telegraph):
-			enemy.telegraph.finish()
-			enemy.erase("telegraph")
-		if float(enemy.get("hp", 0.0)) < float(enemy.get("max_hp", 0.0)):
-			enemy.hp = enemy.max_hp
-			if enemy.has("home"):
-				enemy.node.position = enemy.home
-		if enemy.get("enraged", false):
-			enemy.enraged = false
-			if enemy.has("base_speed"):
-				enemy.speed = float(enemy.base_speed)
-			if enemy.has("base_damage"):
-				enemy.damage = float(enemy.base_damage)
+		if enemy.has("node") and is_instance_valid(enemy.node):
+			enemy.attack_cd = 0.0
+			if float(enemy.get("hp", 0.0)) < float(enemy.get("max_hp", 0.0)):
+				enemy.hp = enemy.max_hp
+				if enemy.has("home"):
+					enemy.node.position = enemy.home
 		if party:
 			party.clear_enemy(_enemy_key(enemy))
 	if dungeon and dungeon.active:
@@ -6327,11 +6228,9 @@ func _quit_to_menu() -> void:
 	dead = false
 	_respawning = false
 	_fall_death_done = false
-	_reset_transient_state()
 	player_hp = player_max_hp
 	mana = mana_max
 	stamina = stamina_max
-	exhausted = false
 	if survival:
 		survival.effects.clear()
 	game_state = "creator"
@@ -8730,8 +8629,9 @@ func _build_player() -> void:
 	var scene: PackedScene = load(_current_character().path)
 	player_model = scene.instantiate()
 	var _pf: float = SC.character_scale(_current_character().path, _current_character().get("scale", 1.0)) * float(appearance.get("height_scale", 1.0))
-	player_model.scale = Vector3(_pf * 0.84, _pf * 1.14, _pf * 0.84)  # tall, non-chibi
+	player_model.scale = Vector3(_pf, _pf, _pf) * SC.BODY_SLENDER
 	player.add_child(player_model)
+	SC.dechibi(player_model)  # head-bone shrink, docs/HERO-MODEL.md
 	player_anim = _find_anim(player_model)
 	if player_anim:
 		for loop_name in ["Idle", "Running_A", "Running_B", "Walking_A", "Jump_Idle"]:
@@ -9979,18 +9879,11 @@ func _build_hud() -> void:
 	_style_banner(level_banner)
 	level_banner.visible = false
 	# Lane W2 pouch/set chip, bottom-right (placed by _layout_hud).
-	# Navy chip (design-rule navy/gold); _layout_hud sizes it to the
-	# space right of the hotbar tray so it never clips/overlaps (#5).
 	w2_hud_panel = _panel(layer, Vector2(760, 668), Vector2(504, 36),
-		Color(0.04, 0.07, 0.14, 0.88))
+		Color(0.10, 0.08, 0.05, 0.85))
 	w2_hud_label = _label(layer, Vector2(772, 676), 13)
 	w2_hud_label.size = Vector2(480, 22)
 	w2_hud_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	w2_hud_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	w2_hud_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	w2_hud_label.clip_text = true
-	w2_hud_label.text_overrun_behavior = \
-		TextServer.OVERRUN_TRIM_ELLIPSIS
 	w2_hud_label.text = BBWeaponsArmourRef.summary_line(w2_state)
 	lock_marker = MeshInstance3D.new()
 	var marker_mesh := SphereMesh.new()
@@ -10064,6 +9957,12 @@ func _layout_hud() -> void:
 	var v := get_viewport().get_visible_rect().size
 	# Lane U2 zones: cursor chip under the player frame, haven/duel
 	# banners top-centre below the boss bar, panels centred.
+	if w2_hud_panel:
+		w2_hud_panel.position = Vector2(v.x - 520.0, v.y - 52.0)
+		w2_hud_panel.size = Vector2(504, 36)
+	if w2_hud_label:
+		w2_hud_label.position = Vector2(v.x - 508.0, v.y - 44.0)
+		w2_hud_label.size = Vector2(480, 22)
 	if _party_hud:
 		_party_hud.position = Vector2(16, 16.0 + PLAYER_FRAME_SIZE.y + 68.0)
 	if _party_panel:
@@ -10152,20 +10051,6 @@ func _layout_hud() -> void:
 			tray_x = chat_right
 		hotbar_tray_ui.position = Vector2(tray_x, v.y - m - tray_h)
 		hotbar_tray_ui.size = tray_min
-	# Pouch/armoury ticker: right of the tray, capped to free space
-	# (issue #5 -- fixed 504px at v.x-520 overlapped the tray and
-	# its text ran past the panel at 720p).
-	var tray_rect := Rect2((v.x - 403.0) * 0.5, v.y - m - tray_h,
-		403.0, tray_h)
-	if hotbar_tray_ui:
-		tray_rect = Rect2(hotbar_tray_ui.position, hotbar_tray_ui.size)
-	var ticker := BBHudRef.ticker_rect(v, tray_rect)
-	if w2_hud_panel:
-		w2_hud_panel.position = ticker.position
-		w2_hud_panel.size = ticker.size
-	if w2_hud_label:
-		w2_hud_label.position = ticker.position + Vector2(12, 4)
-		w2_hud_label.size = ticker.size - Vector2(24, 8)
 	# Stack above the tray: power hint, message pill, interact plaque.
 	var stack_y := v.y - m - tray_h
 	if power_panel:
@@ -12272,8 +12157,6 @@ func _update_enemies(delta: float) -> void:
 				_play_sfx("lightning_strike", 0.7)
 			if not enemy.enraged and enemy.hp < enemy.max_hp * 0.3:
 				enemy.enraged = true
-				enemy["base_speed"] = float(enemy.speed)
-				enemy["base_damage"] = float(enemy.damage)
 				enemy.speed *= 1.35
 				enemy.damage *= 1.3
 				_show_message("%s is ENRAGED!" % enemy.villain.name)
@@ -12680,11 +12563,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			dive_intro.skip_to("done")
 			return
 	if event is InputEventKey and event.pressed and game_state == "playing":
-		if dead:
-			# Corpse input guard: potions/casts/interact/save/load and
-			# panel keys must not run while dead (R respawn is polled
-			# in _process; death-screen buttons take the mouse).
-			return
 		if _chat_active:
 			if event.keycode == KEY_ESCAPE:
 				_close_chat()
@@ -13108,9 +12986,6 @@ func _toggle_help() -> void:
 
 
 func _save_game() -> void:
-	if dead:
-		_show_message("You cannot save while dead — respawn first.")
-		return
 	# State shape lives in scripts/systems/save_codec.gd (BBSaveCodec);
 	# subsystem dicts are resolved here, in the original order.
 	inventory["hp_potion"] = hp_potions
@@ -13205,7 +13080,6 @@ func _load_game() -> void:
 	dead = false
 	_respawning = false
 	_fall_death_done = false
-	_reset_transient_state()
 	if death_screen:
 		death_screen.visible = false
 	xp_next = scalars.xp_next
@@ -13456,17 +13330,15 @@ func _update_day_night(delta: float) -> void:
 	var day := clampf(elevation * 2.2 + 0.25, 0.0, 1.0)
 	var dusk := clampf(1.0 - absf(elevation) * 3.5, 0.0, 1.0)
 	if sky_material:
-		sky_material.sky_top_color = BBPaletteRef.SKY_TOP_NIGHT.lerp(BBPaletteRef.SKY_TOP_DAY, day)
-		sky_material.sky_horizon_color = BBPaletteRef.SKY_HORIZON_NIGHT.lerp(BBPaletteRef.SKY_HORIZON_DAY, day).lerp(BBPaletteRef.SKY_HORIZON_DUSK, dusk * 0.75)
-		sky_material.ground_bottom_color = BBPaletteRef.GROUND_BOTTOM_NIGHT.lerp(BBPaletteRef.GROUND_BOTTOM_DAY, day)  # Reel3 cloud-sea haze
+		sky_material.sky_top_color = Color(0.015, 0.03, 0.09).lerp(Color(0.12, 0.3, 0.6), day)
+		sky_material.sky_horizon_color = Color(0.04, 0.06, 0.13).lerp(Color(0.52, 0.66, 0.8), day).lerp(Color(0.9, 0.45, 0.24), dusk * 0.75)
+		sky_material.ground_bottom_color = Color(0.02, 0.03, 0.06).lerp(Color(0.45, 0.55, 0.70), day)  # Reel3 cloud-sea haze
 		sky_material.ground_horizon_color = sky_material.sky_horizon_color
 	if environment_ref:
-		environment_ref.ambient_light_energy = lerpf(BBPaletteRef.AMBIENT_ENERGY_NIGHT, BBPaletteRef.AMBIENT_ENERGY_DAY, day) \
+		environment_ref.ambient_light_energy = lerpf(0.18, 0.38, day) \
 			* (1.0 - 0.22 * _env_storm_dark) + _env_lightning_flash * 0.55
-		environment_ref.ambient_light_color = BBPaletteRef.AMBIENT_NIGHT.lerp(BBPaletteRef.AMBIENT_DAY, day).lerp(BBPaletteRef.AMBIENT_DUSK, dusk * 0.45)
-		# Fog follows the horizon, but never below the night floor:
-		# near-black fog turned distant islands into black cutouts.
-		environment_ref.fog_light_color = (sky_material.sky_horizon_color if sky_material else BBPaletteRef.SKY_HORIZON_DAY).lerp(BBPaletteRef.FOG_NIGHT, (1.0 - day) * 0.55)
+		environment_ref.ambient_light_color = Color(0.35, 0.42, 0.65).lerp(Color(0.80, 0.85, 0.92), day).lerp(Color(1.0, 0.72, 0.52), dusk * 0.45)
+		environment_ref.fog_light_color = sky_material.sky_horizon_color if sky_material else Color(0.5, 0.6, 0.8)
 	if star_material:
 		star_material.albedo_color.a = clampf(-elevation * 2.5, 0.0, 0.95)
 		if stars_node:
