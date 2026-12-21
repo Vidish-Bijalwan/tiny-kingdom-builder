@@ -1,36 +1,49 @@
 extends Node3D
-## GrassChunks — the "grass trick": instanced grass ONLY near the player.
+## GrassChunks — ONE grass system, ONE tuft budget, near the player.
 ##
-## Before: two whole-island MultiMeshes (3,200 kit tufts + 3,400
-## SimpleGrass textured tufts) drawn every frame wherever the camera
-## looked — one giant AABB, so frustum culling never fired and all
-## ~6,600 instances / ~33k tris were vertex-processed always, even
-## behind the camera or 80 m away as sub-pixel shimmer.
+## Environment slice 2 (asset audit E3): the island used to run two
+## tuft systems at once — 3,200 shader "kit" tufts (crossed quads,
+## 6 tris, patchy placement, instance colours) plus 3,400
+## SimpleGrassTextured tufts (textured crossed quads, 4 tris, uniform
+## placement, fixed bright albedo) — 6,600 placed, 64 chunk draws,
+## ~32.8k tris, two looks fighting in the same meadow and no single
+## place enforcing the documented combined budget (docs/ASSETS.md:
+## combined tufts <=7,000 on UHD).
 ##
-## Now: the same placements are bucketed into 32 m chunks, one
-## MultiMesh per chunk per grass type, each with a tight custom_aabb
-## so the engine frustum-culls chunks off-screen/behind the camera.
-## A throttled ring update (6-7 Hz, only when the focus moved or a
-## transition is running) sets MultiMesh.visible_instance_count by
-## distance to the player: full density near, sparse mid, a whisper
-## far, zero beyond ~78 m where the colour-matched green ground
-## texture carries the meadow on its own. Instances are shuffled
-## inside each chunk, so any visible prefix is a uniform thinning,
-## never a bald half-chunk. Density is a smooth function of distance
-## and counts ease toward their target over ~0.5 s, and the kit
-## shader shrinks + fades tufts toward the ground colour with
-## distance — together these hide pop-in: grass sprinkles/grows in
-## at the ring edge instead of snapping.
+## Now: textured tufts are the only system. They keep the kit
+## layer's better placement recipe (patchy clumping + slope-aspect
+## lushness) and the textured layer's softer alpha-blade look, wind
+## sway and distance shrink. Same placed count, half the chunk
+## draws (one layer), ~26.4k tris. The kit shader tufts remain in
+## world_visuals for terrain ground detail; they no longer scatter
+## as a second meadow layer.
 ##
-## Cost: a few extra draw calls for visible chunks (each is tiny),
-## in exchange for most grass primitives never being submitted.
+## Budget: MAX_TUFTS is the single cap. build() takes the legacy
+## (kit_count, textured_count) request so main.gd is unchanged, but
+## only their sum matters and it is clamped to MAX_TUFTS — no caller
+## can exceed the budget by asking twice. AutoQuality density_scale
+## still thins visible instances below the cap.
+##
+## Colour: palette-locked albedo per floor (GRASS_ALBEDO_*), muted
+## to the saturation budget so grass never competes with sword
+## skills; per-chunk value variation +/-5% breaks up the flat tint
+## the old fixed (0.55, 0.72, 0.42) albedo gave every tuft.
+##
+## Placement is bucketed into 32 m chunks, one MultiMesh per chunk
+## with a tight custom_aabb for frustum culling. A throttled ring
+## update (6-7 Hz) sets visible_instance_count by distance: full
+## near, sparse mid, a whisper far, zero beyond ~78 m where the
+## colour-matched ground texture carries the meadow. Instances are
+## shuffled per chunk, so any visible prefix is uniform thinning;
+## counts ease toward target and the shader shrinks tufts with
+## distance, hiding pop-in.
+##
 ## No per-frame allocation, no lambdas, no threads.
 
-const WV = preload("res://scripts/world_visuals.gd")
 const EXT = preload("res://scripts/external_assets.gd")
 const SA = preload("res://scripts/slope_aspect.gd")
 
-const CHUNK := 32.0  # 32 m: ~28 chunks/type; 24 m cost +15 draws
+const CHUNK := 32.0  # 32 m: ~32 chunks island-wide, one layer
 ## Density rings (distance from player to nearest chunk edge):
 ## full to NEAR, MID_FRAC at MID, FAR_FRAC at FAR, zero at CUTOFF.
 const RING_NEAR := 26.0
@@ -41,9 +54,27 @@ const MID_FRAC := 0.38
 const FAR_FRAC := 0.14
 const TICK := 0.15  # ring-update period (s)
 
+## The single tuft budget (placed instances, whole island).
+## 6,600 = today's placed count, under the docs/ASSETS.md UHD
+## ceiling of <=7,000 combined tufts.
+const MAX_TUFTS := 6600
+const TUFT_TRIS := 4  # textured crossed quad: 2 quads
+## Palette-locked grass albedo per floor identity (docs/PALETTE.md
+## saturation budget: environment muted). Verdant replaces the old
+## fixed (0.55, 0.72, 0.42), which read brighter than the ground
+## texture it sits on; Amber is dry straw, Frost pale sparse.
+const GRASS_ALBEDO_VERDANT := Color(0.46, 0.62, 0.36)
+const GRASS_ALBEDO_AMBER := Color(0.62, 0.54, 0.30)
+const GRASS_ALBEDO_FROST := Color(0.52, 0.62, 0.56)
+
+
+## Legacy two-count request -> one clamped budget total.
+static func budget_total(kit_count: int, textured_count: int) -> int:
+	return clampi(kit_count + textured_count, 0, MAX_TUFTS)
+
 var _chunks: Array = []  # {node,total,centre,rect,current,target}
-var _placed_kit := 0
-var _placed_textured := 0
+var _placed := 0
+var _albedo := GRASS_ALBEDO_VERDANT
 var _focus_fn := Callable()
 var _timer := 0.0
 var _last_focus := Vector3(1e9, 0, 1e9)
@@ -69,9 +100,13 @@ func density_for_distance(d: float) -> float:
 
 
 ## Build all chunks. height_fn(x,z)->y, focus_fn()->Vector3 (player).
+## kit_count/textured_count are the legacy two-system request; only
+## their sum is used, clamped to MAX_TUFTS (see header). albedo
+## picks the floor identity (GRASS_ALBEDO_*).
 func build(centre: Vector3, radius: float, kit_count: int,
 		textured_count: int, seed_v: int, avoid: Array,
-		height_fn: Callable, focus_fn: Callable) -> void:
+		height_fn: Callable, focus_fn: Callable,
+		albedo := GRASS_ALBEDO_VERDANT) -> void:
 	# SimpleGrass nodes look up /root/SimpleGrass in _ready; if the
 	# singleton had to be deferred (build during scene setup), defer
 	# the whole build one frame so it lands first. In game this runs
@@ -79,64 +114,44 @@ func build(centre: Vector3, radius: float, kit_count: int,
 	EXT.ensure_grass_runtime(get_tree())
 	if get_tree().root.get_node_or_null("SimpleGrass") == null:
 		_pending = [centre, radius, kit_count, textured_count, seed_v,
-			avoid, height_fn, focus_fn]
+			avoid, height_fn, focus_fn, albedo]
 		call_deferred("_build_pending")
 		return
 	_focus_fn = focus_fn
+	_albedo = albedo
+	var total := budget_total(kit_count, textured_count)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
-	# Kit tufts: patchy meadow clumping (same recipe as the old
-	# whole-island WV.grass_field, so the look is unchanged near).
-	var kit: Array = []  # [pos, rot, scale, colour]
+	# One placement recipe: patchy meadow clumping (the old kit
+	# layer's recipe — the uniform textured scatter read as evenly
+	# sprinkled) + slope aspect: full density, larger/lusher on
+	# shaded north faces; thinned, smaller/straw on baked south.
+	var items: Array = []  # [pos, rot, scale]
 	var patches: Array = []
 	for i in 26:
 		patches.append(_disc_point(rng, centre, radius - 3.0))
 	var attempts := 0
-	while kit.size() < kit_count and attempts < kit_count * 3:
+	while items.size() < total and attempts < total * 4 + 40:
 		attempts += 1
 		var pos := _disc_point(rng, centre, radius - 3.0)
 		if _avoided(pos, avoid):
 			continue
 		var nearest := 1e18
-		for p in patches:
-			nearest = minf(nearest, pos.distance_squared_to(p))
+		for q in patches:
+			nearest = minf(nearest, pos.distance_squared_to(q))
 		if rng.randf() > clampf(
 				1.15 - sqrt(nearest) / (radius * 0.42), 0.12, 1.0):
 			continue
-		# Slope aspect: full density + larger/lusher on shaded
-		# north faces, thinned + smaller/straw on baked south faces.
 		var lush := SA.lushness_at(height_fn, pos.x, pos.z)
 		if rng.randf() > SA.keep_probability(lush):
 			continue
 		pos.y = _ground_y(height_fn, pos)
-		var s := rng.randf_range(0.55, 1.45) * SA.scale_factor(lush, 0.30)
-		var v := rng.randf_range(0.72, 1.14)
-		var warm := rng.randf_range(-0.08, 0.16)
-		kit.append([pos, rng.randf() * TAU,
-			Vector3(s, s * rng.randf_range(0.65, 1.25), s),
-			SA.tint(Color(v * (0.94 + warm), v,
-				v * (0.84 - warm * 0.4)), lush)])
-	# Textured tufts: uniform softer layer (old textured_grass_field
-	# recipe, radius a touch smaller than the kit layer).
-	var tex: Array = []
-	attempts = 0
-	while tex.size() < textured_count \
-			and attempts < textured_count * 3 + 40:
-		attempts += 1
-		var pos2 := _disc_point(rng, centre, radius - 8.0)
-		if _avoided(pos2, avoid):
-			continue
-		var lush2 := SA.lushness_at(height_fn, pos2.x, pos2.z)
-		if rng.randf() > SA.keep_probability(lush2):
-			continue
-		pos2.y = _ground_y(height_fn, pos2)
-		var s2 := rng.randf_range(0.7, 1.25) * SA.scale_factor(lush2, 0.30)
-		tex.append([pos2, rng.randf() * TAU, Vector3(s2, s2, s2),
-			Color.WHITE])
-	_placed_kit = kit.size()
-	_placed_textured = tex.size()
-	_bucket(kit, true, rng)
-	_bucket(tex, false, rng)
+		var sc := rng.randf_range(0.7, 1.35) \
+			* SA.scale_factor(lush, 0.30)
+		items.append([pos, rng.randf() * TAU,
+			Vector3(sc, sc * rng.randf_range(0.8, 1.2), sc)])
+	_placed = items.size()
+	_bucket(items, rng)
 	refresh(true)  # snap: no sprinkle-in on first load / respawn
 
 
@@ -145,7 +160,7 @@ func _build_pending() -> void:
 		return
 	var a := _pending
 	_pending = []
-	build(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7])
+	build(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8])
 
 
 func stats() -> Dictionary:
@@ -158,9 +173,11 @@ func stats() -> Dictionary:
 	return {
 		"chunks": _chunks.size(),
 		"visible_chunks": visible_chunks,
-		"placed_kit": _placed_kit,
-		"placed_textured": _placed_textured,
-		"placed_total": _placed_kit + _placed_textured,
+		"placed_kit": 0,  # retired layer; key kept for old callers
+		"placed_textured": _placed,
+		"placed_total": _placed,
+		"placed_tris": _placed * TUFT_TRIS,
+		"budget": MAX_TUFTS,
 		"visible_instances": visible_count,
 	}
 
@@ -225,8 +242,7 @@ func _focus() -> Vector3:
 	return cam.global_position if cam else Vector3.ZERO
 
 
-func _bucket(items: Array, is_kit: bool,
-		rng: RandomNumberGenerator) -> void:
+func _bucket(items: Array, rng: RandomNumberGenerator) -> void:
 	var by_chunk := {}
 	for it in items:
 		var pos: Vector3 = it[0]
@@ -242,19 +258,15 @@ func _bucket(items: Array, is_kit: bool,
 			var tmp: Variant = list[i]
 			list[i] = list[j]
 			list[j] = tmp
-		_make_chunk(key, list, is_kit)
+		_make_chunk(key, list)
 
 
-func _make_chunk(key: Vector2i, list: Array, is_kit: bool) -> void:
+func _make_chunk(key: Vector2i, list: Array) -> void:
 	var centre := Vector3((float(key.x) + 0.5) * CHUNK, 0,
 		(float(key.y) + 0.5) * CHUNK)
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
-	if is_kit:
-		mm.use_colors = true
-		mm.mesh = WV.tuft_mesh()
-	else:
-		mm.mesh = EXT.grass_tuft_mesh()
+	mm.mesh = EXT.grass_tuft_mesh()
 	mm.instance_count = list.size()
 	var min_y := 1e9
 	var max_y := -1e9
@@ -266,15 +278,18 @@ func _make_chunk(key: Vector2i, list: Array, is_kit: bool) -> void:
 			.scaled(list[i][2])
 		mm.set_instance_transform(i,
 			Transform3D(basis, pos - centre))
-		if is_kit:
-			mm.set_instance_color(i, list[i][3])
-	var node: MultiMeshInstance3D
-	if is_kit:
-		node = MultiMeshInstance3D.new()
-	else:
-		node = EXT.textured_grass_node(self)
-	node.name = ("GrassKit_%d_%d" if is_kit else "GrassTex_%d_%d") \
-		% [key.x, key.y]
+	# Per-chunk albedo variation (+/-5% value, slight warm/cool
+	# shift, deterministic by chunk key): the addon shader has no
+	# instance colour, and one flat tint for the whole island read
+	# as a single plastic sheet. Material is duplicated per node
+	# by the addon, so chunks tint independently.
+	var h := float(posmod(key.x * 73856093 ^ key.y * 19349663, 1000)) \
+		/ 1000.0
+	var v := 0.95 + h * 0.10
+	var tint := Color(_albedo.r * v * (0.98 + h * 0.04),
+		_albedo.g * v, _albedo.b * v * (1.02 - h * 0.04))
+	var node: MultiMeshInstance3D = EXT.textured_grass_node(self, tint)
+	node.name = "GrassTex_%d_%d" % [key.x, key.y]
 	node.position = centre
 	node.multimesh = mm
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

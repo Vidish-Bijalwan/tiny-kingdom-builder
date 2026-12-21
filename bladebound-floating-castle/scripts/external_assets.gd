@@ -441,18 +441,19 @@ static func grass_runtime_ready() -> bool:
 	return _grass_globals_ready
 
 
-## Textured grass field via SimpleGrassTextured: ONE draw call, wind
-## sway + distance optimisation in shader. Complements (denser, softer)
-## or replaces world_visuals.grass_field in meadow zones — not both at
-## full count on UHD. count 4000 over radius 45 is the sane ceiling.
-## albedo tints the addon's grass texture toward the game's palette.
+## Textured grass via SimpleGrassTextured: wind sway + distance
+## optimisation in shader. This is THE meadow grass system
+## (grass_chunks.gd owns placement + the MAX_TUFTS budget; the old
+## shader kit tufts no longer scatter as a second layer).
+## albedo tints the addon's grass texture toward the game's palette
+## (grass_chunks GRASS_ALBEDO_* per floor; default = Verdant).
 ## One configured SimpleGrass node with no instances yet — the chunk
 ## builder (grass_chunks.gd) fills its MultiMesh per 32 m chunk.
 ## Distance optimisation matches the chunk rings: full size to 30 m,
 ## shrinking to nothing by 74 m (density cutoff ~78 m), so ring
 ## transitions grow/shrink instead of popping.
 static func textured_grass_node(owner: Node,
-		albedo := Color(0.55, 0.72, 0.42)) -> MultiMeshInstance3D:
+		albedo := Color(0.46, 0.62, 0.36)) -> MultiMeshInstance3D:
 	ensure_grass_runtime(owner.get_tree())
 	var grass: MultiMeshInstance3D = load(
 		"res://addons/simplegrasstextured/grass.gd").new()
@@ -479,7 +480,7 @@ static func grass_tuft_mesh() -> Mesh:
 static func textured_grass_field(parent: Node, centre: Vector3, radius: float,
 		count: int, seed_v: int, avoid_rects: Array = [],
 		height_fn := Callable(),
-		albedo := Color(0.55, 0.72, 0.42)) -> MultiMeshInstance3D:
+		albedo := Color(0.46, 0.62, 0.36)) -> MultiMeshInstance3D:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_v
 	count = clampi(count, 0, 6000)
