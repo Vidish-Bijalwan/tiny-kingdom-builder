@@ -9951,9 +9951,9 @@ func _update_bars(delta := 0.016) -> void:
 			"ghost_hp": hp_fill.get_meta("ghost_frac"),
 			"mp": mana / mana_max, "stamina": stamina / stamina_max,
 			"xp": xp_display,
-			"hp_text": "HP %d/%d" % [int(player_hp), int(player_max_hp)],
-			"mp_text": "MP %d/%d" % [int(mana), int(mana_max)],
-			"stamina_text": "ST EXHAUSTED" if exhausted else "ST"})
+			"hp_text": "%d/%d" % [int(player_hp), int(player_max_hp)],
+			"mp_text": "%d/%d" % [int(mana), int(mana_max)],
+			"stamina_text": "!" if exhausted else ""})
 	if boss_bar_ui:
 		boss_bar_ui.visible = show_boss
 		if show_boss:

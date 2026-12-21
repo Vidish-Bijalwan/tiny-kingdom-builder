@@ -1,5 +1,6 @@
 class_name UiKit
 extends RefCounted
+const HudIconRef := preload("res://scripts/hud_icons.gd")
 ## Bladebound ANCIENT-FANTASY UI kit (Lane 7 redesign).
 ##
 ## Design standard = Vidish's references (references/REFERENCES.md):
@@ -1585,6 +1586,7 @@ class PlayerFrame:
 	var mp_bar: StatBar
 	var stamina_bar: StatBar
 	var xp_bar: StatBar
+	var _icons: Array = []
 	var _ui_scale := 1.0
 	var _holder: Control
 	var _identity_name := ""
@@ -1594,7 +1596,7 @@ class PlayerFrame:
 			ui_scale := 1.0) -> void:
 		_ui_scale = ui_scale
 		add_theme_stylebox_override("panel", StyleBoxEmpty.new())
-		mouse_filter = MOUSE_FILTER_IGNORE
+		mouse_filter = MOUSE_FILTER_PASS
 		custom_minimum_size = Vector2(304, 108) * ui_scale
 		# PanelContainer would stretch manual children; one holder
 		# child takes the stretch, its children lay out manually.
@@ -1618,6 +1620,16 @@ class PlayerFrame:
 		for b in [hp_bar, mp_bar, stamina_bar, xp_bar]:
 			b.custom_minimum_size = Vector2.ZERO
 			_holder.add_child(b)
+		# Hand-drawn symbols replace HP/MP/ST/XP text labels.
+		for spec in [["heart", Color(1.0, 0.38, 0.34), "Health"],
+				["droplet", Color(0.45, 0.70, 1.0), "Mana"],
+				["bolt", Color(0.65, 1.0, 0.45), "Stamina"],
+				["star", Color(1.0, 0.85, 0.40), "Experience"]]:
+			var icon = HudIconRef.new(spec[0], spec[1], 18.0)
+			icon.tooltip_text = spec[2]
+			icon.mouse_filter = Control.MOUSE_FILTER_STOP
+			_holder.add_child(icon)
+			_icons.append(icon)
 		resized.connect(_layout)
 		_layout()
 
@@ -1641,14 +1653,20 @@ class PlayerFrame:
 				HORIZONTAL_ALIGNMENT_LEFT, -1, nfs).x > tw:
 			nfs -= 1
 		name_label.add_theme_font_size_override("font_size", nfs)
-		hp_bar.position = Vector2(tx, 34.0 * ky)
-		hp_bar.size = Vector2(tw, 20.0 * ky)
-		mp_bar.position = Vector2(tx, 58.0 * ky)
-		mp_bar.size = Vector2(tw, 16.0 * ky)
-		stamina_bar.position = Vector2(tx, 78.0 * ky)
-		stamina_bar.size = Vector2(tw, 7.0 * ky)
-		xp_bar.position = Vector2(tx, 90.0 * ky)
-		xp_bar.size = Vector2(tw, 8.0 * ky)
+		var bx := tx + 22.0
+		var bw := tw - 22.0
+		hp_bar.position = Vector2(bx, 34.0 * ky)
+		hp_bar.size = Vector2(bw, 20.0 * ky)
+		mp_bar.position = Vector2(bx, 58.0 * ky)
+		mp_bar.size = Vector2(bw, 16.0 * ky)
+		stamina_bar.position = Vector2(bx, 79.0 * ky)
+		stamina_bar.size = Vector2(bw, 7.0 * ky)
+		xp_bar.position = Vector2(bx, 91.0 * ky)
+		xp_bar.size = Vector2(bw, 8.0 * ky)
+		var icon_ys := [36.0, 58.0, 76.0, 90.0]
+		for i in _icons.size():
+			_icons[i].position = Vector2(tx, icon_ys[i] * ky)
+			_icons[i].size = Vector2(15, 15) * ky
 		queue_redraw()
 
 	func _draw() -> void:

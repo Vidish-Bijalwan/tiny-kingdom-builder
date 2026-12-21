@@ -36,6 +36,7 @@ extends Node
 ## headless; HUD + props are built only when main asks.
 
 const Economy = preload("res://scripts/economy.gd")
+const HudIconRef := preload("res://scripts/hud_icons.gd")
 
 signal message(text: String)
 
@@ -160,6 +161,7 @@ var _rest_fill: ColorRect
 var _food_label: Label
 var _rest_label: Label
 var _dur_label: Label
+var _dur_label2: Label
 var _chip_row: HBoxContainer
 var _chip_sig := ""
 var _sleep_overlay: ColorRect
@@ -844,14 +846,29 @@ func build_hud(layer: CanvasLayer) -> void:
 	style.content_margin_right = 8.0
 	plate.add_theme_stylebox_override("panel", style)
 	_hud_root.add_child(plate)
-	_food_label = _hud_label(Vector2(10, 4), "FOOD")
-	_food_fill = _hud_bar(Vector2(52, 7), 168.0, Color(1.0, 0.62, 0.28))
-	_rest_label = _hud_label(Vector2(10, 20), "REST")
-	_rest_fill = _hud_bar(Vector2(52, 23), 168.0, Color(0.55, 0.65, 1.0))
-	_dur_label = _hud_label(Vector2(228, 4), "")
-	_dur_label.size = Vector2(66, 30)
-	_dur_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_food_label = _hud_label(Vector2(10, 4), "")
+	_food_label.visible = false
+	_rest_label = _hud_label(Vector2(10, 20), "")
+	_rest_label.visible = false
+	# Hand-drawn symbols, no FOOD/REST/W/A words (tooltip explains).
+	for spec in [["drumstick", Color(1.0, 0.62, 0.28), Vector2(8, 1), "Food"],
+			["moon", Color(0.65, 0.75, 1.0), Vector2(8, 17), "Rest"],
+			["sword", Color(0.85, 0.88, 0.95), Vector2(212, 1), "Weapon condition"],
+			["shield", Color(0.75, 0.80, 0.95), Vector2(212, 17), "Armour condition"]]:
+		var icon = HudIconRef.new(spec[0], spec[1], 15.0)
+		icon.position = spec[2]
+		icon.tooltip_text = spec[3]
+		icon.mouse_filter = Control.MOUSE_FILTER_STOP
+		_hud_root.add_child(icon)
+	_food_fill = _hud_bar(Vector2(28, 6), 176.0, Color(1.0, 0.62, 0.28))
+	_rest_fill = _hud_bar(Vector2(28, 22), 176.0, Color(0.55, 0.65, 1.0))
+	_dur_label = _hud_label(Vector2(230, 2), "")
+	_dur_label.size = Vector2(64, 14)
+	_dur_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_dur_label.add_theme_font_size_override("font_size", 11)
+	_dur_label2 = _hud_label(Vector2(230, 18), "")
+	_dur_label2.size = Vector2(64, 14)
+	_dur_label2.add_theme_font_size_override("font_size", 11)
 	_chip_row = HBoxContainer.new()
 	_chip_row.position = Vector2(10, 37)
 	_chip_row.size = Vector2(284, 15)
@@ -924,14 +941,17 @@ func refresh_hud(weapon_dur: float, armour_dur: float) -> void:
 		Color(1.0, 0.62, 0.28), hunger)
 	_set_meter(_rest_fill, fatigue / FATIGUE_MAX,
 		Color(0.55, 0.65, 1.0), fatigue)
-	_food_label.text = "FOOD"
-	_rest_label.text = "REST"
+	_food_label.text = ""
+	_rest_label.text = ""
 	var worst_dur := minf(weapon_dur, armour_dur)
-	_dur_label.text = "W %d%%\nA %d%%" % [int(round(weapon_dur)),
-		int(round(armour_dur))]
-	_dur_label.add_theme_color_override("font_color",
-		Color(1.0, 0.35, 0.25) if worst_dur < 25.0
-		else Color(0.85, 0.80, 0.66))
+	_dur_label.text = "%d%%" % int(round(weapon_dur))
+	if _dur_label2:
+		_dur_label2.text = "%d%%" % int(round(armour_dur))
+	var dur_col := Color(1.0, 0.35, 0.25) if worst_dur < 25.0 \
+		else Color(0.85, 0.80, 0.66)
+	_dur_label.add_theme_color_override("font_color", dur_col)
+	if _dur_label2:
+		_dur_label2.add_theme_color_override("font_color", dur_col)
 	var chips := _chip_data(weapon_dur, armour_dur)
 	var sig := ""
 	for chip in chips:
@@ -942,7 +962,9 @@ func refresh_hud(weapon_dur: float, armour_dur: float) -> void:
 	for child in _chip_row.get_children():
 		child.queue_free()
 	for chip in chips.slice(0, 4):  # status row: max 4, never overflow
-		_chip_row.add_child(_make_chip(str(chip.text), chip.color))
+		_chip_row.add_child(_make_chip(str(chip.text), chip.color,
+			str(chip.get("icon", "star")), str(chip.get("tip", chip.text)),
+			str(chip.get("secs", ""))))
 
 
 func _set_meter(fill: ColorRect, frac: float, base: Color,
@@ -960,29 +982,44 @@ func _chip_data(weapon_dur: float, armour_dur: float) -> Array:
 	for effect_id in active_effect_ids():
 		var def: Dictionary = EFFECTS[effect_id]
 		var text := str(def.tag)
+		var secs := ""
 		if effects.has(effect_id):
-			text += " %ds" % int(ceil(
-				float(effects[effect_id].remaining)))
-		chips.append({"text": text, "color": def.color})
+			secs = "%ds" % int(ceil(float(effects[effect_id].remaining)))
+			text += " " + secs
+		var icon_map := {"poison": "skull", "paralysis": "bolt",
+			"dazed": "spiral", "might": "sword", "swift": "feather",
+			"stone": "rock", "regen": "heart", "mp_regen": "drop_plus",
+			"xp_boost": "star", "stamina_boost": "bolt",
+			"well_fed": "drumstick", "well_rested": "moon",
+			"hungry": "drumstick", "starving": "skull",
+			"tired": "moon", "exhausted": "moon"}
+		chips.append({"text": text, "color": def.color, "secs": secs,
+			"icon": str(icon_map.get(effect_id, "star")),
+			"tip": "%s — %s" % [str(def.name), str(def.desc)]})
 	for limb_id in injured_limbs():
 		chips.append({"text": "%s %s" % [
 			str(LIMBS[limb_id].name).to_upper().left(4),
 			["", "!", "!!", "!!!"][int(limbs[limb_id])]],
-			"color": Color(1.0, 0.45, 0.30)})
+			"color": Color(1.0, 0.45, 0.30), "icon": "cross",
+			"secs": ["", "!", "!!", "!!!"][int(limbs[limb_id])],
+			"tip": "%s injured — %s" % [str(LIMBS[limb_id].name),
+				str(LIMBS[limb_id].desc)]})
 	if weapon_dur <= 0.0:
-		chips.append({"text": "WPN BROKEN", "color": Color(1, 0.3, 0.2)})
+		chips.append({"text": "WPN BROKEN", "color": Color(1, 0.3, 0.2), "icon": "sword", "secs": "✕", "tip": "Weapon broken — repair it"})
 	elif weapon_dur < 25.0:
-		chips.append({"text": "WPN WORN", "color": Color(1, 0.7, 0.3)})
+		chips.append({"text": "WPN WORN", "color": Color(1, 0.7, 0.3), "icon": "sword", "secs": "!", "tip": "Weapon worn — repair soon"})
 	if armour_dur <= 0.0:
-		chips.append({"text": "ARM BROKEN", "color": Color(1, 0.3, 0.2)})
+		chips.append({"text": "ARM BROKEN", "color": Color(1, 0.3, 0.2), "icon": "shield", "secs": "✕", "tip": "Armour broken — repair it"})
 	elif armour_dur < 25.0:
-		chips.append({"text": "ARM WORN", "color": Color(1, 0.7, 0.3)})
+		chips.append({"text": "ARM WORN", "color": Color(1, 0.7, 0.3), "icon": "shield", "secs": "!", "tip": "Armour worn — repair soon"})
 	return chips
 
 
-func _make_chip(text: String, color: Color) -> PanelContainer:
+func _make_chip(text: String, color: Color, icon_kind := "star",
+		tip := "", secs := "") -> PanelContainer:
 	var chip := PanelContainer.new()
-	chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chip.mouse_filter = Control.MOUSE_FILTER_STOP
+	chip.tooltip_text = tip if tip != "" else text
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(color.r, color.g, color.b, 0.20)
 	style.border_color = Color(color.r, color.g, color.b, 0.95)
@@ -993,8 +1030,14 @@ func _make_chip(text: String, color: Color) -> PanelContainer:
 	style.content_margin_top = 0.0
 	style.content_margin_bottom = 0.0
 	chip.add_theme_stylebox_override("panel", style)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 2)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chip.add_child(row)
+	var icon = HudIconRef.new(icon_kind, color.lightened(0.25), 13.0)
+	row.add_child(icon)
 	var label := Label.new()
-	label.text = text.left(10)
+	label.text = secs
 	label.add_theme_font_size_override("font_size", 10)
 	label.add_theme_color_override("font_color",
 		Color(1.0, 0.97, 0.90))
@@ -1002,7 +1045,7 @@ func _make_chip(text: String, color: Color) -> PanelContainer:
 	label.add_theme_constant_override("shadow_offset_x", 1)
 	label.add_theme_constant_override("shadow_offset_y", 1)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	chip.add_child(label)
+	row.add_child(label)
 	return chip
 
 
