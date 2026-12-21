@@ -127,6 +127,7 @@ var _panel_box: VBoxContainer
 var _hint: Label
 var _hint_panel: PanelContainer
 var _tunnel: TunnelView
+var _backdrop: TextureRect
 var _sense_rows: Array = []
 var _redraw_acc: float = 0.0
 var _preview: AppearancePreview
@@ -774,6 +775,13 @@ func start(opts := {}) -> void:
 func _build_ui() -> void:
 	for child in get_children():
 		child.queue_free()
+	_backdrop = TextureRect.new()
+	_backdrop.texture = load("res://assets/ui/threshold-backdrop.jpg")
+	_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_backdrop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_backdrop)
 	_tunnel = TunnelView.new()
 	add_child(_tunnel)
 	_title = UiKitRef.title_label("", 34, UiKitRef.GOLD_BRIGHT, 4.0)
@@ -794,10 +802,10 @@ func _build_ui() -> void:
 	add_child(_subtitle)
 	_panel = PanelContainer.new()
 	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.035, 0.05, 0.09, 0.88)
+	panel_style.bg_color = Color(0.02, 0.035, 0.07, 0.97)
 	panel_style.border_color = Color(0.85, 0.68, 0.35, 0.75)
 	panel_style.set_border_width_all(1)
-	panel_style.set_corner_radius_all(14)
+	panel_style.set_corner_radius_all(2)
 	panel_style.shadow_color = Color(0, 0, 0, 0.55)
 	panel_style.shadow_size = 18
 	panel_style.shadow_offset = Vector2(0, 6)
@@ -846,6 +854,14 @@ func _divider() -> HSeparator:
 	return sep
 
 
+func _thin_rule() -> ColorRect:
+	var r := ColorRect.new()
+	r.color = Color(UiKitRef.GOLD, 0.55)
+	r.custom_minimum_size = Vector2(0, 1)
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return r
+
+
 func _set_hint(text: String) -> void:
 	_hint.text = text
 	_hint_panel.visible = text != ""
@@ -866,26 +882,44 @@ func _enter_state(next: String) -> void:
 		state_changed.emit(state)
 		return
 	_clear_panel()
-	_tunnel.visible = true
+	var is_command := state == "command"
+	_backdrop.visible = is_command
+	_tunnel.visible = not is_command
+	_title.visible = not is_command
+	_subtitle.visible = not is_command
 	_panel.visible = state != "tunnel"
+	if is_command:
+		_panel.offset_left = -190
+		_panel.offset_right = 190
+		_panel.offset_top = 14
+		_panel.offset_bottom = 263
+	else:
+		_panel.offset_left = -330
+		_panel.offset_right = 330
+		_panel.offset_top = -150
+		_panel.offset_bottom = 210
 	match state:
 		"command":
-			_title.text = "B L A D E B O U N D"
-			_subtitle.text = "The Floating Castle  ·  The castle is listening."
-			_panel_box.add_child(UiKitRef.label(
-				"Speak the threshold words to cross:",
-				17, UiKitRef.TEXT, {"serif": true, "wrap": true,
+			_panel_box.add_child(UiKitRef.label("M A I N   M E N U",
+				12, UiKitRef.TEXT, {"serif": true,
 				"align": HORIZONTAL_ALIGNMENT_CENTER}))
-			_panel_box.add_child(_divider())
-			_panel_box.add_child(UiKitRef.title_label(
-				"“%s”" % COMMAND_PHRASE, 38, UiKitRef.GOLD_BRIGHT, 2.0))
-			_panel_box.add_child(_divider())
-			var speak := UiKitRef.button("SPEAK THE WORDS",
-				Vector2(280, 52), true, 18)
+			var speak := UiKitRef.button("◆  OPEN SKYGATE  ›",
+				Vector2(262, 46), true, 20)
 			speak.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			speak.pressed.connect(submit_command)
 			_panel_box.add_child(speak)
-			_set_hint("Say it aloud, tap the plaque, or press Enter")
+			_panel_box.add_child(_thin_rule())
+			_panel_box.add_child(UiKitRef.label(
+				"Speak the threshold words to cross:",
+				14, UiKitRef.TEXT, {"serif": true, "wrap": true,
+				"align": HORIZONTAL_ALIGNMENT_CENTER}))
+			_panel_box.add_child(UiKitRef.title_label(
+				"“%s”" % COMMAND_PHRASE, 21, UiKitRef.GOLD_BRIGHT, 1.0))
+			_panel_box.add_child(_thin_rule())
+			_panel_box.add_child(UiKitRef.label("—  THE SKY AWAITS  —",
+				11, UiKitRef.TEXT, {"serif": true,
+				"align": HORIZONTAL_ALIGNMENT_CENTER}))
+			_set_hint("Say it aloud, tap OPEN SKYGATE, or press Enter")
 			voice_command_requested.emit(COMMAND_PHRASE)
 		"tunnel":
 			_title.text = ""
@@ -1001,6 +1035,11 @@ func _enter_state(next: String) -> void:
 			_panel.offset_right = 320
 			_panel.offset_top = -105
 			_panel.offset_bottom = 185
+		"command":
+			_panel.offset_left = -220
+			_panel.offset_right = 220
+			_panel.offset_top = 16
+			_panel.offset_bottom = 303
 		_:
 			_panel.offset_left = -320
 			_panel.offset_right = 320
