@@ -810,6 +810,17 @@ static func panel_style(ornate := false, parchment := false,
 
 static func panel_style_kind(kind: String,
 		alpha := 1.0) -> StyleBox:
+	if kind == "navy":
+		# Design rule (21 Dec): dark navy translucent, thin gold.
+		var s := StyleBoxFlat.new()
+		s.bg_color = Color(0.015, 0.035, 0.075, 0.92 * alpha)
+		s.border_color = Color(0.85, 0.68, 0.35, 0.85)
+		s.set_border_width_all(1)
+		s.set_corner_radius_all(6)
+		s.shadow_color = Color(0, 0, 0, 0.55)
+		s.shadow_size = 14
+		s.shadow_offset = Vector2(0, 5)
+		return s
 	return _ancient_style(kind, alpha)
 
 
@@ -819,10 +830,12 @@ static func button_style(state := "normal", accent := false) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	match state:
 		"hover":
-			s.bg_color = Color(0.36, 0.24, 0.12, 0.98)
+			s.bg_color = Color(0.62, 0.14, 0.10, 0.98) if accent \
+				else Color(0.06, 0.12, 0.23, 0.97)
 			s.border_color = GOLD_BRIGHT
 		"pressed":
-			s.bg_color = Color(0.24, 0.15, 0.08, 1.0)
+			s.bg_color = Color(0.40, 0.08, 0.06, 1.0) if accent \
+				else Color(0.02, 0.05, 0.11, 1.0)
 			s.border_color = GOLD_BRIGHT
 		"disabled":
 			s.bg_color = Color(0.13, 0.12, 0.11, 0.78)
@@ -831,9 +844,10 @@ static func button_style(state := "normal", accent := false) -> StyleBoxFlat:
 			s.bg_color = Color(0, 0, 0, 0)
 			s.border_color = Color(GOLD_BRIGHT, 0.95)
 		_:
-			s.bg_color = Color(0.42, 0.13, 0.10, 0.98) if accent \
-				else Color(0.23, 0.15, 0.09, 0.97)
-			s.border_color = BRONZE_LIGHT if accent else BRONZE
+			s.bg_color = Color(0.48, 0.10, 0.08, 0.98) if accent \
+				else Color(0.03, 0.07, 0.14, 0.94)
+			s.border_color = GOLD_BRIGHT if accent \
+				else Color(0.85, 0.68, 0.35, 0.65)
 	s.set_border_width_all(1)
 	s.set_corner_radius_all(3)
 	s.set_content_margin_all(10.0)
@@ -846,17 +860,36 @@ static func button_style(state := "normal", accent := false) -> StyleBoxFlat:
 
 
 static func plaque_style(state := "normal",
-		accent := false) -> StyleBoxTexture:
-	var s := StyleBoxTexture.new()
-	s.texture = _plaque_texture(state, accent)
-	s.texture_margin_left = 22.0
-	s.texture_margin_right = 22.0
-	s.texture_margin_top = 16.0
-	s.texture_margin_bottom = 16.0
+		accent := false) -> StyleBox:
+	# Navy/gold roster card (concept): selected glows gold.
+	var s := StyleBoxFlat.new()
+	match state:
+		"hover":
+			s.bg_color = Color(0.07, 0.14, 0.26, 0.97)
+			s.border_color = GOLD_BRIGHT
+			s.set_border_width_all(2)
+		"pressed":
+			s.bg_color = Color(0.10, 0.18, 0.34, 0.98)
+			s.border_color = GOLD_BRIGHT
+			s.set_border_width_all(2)
+		"focus":
+			s.bg_color = Color(0, 0, 0, 0)
+			s.border_color = Color(GOLD_BRIGHT, 0.95)
+			s.set_border_width_all(1)
+		_:
+			s.bg_color = Color(0.05, 0.11, 0.22, 0.96) if accent \
+				else Color(0.02, 0.05, 0.11, 0.92)
+			s.border_color = GOLD_BRIGHT if accent \
+				else Color(0.85, 0.68, 0.35, 0.45)
+			s.set_border_width_all(2 if accent else 1)
+	s.set_corner_radius_all(5)
 	s.content_margin_left = 18.0
 	s.content_margin_right = 18.0
 	s.content_margin_top = 8.0
 	s.content_margin_bottom = 8.0
+	s.shadow_color = Color(0, 0, 0, 0.5)
+	s.shadow_size = 8
+	s.shadow_offset = Vector2(0, 3)
 	return s
 
 
@@ -1165,7 +1198,10 @@ static func button(text: String, min_size := Vector2(220, 44),
 		Color(0.05, 0.03, 0.02, 0.85))
 	b.add_theme_constant_override("outline_size", 4)
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-		b.add_theme_stylebox_override(state, plaque_style(state, accent))
+		# Accent = red primary (Dive In / Step Through), else navy.
+		b.add_theme_stylebox_override(state,
+			button_style(state, true) if accent
+			else plaque_style(state, false))
 	b.mouse_entered.connect(func() -> void:
 		if not b.disabled and ui_sound_hook.is_valid():
 			ui_sound_hook.call("hover", 1.0))
@@ -2992,7 +3028,7 @@ static func make_pause_screen(callbacks := {}, info := {}) -> Screen:
 
 
 ## Settings (item 72 + 87 accessibility). values keys (all optional):
-## master/music/sfx/ambient 0..1 · ui_scale 0.8..1.4 · quality
+## master/music/sfx/ambient 0..1 · language display name · ui_scale · quality
 ## "auto|low|medium|high" · resolution "1280x720"... · fullscreen bool ·
 ## invert_y bool · subtitles bool · colorblind_markers bool ·
 ## mouse_sens 0.5..2.0 · bindings {action_id: "W", ...}
@@ -3433,6 +3469,9 @@ static func make_settings_screen(values := {}, callbacks := {}) -> Screen:
 	add_toggle.call(disp_col, "fullscreen", "Fullscreen")
 	add_choice.call(disp_col, "quality", "Graphics Quality",
 		["Auto", "Low", "Medium", "High"])
+	add_choice.call(disp_col, "language", "Language",
+		["English", "Hindi — हिन्दी", "Japanese — 日本語",
+		"Spanish — Español", "German — Deutsch"])
 	add_slider.call(disp_col, "render_chunks", "Render Distance",
 		2.0, 5.0, 1.0, "%.0f", 3.0, 1.0, 128.0)
 	add_slider.call(disp_col, "sim_distance", "Simulation (m)",

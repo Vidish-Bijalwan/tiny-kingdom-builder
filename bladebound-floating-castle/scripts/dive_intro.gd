@@ -4,11 +4,11 @@ extends Control
 ## ritual throughout — no borrowed command phrases or UI.
 ##
 ## Sequence (STATES, in order):
-##   command    "Speak the threshold words" — voice hook + button/Enter
-##   tunnel     colour-ring dive tunnel (drawn, animated)
-##   senses     five-senses calibration checklist, ticked one by one
-##   language   language select
+##   command    main menu — voice hook + button/Enter
+##   tunnel     cinematic fly-in through clouds to the castle gate
 ##   welcome    "Welcome to Bladebound" + floor/date line
+## (Senses Check + language screens removed 21 Dec, user order;
+##  language now lives in Settings.)
 ##   appearance hair colour/style, eye colour, height slider + preview
 ##   done       finished(result) emitted; coordinator shows character creator
 ##
@@ -55,8 +55,8 @@ signal menu_action(action: String)  # "settings" | "exit_title"
 
 const UiKitRef = preload("res://scripts/ui_kit.gd")
 
-const STATES: Array = ["command", "tunnel", "senses", "language",
-	"welcome", "appearance", "done"]
+const STATES: Array = ["command", "tunnel", "welcome",
+	"appearance", "done"]
 ## The threshold words. Original to Bladebound; spoken, typed or tapped.
 const COMMAND_PHRASE := "Open, Skygate"
 const REFERENCE_HEIGHT_M := 1.80
@@ -68,19 +68,6 @@ const LANGUAGES: Array = [
 	{"code": "ja", "name": "Japanese", "native": "日本語"},
 	{"code": "es", "name": "Spanish", "native": "Español"},
 	{"code": "de", "name": "German", "native": "Deutsch"},
-]
-
-const SENSES: Array = [
-	{"key": "sight", "name": "Sight", "glyph": "◉",
-		"prompt": "Follow the drifting light with your eyes"},
-	{"key": "hearing", "name": "Hearing", "glyph": "♪",
-		"prompt": "Listen for the bell on your left, then your right"},
-	{"key": "touch", "name": "Touch", "glyph": "✚",
-		"prompt": "Feel the warmth spread through your fingertips"},
-	{"key": "smell", "name": "Smell", "glyph": "✽",
-		"prompt": "Breathe in — pine, rain and woodsmoke"},
-	{"key": "taste", "name": "Taste", "glyph": "◆",
-		"prompt": "A hint of honey and cold spring water"},
 ]
 
 const HAIR_COLOURS: Array = [
@@ -104,10 +91,9 @@ const EYE_COLOURS: Array = [
 	{"name": "Violet", "color": Color(0.55, 0.36, 0.80)},
 ]
 
-## Seconds each auto-advancing state holds (command/language/appearance
-## wait for the player; tunnel/senses/welcome run on the clock).
-const DURATIONS: Dictionary = {"tunnel": 3.2, "welcome": 2.6}
-const SENSE_SECONDS := 0.85  # per sense check
+## Seconds each auto-advancing state holds (command/appearance wait
+## for the player; tunnel/welcome run on the clock).
+const DURATIONS: Dictionary = {"tunnel": 3.4, "welcome": 2.6}
 
 var state: String = "command"
 var language: String = "en"
@@ -116,7 +102,6 @@ var senses_checked: Array = []
 
 var _opts: Dictionary = {}
 var _elapsed: float = 0.0
-var _sense_index: int = -1
 var _skipped: bool = false
 var _started: bool = false
 var _on_appearance: Callable = Callable()
@@ -126,29 +111,37 @@ var _subtitle: Label
 var _panel: PanelContainer
 var _panel_style: StyleBoxFlat
 var _panel_box: VBoxContainer
-var _tunnel: TunnelView
+var _tunnel: DiveView
 var _backdrop: TextureRect
 var _backdrop_fx: BackdropFX
 var _frame: MenuFrame
 var _anim_t: float = 0.0
 var _parallax: Vector2 = Vector2.ZERO
 var _fx_acc: float = 0.0
-var _sense_rows: Array = []
 var _redraw_acc: float = 0.0
 var _preview: AppearancePreview
+var _welcome_enter: MenuOption
 
 
-class TunnelView:
+class DiveView:
 	extends Control
-	## Premium static backdrop for every dive screen: deep-navy sky,
-	## floating-castle silhouette, drifting cloud banks, gold horizon.
-	## Drawn ONCE (resize only) — the old rainbow rings redrew 26
-	## antialiased arcs + streaks every frame behind every screen.
-	## Only the tunnel state animates, throttled by the parent, and
-	## only with thin gold/cyan light streaks (no rainbow rings).
+	## Cinematic dive transition (21 Dec): the generated concept art
+	## (assets/ui/dive-transition.jpg — flying through clouds toward
+	## the glowing castle gate) zooms in like a camera dive, real
+	## cloud-texture layers rush past the edges, gold particles
+	## stream outward, and a warm light bloom fades into the next
+	## screen. No flat shapes, no streak lines, no core circle.
+	## On non-tunnel screens it is the same art, held still + dimmed
+	## behind the panel so every dive screen matches.
 	var progress: float = 0.0  # 0..1 through the dive
-	var spin: float = 0.0
 	var diving: bool = false
+	var fade: float = 0.0  # white bloom fade-out on the next screen
+	var welcome_art: bool = false
+	var _tex: Texture2D = preload("res://assets/ui/dive-transition.jpg")
+	var _welcome_tex: Texture2D = preload(
+		"res://assets/ui/welcome-backdrop.jpg")
+	var _cloud_tex: Texture2D = preload(
+		"res://assets/ui/menu-cloud-layer.png")
 
 	func _init() -> void:
 		set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -158,129 +151,72 @@ class TunnelView:
 		var x := sin(float(n) * 127.1) * 43758.5453
 		return x - floorf(x)
 
-	func _cloud(c: Vector2, w: float, col: Color) -> void:
-		# Flattened soft bank, not giant circles.
-		draw_set_transform(c, 0.0, Vector2(1.0, 0.32))
-		draw_circle(Vector2.ZERO, w * 0.30, col)
-		draw_circle(Vector2(w * 0.34, w * 0.05), w * 0.24, col)
-		draw_circle(Vector2(-w * 0.34, w * 0.04), w * 0.22, col)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-
-	func _island(c: Vector2, w: float, dark: Color, lit: Color) -> void:
-		# Rocky underside tapering to a point, grassy rim on top.
-		draw_colored_polygon(PackedVector2Array([
-			c + Vector2(-w * 0.5, 0), c + Vector2(w * 0.5, 0),
-			c + Vector2(w * 0.20, w * 0.34), c + Vector2(0, w * 0.62),
-			c + Vector2(-w * 0.24, w * 0.30)]), dark)
-		draw_colored_polygon(PackedVector2Array([
-			c + Vector2(-w * 0.5, 0), c + Vector2(0, 0),
-			c + Vector2(-w * 0.10, w * 0.42), c + Vector2(-w * 0.24, w * 0.30)]), lit)
-		draw_rect(Rect2(c - Vector2(w * 0.52, w * 0.035),
-			Vector2(w * 1.04, w * 0.05)), Color(0.16, 0.30, 0.24))
-
-	func _tower(base: Vector2, w: float, h: float, wall: Color,
-			roof: Color) -> void:
-		draw_rect(Rect2(base - Vector2(w * 0.5, h), Vector2(w, h)), wall)
-		draw_colored_polygon(PackedVector2Array([
-			base + Vector2(-w * 0.68, -h), base + Vector2(w * 0.68, -h),
-			base + Vector2(0, -h - w * 1.05)]), roof)
-		# Lit windows.
-		var rows := int(h / (w * 0.85))
-		for r in rows:
-			var wy := base.y - h + w * 0.55 + float(r) * w * 0.85
-			if _hash01(int(base.x) + r * 7) > 0.35:
-				draw_rect(Rect2(Vector2(base.x - w * 0.09, wy),
-					Vector2(w * 0.18, w * 0.30)),
-					Color(1.0, 0.78, 0.42, 0.95))
-
 	func _draw() -> void:
 		var w := size.x
 		var h := size.y
 		if w < 10.0 or h < 10.0:
 			return
-		# Vertical sky gradient (static strips).
-		var top := Color(0.015, 0.03, 0.09)
-		var mid := Color(0.05, 0.13, 0.24)
-		var horizon := Color(0.13, 0.30, 0.38)
-		var bottom := Color(0.02, 0.04, 0.10)
-		for i in 48:
-			var t := float(i) / 47.0
-			var col: Color
-			if t < 0.55:
-				col = top.lerp(mid, t / 0.55)
-			elif t < 0.78:
-				col = mid.lerp(horizon, (t - 0.55) / 0.23)
-			else:
-				col = horizon.lerp(bottom, (t - 0.78) / 0.22)
-			draw_rect(Rect2(0, t * h, w, h / 48.0 + 1.0), col)
-		# Stars (deterministic, upper sky only).
-		for i in 130:
-			var sx := _hash01(i * 3 + 1) * w
-			var sy := pow(_hash01(i * 3 + 2), 1.6) * h * 0.62
-			var a := 0.25 + _hash01(i * 3 + 3) * 0.65
-			draw_circle(Vector2(sx, sy), 1.1 if i % 5 else 1.8,
-				Color(0.92, 0.96, 1.0, a))
-		# Moon glow, upper right.
-		var moon := Vector2(w * 0.86, h * 0.14)
-		draw_circle(moon, h * 0.085, Color(0.75, 0.85, 1.0, 0.05))
-		draw_circle(moon, h * 0.045, Color(0.88, 0.93, 1.0, 0.08))
-		draw_circle(moon, h * 0.028, Color(0.94, 0.97, 1.0, 0.95))
-		var dark := Color(0.045, 0.07, 0.13)
-		var lit := Color(0.08, 0.12, 0.20)
-		var wall := Color(0.13, 0.17, 0.26)
-		var roof := Color(0.30, 0.16, 0.22)
-		# Distant side islands.
-		_island(Vector2(w * 0.13, h * 0.40), w * 0.17, dark, lit)
-		_tower(Vector2(w * 0.13, h * 0.40), w * 0.022, h * 0.10, wall, roof)
-		_island(Vector2(w * 0.90, h * 0.47), w * 0.14, dark, lit)
-		_tower(Vector2(w * 0.90, h * 0.47), w * 0.018, h * 0.08, wall, roof)
-		# Hero floating castle, centred above the panel.
-		var cx := w * 0.5
-		var base_y := h * 0.365
-		var u := minf(w, h * 1.7)
-		_island(Vector2(cx, base_y), u * 0.38, dark, lit)
-		_tower(Vector2(cx - u * 0.105, base_y), u * 0.040, h * 0.105, wall, roof)
-		_tower(Vector2(cx + u * 0.105, base_y), u * 0.040, h * 0.125, wall, roof)
-		_tower(Vector2(cx, base_y), u * 0.058, h * 0.165, wall, roof)
-		# Gate arch glow + waterfall off the island point.
-		draw_circle(Vector2(cx, base_y - h * 0.022), u * 0.011,
-			Color(1.0, 0.80, 0.45, 0.90))
-		draw_line(Vector2(cx, base_y + u * 0.27),
-			Vector2(cx, base_y + u * 0.27 + h * 0.16),
-			Color(0.55, 0.80, 0.95, 0.35), 3.0, true)
-		# Cloud banks (soft layered ellipses via circles).
-		var cloud := Color(0.55, 0.68, 0.85, 0.07)
-		var cloud2 := Color(0.70, 0.80, 0.95, 0.06)
-		_cloud(Vector2(w * 0.20, h * 0.58), w * 0.30, cloud)
-		_cloud(Vector2(w * 0.82, h * 0.64), w * 0.34, cloud)
-		_cloud(Vector2(w * 0.50, h * 0.86), w * 0.55, cloud2)
-		_cloud(Vector2(w * 0.08, h * 0.88), w * 0.36, cloud)
-		_cloud(Vector2(w * 0.94, h * 0.90), w * 0.36, cloud)
-		# Thin gold horizon rule.
-		draw_line(Vector2(w * 0.06, h * 0.735), Vector2(w * 0.94, h * 0.735),
-			Color(0.85, 0.68, 0.35, 0.28), 1.5, true)
+		var p := clampf(progress, 0.0, 1.0)
+		# Fly-in: ease-in zoom toward the gate (centre, slightly
+		# above middle in the art) + gentle downward drift.
+		var zoom := 1.06
+		var drift := Vector2.ZERO
 		if diving:
-			# Crossing: light streaks rushing past + bright core.
-			var c := size * 0.5
-			var max_r := size.length() * 0.55
-			for i in 36:
-				var a := TAU * float(i) / 36.0 + spin * 0.15
-				var r0 := max_r * (0.10 + 0.25 * _hash01(i))
-				var r1 := r0 + max_r * (0.25 + progress * 0.45)
-				var col := Color(0.85, 0.90, 1.0, 0.10 + progress * 0.30) \
-					if i % 3 else Color(1.0, 0.85, 0.50, 0.12 + progress * 0.30)
-				draw_line(c + Vector2(cos(a), sin(a)) * r0,
-					c + Vector2(cos(a), sin(a)) * r1, col, 2.0, true)
-			var core_r := lerpf(8.0, max_r * 0.26, pow(progress, 2.2))
-			draw_circle(c, core_r * 1.9, Color(0.65, 0.82, 1.0, 0.16))
-			draw_circle(c, core_r, Color(0.94, 0.97, 1.0, 0.95))
-		# Vignette.
-		for i in 6:
-			var a := 0.05 * float(6 - i)
-			var m := float(i) * 14.0
-			draw_rect(Rect2(m, m, w - m * 2.0, 14.0), Color(0, 0, 0, a))
-			draw_rect(Rect2(m, h - m - 14.0, w - m * 2.0, 14.0),
-				Color(0, 0, 0, a))
+			var e := p * p * (3.0 - 2.0 * p)  # smoothstep
+			zoom = lerpf(1.04, 1.55, e)
+			drift = Vector2(0.0, lerpf(0.0, h * 0.045, e))
+		var tex: Texture2D = _welcome_tex if welcome_art else _tex
+		var tex_size := tex.get_size()
+		var cover := maxf(w / tex_size.x, h / tex_size.y) * zoom
+		var dw := tex_size.x * cover
+		var dh := tex_size.y * cover
+		var focus := Vector2(w * 0.5, h * 0.46)
+		var rect := Rect2(focus - Vector2(dw, dh) * 0.5 + drift,
+			Vector2(dw, dh))
+		draw_texture_rect(tex, rect, false)
+		if not diving:
+			# Welcome art stays bright (concept); other screens dim.
+			if not welcome_art:
+				draw_rect(Rect2(Vector2.ZERO, size),
+					Color(0.01, 0.02, 0.05, 0.42))
+			if fade > 0.001:
+				draw_rect(Rect2(Vector2.ZERO, size),
+					Color(1.0, 0.95, 0.86, clampf(fade, 0.0, 1.0)))
+			return
+		# Cloud layers rushing past the edges: real cloud pixels,
+		# growing + sliding outward as the camera dives through.
+		for layer in 3:
+			var phase := fmod(p * 1.35 + float(layer) / 3.0, 1.0)
+			var cw := w * lerpf(0.55, 1.7, phase)
+			var ch := cw * 168.0 / 760.0
+			var alpha := 0.34 * sin(phase * PI)
+			var y := h * lerpf(0.62, 1.02, phase)
+			for side in [-1.0, 1.0]:
+				var cx: float = w * 0.5 + float(side) * w * lerpf(0.18, 0.62, phase)
+				draw_texture_rect(_cloud_tex,
+					Rect2(cx - cw * 0.5, y - ch * 0.5, cw, ch),
+					false, Color(1, 1, 1, alpha))
+		# Gold particles streaming outward past the camera.
+		var c := Vector2(w * 0.5, h * 0.46)
+		var max_r := size.length() * 0.58
+		for i in 110:
+			var a := TAU * _hash01(i * 3 + 1)
+			var ph := fmod(_hash01(i * 3 + 2) + p * 1.9, 1.0)
+			var r := max_r * pow(ph, 2.4)
+			var pos := c + Vector2(cos(a), sin(a) * 0.72) * r
+			var rad := lerpf(0.8, 3.4, ph)
+			var alpha := 0.75 * sin(ph * PI) * clampf(p * 4.0, 0.0, 1.0)
+			var col := Color(1.0, 0.84, 0.48, alpha) if i % 3 \
+				else Color(0.85, 0.92, 1.0, alpha * 0.8)
+			draw_circle(pos, rad, col)
+		# Fade in from black, bloom out to warm light at the gate.
+		if p < 0.10:
+			draw_rect(Rect2(Vector2.ZERO, size),
+				Color(0, 0, 0, 1.0 - p / 0.10))
+		if p > 0.70:
+			var b := (p - 0.70) / 0.30
+			draw_rect(Rect2(Vector2.ZERO, size),
+				Color(1.0, 0.94, 0.84, b * b * 0.96))
 
 
 class BackdropFX:
@@ -404,12 +340,15 @@ class MenuOption:
 	## scale-up tween, side diamonds, brightened text, hover sound.
 	const UiKitRef = preload("res://scripts/ui_kit.gd")
 	var primary: bool = false
+	var navy: bool = false
 	var _label: Label
 	var _hovered: bool = false
 	var _tween: Tween
 
-	func _init(p_text: String, p_primary: bool, font_size: int) -> void:
+	func _init(p_text: String, p_primary: bool, font_size: int,
+			p_navy := false) -> void:
 		primary = p_primary
+		navy = p_navy
 		custom_minimum_size = Vector2(380, 64) if primary else Vector2(380, 52)
 		focus_mode = Control.FOCUS_ALL
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -470,6 +409,9 @@ class MenuOption:
 					glow.append(size * 0.5 + (pt - size * 0.5) * Vector2(1.03, 1.28))
 				draw_colored_polygon(glow, Color(1.0, 0.62, 0.25, 0.30))
 			var base := Color(0.62, 0.13, 0.10) if _hovered else Color(0.48, 0.10, 0.09)
+			if navy:
+				base = Color(0.05, 0.10, 0.20, 0.92) if _hovered \
+					else Color(0.015, 0.03, 0.07, 0.88)
 			if is_pressed():
 				base = base.darkened(0.25)
 			draw_colored_polygon(banner, base)
@@ -526,7 +468,7 @@ class AppearancePreview:
 	const HIDE_NODES: Array = ["1H_Sword", "1H_Sword_Offhand", "2H_Sword",
 		"Round_Shield", "Badge_Shield", "Rectangle_Shield", "Spike_Shield",
 		"Knife", "Knife_Offhand", "1H_Crossbow", "2H_Crossbow",
-		"Throwable", "Knight_Helmet", "Knight_Cape", "Rogue_Cape",
+		"Throwable", "Knight_Helmet", "Rogue_Cape",
 		"Barbarian_Cape", "Mage_Cape", "Ranger_Cape", "Staff", "Wand",
 		"Bow", "1H_Axe", "2H_Axe", "1H_Axe_Offhand", "Mug", "Mage_Hat",
 		"Barbarian_Hat", "Spellbook", "Spellbook_open", "1H_Wand",
@@ -545,6 +487,10 @@ class AppearancePreview:
 	var _sway_t: float = 1.85
 	var _dragging: bool = false
 	var _resume_at: float = 0.0
+	var _anim_t: float = 0.0
+	var _base_scale := Vector3.ONE
+	var _cape: Node3D
+	var _eyes: Array = []
 
 	func _init() -> void:
 		custom_minimum_size = Vector2(392, 412)
@@ -590,7 +536,7 @@ class AppearancePreview:
 		env.background_mode = Environment.BG_COLOR
 		env.background_color = Color(0.05, 0.045, 0.05, 0.0)
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = Color(0.82, 0.80, 0.88)
+		env.ambient_light_color = Color(0.45, 0.55, 0.85)
 		env.ambient_light_energy = 0.42
 		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 		env.tonemap_exposure = 0.92
@@ -598,7 +544,7 @@ class AppearancePreview:
 		viewport.add_child(env_node)
 		var sun := DirectionalLight3D.new()
 		sun.rotation_degrees = Vector3(-42, -32, 0)
-		sun.light_color = Color(1.0, 0.92, 0.80)
+		sun.light_color = Color(0.82, 0.88, 1.0)
 		sun.light_energy = 1.0
 		sun.shadow_enabled = true
 		viewport.add_child(sun)
@@ -611,38 +557,63 @@ class AppearancePreview:
 		var rim := OmniLight3D.new()
 		rim.position = Vector3(1.4, 2.2, -1.8)
 		rim.light_color = Color(1.0, 0.72, 0.42)
-		rim.light_energy = 0.6
+		rim.light_energy = 1.1
 		rim.omni_range = 7.0
 		viewport.add_child(rim)
-		# Pedestal + halo backdrop only — no door frame / stray ruler
-		# ticks competing with the figure. Height reads from the model
-		# scaling on the pedestal plus the height chip below.
+		# Glowing navy/gold platform (concept): dark disc, emissive
+		# gold rings, rising gold particles. No halo disc, no brown.
 		var stage := Node3D.new()
 		viewport.add_child(stage)
-		_disc(stage, Vector3(0, -0.07, 0), 0.72, Color(0.20, 0.16, 0.13))
-		_disc(stage, Vector3(0, -0.02, 0), 0.60, Color(0.36, 0.29, 0.21))
-		var halo := MeshInstance3D.new()
-		var torus := TorusMesh.new()
-		torus.inner_radius = 0.86
-		torus.outer_radius = 0.915
-		torus.rings = 48
-		torus.ring_segments = 10
-		torus.material = _flat(Color(0.55, 0.42, 0.22))
-		halo.mesh = torus
-		halo.position = Vector3(0, 1.04, -0.62)
-		halo.rotation_degrees.x = 90.0
-		stage.add_child(halo)
-		var backdrop := MeshInstance3D.new()
-		var disc := CylinderMesh.new()
-		disc.top_radius = 0.86
-		disc.bottom_radius = 0.86
-		disc.height = 0.04
-		disc.radial_segments = 48
-		disc.material = _flat(Color(0.13, 0.10, 0.09))
-		backdrop.mesh = disc
-		backdrop.position = Vector3(0, 1.04, -0.68)
-		backdrop.rotation_degrees.x = 90.0
-		stage.add_child(backdrop)
+		_disc(stage, Vector3(0, -0.07, 0), 0.78,
+			Color(0.02, 0.04, 0.09))
+		_disc(stage, Vector3(0, -0.02, 0), 0.64,
+			Color(0.04, 0.07, 0.14))
+		for ring_r in [0.62, 0.46]:
+			var ring := MeshInstance3D.new()
+			var torus := TorusMesh.new()
+			torus.inner_radius = ring_r - 0.012
+			torus.outer_radius = ring_r + 0.012
+			torus.rings = 64
+			torus.ring_segments = 8
+			var gm := StandardMaterial3D.new()
+			gm.albedo_color = Color(1.0, 0.80, 0.42)
+			gm.emission_enabled = true
+			gm.emission = Color(1.0, 0.72, 0.30)
+			gm.emission_energy_multiplier = 1.6
+			torus.material = gm
+			ring.mesh = torus
+			ring.position = Vector3(0, 0.015, 0)
+			stage.add_child(ring)
+		var particles := GPUParticles3D.new()
+		particles.amount = 90
+		particles.lifetime = 2.6
+		particles.preprocess = 2.6
+		var pm := ParticleProcessMaterial.new()
+		pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_RING
+		pm.emission_ring_axis = Vector3.UP
+		pm.emission_ring_radius = 0.58
+		pm.emission_ring_inner_radius = 0.30
+		pm.emission_ring_height = 0.05
+		pm.direction = Vector3.UP
+		pm.spread = 14.0
+		pm.initial_velocity_min = 0.18
+		pm.initial_velocity_max = 0.42
+		pm.gravity = Vector3.ZERO
+		pm.scale_min = 0.6
+		pm.scale_max = 1.4
+		pm.color = Color(1.0, 0.84, 0.48, 0.85)
+		particles.process_material = pm
+		var quad := QuadMesh.new()
+		quad.size = Vector2(0.02, 0.02)
+		var qm := StandardMaterial3D.new()
+		qm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		qm.albedo_color = Color(1.0, 0.84, 0.48)
+		qm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		qm.vertex_color_use_as_albedo = true
+		quad.material = qm
+		particles.draw_pass_1 = quad
+		particles.position = Vector3(0, 0.03, 0)
+		stage.add_child(particles)
 		_turntable = Node3D.new()
 		viewport.add_child(_turntable)
 		var cam := Camera3D.new()
@@ -650,8 +621,8 @@ class AppearancePreview:
 		viewport.add_child(cam)
 		# Framed for the tallest figure (1.95 m + hair) so the height
 		# slider visibly scales the model inside a fixed frame.
-		cam.look_at_from_position(Vector3(0, 1.24, 3.85),
-			Vector3(0, 0.99, 0), Vector3.UP)
+		cam.look_at_from_position(Vector3(0, 1.32, 4.15),
+			Vector3(0, 1.05, 0), Vector3.UP)
 		cam.current = true
 
 	static func _flat(color: Color) -> StandardMaterial3D:
@@ -726,6 +697,9 @@ class AppearancePreview:
 			var node := _model.find_child(node_name, true, false)
 			if node:
 				(node as Node3D).visible = false
+		_cape = _model.find_child("Knight_Cape", true, false) as Node3D
+		if _cape == null:
+			_cape = _model.find_child("Mage_Cape", true, false) as Node3D
 		var anim := _model.find_child("AnimationPlayer", true, false) \
 			as AnimationPlayer
 		if anim and anim.has_animation("Idle"):
@@ -751,7 +725,10 @@ class AppearancePreview:
 			return
 		var height_m := float(_appearance.get("height_m", 1.80))
 		var factor := height_m / _native_height()
-		_model.scale = Vector3(factor, factor * 1.10, factor)  # de-chibi stretch
+		# De-chibi: tall + slender (concept proportions), not a
+		# uniform scale-up of the chibi KayKit figure.
+		_base_scale = Vector3(factor * 0.78, factor * 1.24, factor * 0.78)
+		_model.scale = _base_scale
 		_rebuild_hair_and_eyes()
 
 	## Parametric hair shell: a smooth dome whose hairline is high at
@@ -820,6 +797,7 @@ class AppearancePreview:
 		return mi
 
 	func _rebuild_hair_and_eyes() -> void:
+		_eyes.clear()
 		if _hair:
 			_hair.get_parent().remove_child(_hair)
 			_hair.queue_free()
@@ -940,11 +918,13 @@ class AppearancePreview:
 				0.425), 0.072, white_mat)
 			white.name = "EyeWhite"
 			white.scale = Vector3(0.88, 1.12, 0.38)
+			_eyes.append(white)
 			var iris := _sphere3(_hair, Vector3(side * 0.225, 0.30,
 				0.452), 0.050, eye_mat)
 			iris.name = "EyeIris"
 			iris.set_meta("eye_colour", eye_color)
 			iris.scale = Vector3(0.85, 1.15, 0.35)
+			_eyes.append(iris)
 			var pupil := _sphere3(_hair, Vector3(side * 0.225, 0.30,
 				0.472), 0.022, _flat(Color(0.04, 0.03, 0.03)))
 			pupil.name = "EyePupil"
@@ -953,12 +933,34 @@ class AppearancePreview:
 	func _process(delta: float) -> void:
 		if _turntable == null:
 			return
-		# Front three-quarter sway (±30°) — face, hair and eyes stay
-		# visible; never a full spin that parks the model side-on.
+		_anim_t += delta
+		# Front three-quarter sway; drag turns further, then resumes.
 		if not _dragging and Time.get_ticks_msec() > _resume_at:
 			_sway_t += delta
 			_yaw = 0.38 * sin(_sway_t * 0.45)
 		_turntable.rotation.y = _yaw
+		if _model:
+			# Idle breathing: gentle rise + chest-scale pulse.
+			var breath := sin(_anim_t * 1.7)
+			_model.position.y = 0.012 * breath
+			_model.scale = _base_scale * Vector3(
+				1.0 + 0.006 * breath, 1.0 + 0.010 * breath,
+				1.0 + 0.006 * breath)
+		if _hair and is_instance_valid(_hair):
+			# Hair sway in a slow breeze.
+			_hair.rotation.z = 0.035 * sin(_anim_t * 1.3)
+			_hair.rotation.x = 0.025 * sin(_anim_t * 1.1 + 0.7)
+		if _cape and is_instance_valid(_cape):
+			_cape.rotation.x = 0.06 * sin(_anim_t * 1.25 + 1.2)
+			_cape.rotation.z = 0.04 * sin(_anim_t * 0.9)
+		# Blink every ~3.4 s (120 ms lid close via eye squash).
+		var blink_phase := fmod(_anim_t, 3.4)
+		var lid := 1.0
+		if blink_phase > 3.28:
+			lid = 0.12
+		for eye in _eyes:
+			if is_instance_valid(eye):
+				(eye as Node3D).scale.y = 1.12 * lid
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseButton:
@@ -970,7 +972,7 @@ class AppearancePreview:
 				_sway_t = asin(clampf(_yaw / 0.38, -1.0, 1.0)) / 0.45
 				accept_event()
 		elif event is InputEventMouseMotion and _dragging:
-			_yaw = clampf(_yaw + (event as InputEventMouseMotion).relative.x * 0.012, -1.0, 1.0)
+			_yaw = clampf(_yaw + (event as InputEventMouseMotion).relative.x * 0.012, -1.45, 1.45)
 			accept_event()
 
 
@@ -982,11 +984,11 @@ func _init() -> void:
 
 static func default_appearance() -> Dictionary:
 	return {
-		"hair_colour": HAIR_COLOURS[1].color,
-		"hair_colour_name": HAIR_COLOURS[1].name,
-		"hair_style": "Swept",
-		"eye_colour": EYE_COLOURS[0].color,
-		"eye_colour_name": EYE_COLOURS[0].name,
+		"hair_colour": HAIR_COLOURS[4].color,
+		"hair_colour_name": HAIR_COLOURS[4].name,
+		"hair_style": "Long",
+		"eye_colour": EYE_COLOURS[3].color,
+		"eye_colour_name": EYE_COLOURS[3].name,
 		"height_m": REFERENCE_HEIGHT_M,
 		"height_scale": 1.0,
 	}
@@ -997,6 +999,7 @@ static func default_appearance() -> Dictionary:
 ## start from), durations scale via "speed" (default 1; tests use advance()).
 func start(opts := {}) -> void:
 	_opts = opts.duplicate()
+	language = str(opts.get("language", language))
 	if opts.has("appearance"):
 		set_appearance(opts.appearance, false)
 	_on_appearance = opts.get("on_appearance", Callable())
@@ -1021,7 +1024,7 @@ func _build_ui() -> void:
 		_backdrop.pivot_offset = _backdrop.size * 0.5)
 	_backdrop_fx = BackdropFX.new()
 	add_child(_backdrop_fx)
-	_tunnel = TunnelView.new()
+	_tunnel = DiveView.new()
 	add_child(_tunnel)
 	_title = UiKitRef.title_label("", 34, UiKitRef.GOLD_BRIGHT, 4.0)
 	_title.set_anchors_preset(Control.PRESET_CENTER_TOP)
@@ -1093,7 +1096,6 @@ func _clear_panel() -> void:
 	for child in _panel_box.get_children():
 		_panel_box.remove_child(child)
 		child.queue_free()
-	_sense_rows.clear()
 	_preview = null
 
 
@@ -1104,6 +1106,9 @@ func _enter_state(next: String) -> void:
 		state_changed.emit(state)
 		return
 	_clear_panel()
+	if _welcome_enter and is_instance_valid(_welcome_enter):
+		_welcome_enter.queue_free()
+	_welcome_enter = null
 	_panel_box.add_theme_constant_override("separation", 12)
 	var is_command := state == "command"
 	_backdrop.visible = is_command
@@ -1113,8 +1118,12 @@ func _enter_state(next: String) -> void:
 		_frame.visible = state != "tunnel"
 		_frame.queue_redraw()
 	_tunnel.visible = not is_command
-	_title.visible = not is_command
-	_subtitle.visible = not is_command
+	_tunnel.welcome_art = state == "welcome"
+	_tunnel.fade = 0.96 if state == "welcome" else 0.0
+	_tunnel.queue_redraw()
+	# Welcome title is baked into the concept art; hide ours there.
+	_title.visible = not is_command and state != "welcome"
+	_subtitle.visible = not is_command and state != "welcome"
 	_panel.visible = state != "tunnel"
 	if is_command:
 		# Smaller, lower, translucent: backdrop stays the hero.
@@ -1167,63 +1176,51 @@ func _enter_state(next: String) -> void:
 			_title.text = ""
 			_subtitle.text = ""
 			_set_hint("Crossing the sky…")
-		"senses":
-			_title.text = "SENSES CHECK"
-			_subtitle.text = "Let the castle settle into you, one sense at a time."
-			_sense_index = -1
-			senses_checked.clear()
-			for sense in SENSES:
-				var row_panel := PanelContainer.new()
-				var row_style := StyleBoxFlat.new()
-				row_style.bg_color = Color(0.05, 0.08, 0.14, 0.75)
-				row_style.border_color = Color(0.85, 0.68, 0.35, 0.35)
-				row_style.set_border_width_all(1)
-				row_style.set_corner_radius_all(10)
-				row_style.content_margin_left = 16
-				row_style.content_margin_right = 16
-				row_style.content_margin_top = 8
-				row_style.content_margin_bottom = 8
-				row_panel.add_theme_stylebox_override("panel", row_style)
-				row_panel.mouse_filter = MOUSE_FILTER_IGNORE
-				var row := UiKitRef.label(
-					"○  %s  %s — %s" % [sense.glyph, sense.name, sense.prompt],
-					17, UiKitRef.TEXT, {"wrap": true})
-				row_panel.add_child(row)
-				_panel_box.add_child(row_panel)
-				_sense_rows.append(row_panel)
-			_set_hint("Breathe. This takes a few seconds.")
-		"language":
-			_title.text = "CHOOSE YOUR TONGUE"
-			_subtitle.text = "The castle will speak to you in this language."
-			for lang in LANGUAGES:
-				var btn := UiKitRef.button(
-					"%s  ·  %s" % [lang.native, lang.name],
-					Vector2(340, 46), lang.code == language, 17)
-				btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-				var code: String = lang.code
-				btn.pressed.connect(func() -> void: select_language(code))
-				_panel_box.add_child(btn)
-			_set_hint("You can change this later in Settings")
 		"welcome":
-			var who := str(_opts.get("player_name", "Climber"))
-			_title.text = "WELCOME TO BLADEBOUND"
-			_subtitle.text = "Welcome, %s." % who
+			# Concept screen: dawn castle art, navy/gold floor plaque
+			# over the baked panel, wax seal, navy ENTER banner.
 			var floor_num := int(_opts.get("floor", 1))
+			var floor_name: String = {1: "THE SKYWARD CITADEL",
+				2: "THE AMBER WILDS", 3: "FROSTREACH"}.get(
+				floor_num, "THE FLOATING CASTLE")
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 22)
+			row.alignment = BoxContainer.ALIGNMENT_CENTER
+			_panel_box.add_child(row)
+			var left := VBoxContainer.new()
+			left.add_theme_constant_override("separation", 5)
+			left.alignment = BoxContainer.ALIGNMENT_CENTER
+			left.add_child(UiKitRef.title_label(
+				"FLOOR %d" % floor_num, 34, UiKitRef.GOLD_BRIGHT, 4.0))
+			left.add_child(UiKitRef.gold_rule(210))
+			left.add_child(UiKitRef.label(floor_name, 15,
+				Color(0.93, 0.87, 0.72), {"title": true, "spacing": 2.0,
+				"align": HORIZONTAL_ALIGNMENT_CENTER, "outline": 4}))
 			var date_line := str(_opts.get("date_text", ""))
-			var lines := "Floor %d awaits below the clouds." % floor_num
 			if date_line != "":
-				lines += "\n%s" % date_line
-			lines += "\nClimb the Labyrinth Tower. Defeat its boss. Rise."
-			_panel_box.add_child(UiKitRef.title_label(
-				"FLOOR %d" % floor_num, 22, UiKitRef.GOLD_BRIGHT, 3.0))
-			var seal := UiKitRef.make_wax_seal("B", 62.0)
-			seal.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-			_panel_box.add_child(seal)
-			_panel_box.add_child(_divider())
-			_panel_box.add_child(UiKitRef.label(lines, 19, UiKitRef.TEXT,
-				{"serif": true, "align": HORIZONTAL_ALIGNMENT_CENTER,
-				"wrap": true}))
-			_panel_box.add_child(_divider())
+				left.add_child(UiKitRef.label(date_line, 14,
+					UiKitRef.TEXT_DIM, {"serif": true, "italic": true,
+					"align": HORIZONTAL_ALIGNMENT_CENTER, "outline": 4}))
+			row.add_child(left)
+			var seal := UiKitRef.make_wax_seal("B", 92.0)
+			seal.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			row.add_child(seal)
+			var right := VBoxContainer.new()
+			right.alignment = BoxContainer.ALIGNMENT_CENTER
+			right.add_child(UiKitRef.label(
+				"Begin your journey\nabove the clouds.", 17,
+				UiKitRef.TEXT, {"serif": true,
+				"align": HORIZONTAL_ALIGNMENT_CENTER, "outline": 4}))
+			row.add_child(right)
+			_welcome_enter = MenuOption.new("ENTER", true, 22, true)
+			_welcome_enter.custom_minimum_size = Vector2(340, 56)
+			_welcome_enter.set_anchors_preset(Control.PRESET_CENTER)
+			_welcome_enter.offset_left = -170
+			_welcome_enter.offset_right = 170
+			_welcome_enter.offset_top = 232
+			_welcome_enter.offset_bottom = 288
+			_welcome_enter.pressed.connect(advance)
+			add_child(_welcome_enter)
 			_set_hint("")
 		"appearance":
 			_title.text = "YOUR REFLECTION"
@@ -1262,21 +1259,12 @@ func _enter_state(next: String) -> void:
 			_title.offset_bottom = 90
 			_subtitle.offset_top = 92
 			_subtitle.offset_bottom = 122
-		"language":
-			_panel.offset_left = -290
-			_panel.offset_right = 290
-			_panel.offset_top = -120
-			_panel.offset_bottom = 235
-		"senses":
-			_panel.offset_left = -340
-			_panel.offset_right = 340
-			_panel.offset_top = -95
-			_panel.offset_bottom = 195
 		"welcome":
-			_panel.offset_left = -320
-			_panel.offset_right = 320
-			_panel.offset_top = -105
-			_panel.offset_bottom = 185
+			_panel.offset_left = -300
+			_panel.offset_right = 300
+			_panel.offset_top = 6
+			_panel.offset_bottom = 164
+			_panel_style.bg_color = Color(0.015, 0.03, 0.06, 0.88)
 		"command":
 			_panel.offset_left = -240
 			_panel.offset_right = 240
@@ -1302,10 +1290,6 @@ func advance() -> String:
 		character_creation_requested.emit(result_dict())
 		if bool(_opts.get("stop_at_creator", false)):
 			next = "done"
-	if state == "senses":
-		# Advancing early still records every sense as checked.
-		senses_checked = SENSES.map(func(s: Dictionary) -> String:
-			return str(s.key))
 	_enter_state(next)
 	return state
 
@@ -1315,9 +1299,6 @@ func skip_to(target: String) -> String:
 	if not target in STATES:
 		return state
 	_skipped = true
-	if STATES.find(target) > STATES.find("senses"):
-		senses_checked = SENSES.map(func(s: Dictionary) -> String:
-			return str(s.key))
 	_enter_state(target)
 	return state
 
@@ -1349,8 +1330,6 @@ func select_language(code: String) -> bool:
 		if lang.code == code:
 			language = code
 			language_selected.emit(code)
-			if state == "language":
-				advance()
 			return true
 	return false
 
@@ -1423,49 +1402,23 @@ func _process(delta: float) -> void:
 			_backdrop_fx.parallax = _parallax
 			_backdrop_fx.queue_redraw()
 	if _tunnel and _tunnel.visible:
-		# Static backdrop on every screen except the crossing itself;
-		# even there, redraw at ~30 Hz, not every frame.
 		_tunnel.diving = state == "tunnel"
 		if state == "tunnel":
-			_tunnel.spin += delta * speed * 1.6
 			_tunnel.progress = clampf(
 				_elapsed / float(DURATIONS.tunnel), 0.0, 1.0)
-			_redraw_acc += delta
-			if _redraw_acc >= 1.0 / 30.0:
-				_redraw_acc = 0.0
+			_tunnel.queue_redraw()
+		elif state == "welcome":
+			# Bloom from the dive fades out over the welcome screen.
+			var f := clampf(1.0 - _elapsed / 0.8, 0.0, 1.0) * 0.96
+			if absf(f - _tunnel.fade) > 0.001:
+				_tunnel.fade = f
 				_tunnel.queue_redraw()
 	match state:
 		"tunnel":
 			if _elapsed >= float(DURATIONS.tunnel):
 				advance()
-		"senses":
-			var idx := mini(int(_elapsed / SENSE_SECONDS),
-				SENSES.size() - 1)
-			while _sense_index < idx:
-				_sense_index += 1
-				_tick_sense(_sense_index)
-			if _elapsed >= SENSE_SECONDS * float(SENSES.size()) + 0.35:
-				advance()
 		"welcome":
-			if _elapsed >= float(DURATIONS.welcome):
-				advance()
-
-
-func _tick_sense(idx: int) -> void:
-	var sense: Dictionary = SENSES[idx]
-	if not sense.key in senses_checked:
-		senses_checked.append(sense.key)
-	if idx < _sense_rows.size():
-		var row_panel := _sense_rows[idx] as PanelContainer
-		var row := row_panel.get_child(0) as Label
-		row.text = "✔  %s  %s — %s" % [sense.glyph, sense.name, sense.prompt]
-		row.add_theme_color_override("font_color",
-			Color(0.62, 0.95, 0.62))
-		var done_style := (row_panel.get_theme_stylebox("panel")
-			as StyleBoxFlat).duplicate() as StyleBoxFlat
-		done_style.border_color = Color(0.45, 0.85, 0.45)
-		done_style.set_border_width_all(2)
-		row_panel.add_theme_stylebox_override("panel", done_style)
+			pass  # waits for ENTER, like the concept
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1473,10 +1426,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var key := (event as InputEventKey).keycode
-		if state == "command" and key in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+		if state == "welcome" and key in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+			advance()
+			get_viewport().set_input_as_handled()
+		elif state == "command" and key in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
 			submit_command()
 			get_viewport().set_input_as_handled()
-		elif key == KEY_ESCAPE and state in ["tunnel", "senses", "welcome"]:
+		elif key == KEY_ESCAPE and state in ["tunnel", "welcome"]:
 			_skipped = true
 			advance()
 			get_viewport().set_input_as_handled()
@@ -1616,17 +1572,8 @@ func _swatch_row(entries: Array, selected_name: String,
 ## Self-check used by tests.
 static func validate() -> Array[String]:
 	var errors: Array[String] = []
-	if STATES != ["command", "tunnel", "senses", "language", "welcome",
-			"appearance", "done"]:
+	if STATES != ["command", "tunnel", "welcome", "appearance", "done"]:
 		errors.append("dive state order changed")
-	if SENSES.size() != 5:
-		errors.append("dive must check five senses")
-	var keys := {}
-	for sense in SENSES:
-		keys[sense.key] = true
-	for key in ["sight", "hearing", "touch", "smell", "taste"]:
-		if not keys.has(key):
-			errors.append("missing sense %s" % key)
 	if LANGUAGES.size() < 3 or HAIR_COLOURS.size() < 4 \
 			or HAIR_STYLES.size() < 3 or EYE_COLOURS.size() < 3:
 		errors.append("appearance/language data too thin")

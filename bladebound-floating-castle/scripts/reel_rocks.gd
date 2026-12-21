@@ -1,10 +1,9 @@
 extends RefCounted
-## ReelRocks — chunky stylized low-poly boulders + stepped mesa cliffs
-## matching the reference reel (20 Dec 2026): large flat facets, white /
-## pale-lavender tops melting into periwinkle then cobalt-blue bases, one
-## bold diagonal white streak, soft marbling, sparse thin cracks, grass
-## tufts hugging every base. Compatibility-safe, build-time only, no
-## per-frame code, no textures (one shared shader, vertex-colour facets).
+## ReelRocks — chunky stylized low-poly boulders + stepped mesa cliffs:
+## large flat facets, natural grey stone (pale top, mid-grey flanks,
+## dark base), soft marbling, sparse thin cracks, grass tufts at bases.
+## (Blue/cobalt palette removed 21 Dec, user order: grey natural.)
+## Compatibility-safe, build-time only, no per-frame code, no textures.
 ##
 ##   const ReelRocks = preload("res://scripts/reel_rocks.gd")
 ##   colliders.append(ReelRocks.boulder(self, pos, Vector3(3,2.4,3), 0.7, 5))
@@ -16,15 +15,15 @@ extends RefCounted
 ## is scale-free; instance scale gives real metres. 6 boulder variants +
 ## 3 mesa variants are cached; scatter/cluster grass is one MultiMesh.
 
-const TOP := Color(0.97, 0.98, 1.00)
-const PALE := Color(0.82, 0.88, 1.00)
-const PERI := Color(0.48, 0.60, 0.94)
-const COBALT := Color(0.16, 0.28, 0.66)
-const DEEP := Color(0.10, 0.18, 0.48)
+const TOP := Color(0.82, 0.83, 0.84)
+const PALE := Color(0.66, 0.67, 0.68)
+const PERI := Color(0.50, 0.51, 0.52)
+const COBALT := Color(0.36, 0.37, 0.38)
+const DEEP := Color(0.26, 0.27, 0.28)
 
 const SHADER := """
 shader_type spatial;
-render_mode diffuse_burley, specular_schlick_ggx;
+render_mode diffuse_burley, specular_schlick_ggx, cull_disabled;
 varying vec3 lp;
 varying vec3 ln;
 varying vec4 vc;
@@ -35,33 +34,33 @@ void vertex() {
 }
 void fragment() {
 	float h = clamp(lp.y, 0.0, 1.0);
-	vec3 col = mix(vec3(0.10, 0.18, 0.48), vec3(0.16, 0.28, 0.66),
+	vec3 col = mix(vec3(0.26, 0.27, 0.28), vec3(0.36, 0.37, 0.38),
 		smoothstep(0.0, 0.30, h));
-	col = mix(col, vec3(0.48, 0.60, 0.94), smoothstep(0.26, 0.58, h));
-	col = mix(col, vec3(0.82, 0.88, 1.00), smoothstep(0.54, 0.84, h));
-	col = mix(col, vec3(0.97, 0.98, 1.00), smoothstep(0.82, 1.0, h));
+	col = mix(col, vec3(0.50, 0.51, 0.52), smoothstep(0.26, 0.58, h));
+	col = mix(col, vec3(0.66, 0.67, 0.68), smoothstep(0.54, 0.84, h));
+	col = mix(col, vec3(0.82, 0.83, 0.84), smoothstep(0.82, 1.0, h));
 	// Up-facing facets go pale/white early (snowy reel tops + mesa ledges).
 	float up = clamp(ln.y, 0.0, 1.0);
-	col = mix(col, vec3(0.95, 0.97, 1.00),
+	col = mix(col, vec3(0.78, 0.79, 0.80),
 		up * up * smoothstep(0.30, 0.85, h) * 0.80);
 	// Soft marbling: broad lavender-white veins wandering through the blue.
 	float m = sin(lp.x * 6.5 + lp.y * 10.0 + lp.z * 4.5
 		+ sin(lp.z * 8.0 + lp.y * 5.0) * 1.8) * 0.5 + 0.5;
 	float m2 = sin(lp.z * 9.0 - lp.y * 7.0 + sin(lp.x * 7.0) * 1.5) * 0.5 + 0.5;
-	col = mix(col, col * vec3(1.06, 1.03, 1.10) + vec3(0.03, 0.02, 0.05),
+	col = mix(col, col * 1.08 + vec3(0.02),
 		smoothstep(0.62, 0.95, m) * 0.55);
 	col *= 0.95 + m2 * 0.08;
 	// The signature diagonal white streak (plus one fainter echo).
 	float d = lp.x * 0.85 + lp.y * 1.30 + lp.z * 0.35;
 	float streak = smoothstep(0.17, 0.03, abs(d - 0.98));
 	float echo = smoothstep(0.09, 0.02, abs(d - 0.58)) * 0.22;
-	col = mix(col, vec3(0.99, 0.99, 1.00),
-		clamp(streak + echo, 0.0, 1.0) * 0.88 * (1.0 - up * 0.45));
+	col = mix(col, vec3(0.88, 0.89, 0.90),
+		clamp(streak + echo, 0.0, 1.0) * 0.35 * (1.0 - up * 0.45));
 	// Sparse thin cracks, only where marbling peaks, mid-height band.
 	float c1 = abs(sin(lp.x * 14.0 + lp.y * 8.0 + sin(lp.z * 11.0) * 2.2));
 	float crack = smoothstep(0.05, 0.0, c1) * smoothstep(0.80, 0.94, m)
 		* smoothstep(0.18, 0.35, h) * smoothstep(0.85, 0.65, h);
-	col = mix(col, vec3(0.13, 0.20, 0.45), crack * 0.55);
+	col = mix(col, vec3(0.18, 0.19, 0.20), crack * 0.55);
 	ALBEDO = col * vc.rgb;
 	ROUGHNESS = 0.92;
 	SPECULAR = 0.22;

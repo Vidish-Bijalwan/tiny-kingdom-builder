@@ -985,14 +985,78 @@ void light() {
 static var _merged_materials: Array = []
 
 
-static func _merged_material() -> StandardMaterial3D:
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.94
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_merged_materials.append(mat)
-	_apply_merged_season_tint(mat)
-	return mat
+## Wind material for merged/chunk forests (21 Dec): vertex colour is
+## albedo, colour ALPHA encodes sway weight (pads ~1, trunk ~0.25).
+## Per-tree phase from world position so no two trees sway together.
+const _WIND_SHADER := """
+shader_type spatial;
+render_mode diffuse_lambert_wrap, specular_disabled, cull_disabled;
+varying vec4 vc;
+void vertex() {
+	vc = COLOR;
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float phase = wp.x * 0.37 + wp.z * 0.53;
+	float gust = 0.6 + 0.4 * sin(TIME * 0.45 + phase * 0.3);
+	float sway = sin(TIME * 1.35 + phase) + 0.5 * sin(TIME * 2.7 + phase * 1.7);
+	VERTEX.x += sway * 0.045 * COLOR.a * gust;
+	VERTEX.z += sway * 0.028 * COLOR.a * gust;
+	VERTEX.y += sin(TIME * 2.1 + phase * 2.3) * 0.018 * COLOR.a;
+}
+void fragment() {
+	ALBEDO = vc.rgb;
+	ROUGHNESS = 0.94;
+}
+"""
+static var _wind_mat: ShaderMaterial = null
+
+static func _wind_material() -> ShaderMaterial:
+	if _wind_mat == null:
+		var sh := Shader.new()
+		sh.code = _WIND_SHADER
+		_wind_mat = ShaderMaterial.new()
+		_wind_mat.shader = sh
+	return _wind_mat
+
+static func _merged_material() -> Material:
+	return _wind_material()
+
+## Falling leaves drifting down through a canopy volume.
+static func _falling_leaves(parent: Node, centre: Vector3,
+		extents: Vector3, count: int) -> void:
+	if count <= 0:
+		return
+	var particles := GPUParticles3D.new()
+	particles.name = "FallingLeaves"
+	particles.amount = mini(count, 140)
+	particles.lifetime = 5.0
+	particles.preprocess = 5.0
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pm.emission_box_extents = extents
+	pm.direction = Vector3(0.25, -1, 0.1)
+	pm.spread = 28.0
+	pm.initial_velocity_min = 0.35
+	pm.initial_velocity_max = 0.75
+	pm.gravity = Vector3(0.12, -0.35, 0.05)
+	pm.angular_velocity_min = -160.0
+	pm.angular_velocity_max = 160.0
+	pm.scale_min = 0.7
+	pm.scale_max = 1.3
+	pm.color = Color(0.55, 0.85, 0.28, 0.9)
+	particles.process_material = pm
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.09, 0.13)
+	var qm := StandardMaterial3D.new()
+	qm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	qm.albedo_color = Color(0.55, 0.85, 0.28)
+	qm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	qm.vertex_color_use_as_albedo = true
+	quad.material = qm
+	particles.draw_pass_1 = quad
+	particles.position = centre
+	particles.visibility_aabb = AABB(-extents - Vector3(0, 8, 0),
+		extents * 2.0 + Vector3(0, 10, 0))
+	parent.add_child(particles)
 
 
 static func _apply_merged_season_tint(mat: StandardMaterial3D) -> void:
@@ -1074,12 +1138,18 @@ static func build_merged_unique_forest(parent: Node, entries: Array,
 					smoothstep(0.12, 0.55, up))
 				col = col.lerp(Color(0.48 + hue, 0.86, 0.24),
 					smoothstep(0.55, 0.94, up))
-				cols.append(col * value * Color(1.0 + warm, 1.0,
-					1.0 - warm))
+				var cc := col * value * Color(1.0 + warm, 1.0,
+					1.0 - warm)
+				cc.a = clampf(b.verts[i].y, 0.15, 1.0)
+				cols.append(cc)
 			elif part > 0.25:
-				cols.append(Color(0.12, 0.30, 0.10) * value)
+				var mc := Color(0.12, 0.30, 0.10) * value
+				mc.a = 0.45
+				cols.append(mc)
 			else:
-				cols.append(b.colors[i] * value)
+				var tc := b.colors[i] * value
+				tc.a = clampf(b.verts[i].y, 0.0, 1.0) * 0.30
+				cols.append(tc)
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -1098,6 +1168,16 @@ static func build_merged_unique_forest(parent: Node, entries: Array,
 		mi.visibility_range_end = vis_end
 		mi.visibility_range_end_margin = 6.0
 	parent.add_child(mi)
+	# Falling leaves over the merged canopy bounds.
+	var lo := Vector3.INF
+	var hi := -Vector3.INF
+	for e in entries:
+		var ep: Vector3 = e.get("pos", Vector3.ZERO)
+		lo = lo.min(ep)
+		hi = hi.max(ep)
+	_falling_leaves(parent, (lo + hi) * 0.5 + Vector3(0, 6.5, 0),
+		Vector3(maxf((hi.x - lo.x) * 0.5, 2.0), 2.2,
+			maxf((hi.z - lo.z) * 0.5, 2.0)), entries.size() * 3)
 	return mi
 
 
@@ -1124,16 +1204,20 @@ static func build_chunk_forest(parent: Node, local_pts: Array,
 	arrays[Mesh.ARRAY_COLOR] = cols
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.92
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mesh.surface_set_material(0, mat)
+	mesh.surface_set_material(0, _wind_material())
 	var mi := MeshInstance3D.new()
 	mi.name = "UmbrellaForest"
 	mi.mesh = mesh
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
+	var lo := Vector3.INF
+	var hi := -Vector3.INF
+	for lp in local_pts:
+		lo = lo.min(lp)
+		hi = hi.max(lp)
+	_falling_leaves(parent, (lo + hi) * 0.5 + Vector3(0, 6.5, 0),
+		Vector3(maxf((hi.x - lo.x) * 0.5, 2.0), 2.2,
+			maxf((hi.z - lo.z) * 0.5, 2.0)), local_pts.size() * 3)
 	return mi
 
 
@@ -1171,9 +1255,9 @@ static func _pad(v: PackedVector3Array, n: PackedVector3Array,
 		c: PackedColorArray, centre: Vector3, radius: float,
 		rng: RandomNumberGenerator, hue: float) -> void:
 	var seg := 11
-	var top_col := Color(0.55 + hue, 0.85, 0.25)
-	var mid_col := Color(0.18 + hue, 0.62, 0.28)
-	var under_col := Color(0.05, 0.38, 0.36)
+	var top_col := Color(0.55 + hue, 0.85, 0.25, 1.0)
+	var mid_col := Color(0.18 + hue, 0.62, 0.28, 0.92)
+	var under_col := Color(0.05, 0.38, 0.36, 0.85)
 	var ring: Array = []
 	for i in seg:
 		var a := TAU * float(i) / seg + rng.randf_range(-0.08, 0.08)
@@ -1196,7 +1280,7 @@ static func _append_umbrella_tree(v: PackedVector3Array,
 	var lean := Vector3(rng.randf_range(-0.5, 0.5), 0,
 		rng.randf_range(-0.5, 0.5))
 	var hue := rng.randf_range(-0.06, 0.10)
-	var bark := Color(0.76, 0.55, 0.34).darkened(rng.randf_range(0.0, 0.18))
+	var bark := Color(0.76, 0.55, 0.34, 0.25).darkened(rng.randf_range(0.0, 0.18))
 	var fork := base + lean * 0.4 + Vector3(0, h * 0.40, 0)
 	_limb(v, n, c, base + Vector3(0, -0.25, 0), fork,
 		rng.randf_range(0.20, 0.32), 0.13, bark)

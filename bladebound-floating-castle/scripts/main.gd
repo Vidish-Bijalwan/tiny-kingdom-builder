@@ -719,6 +719,9 @@ func _ready() -> void:
 	var _ccfg := ConfigFile.new()
 	if _ccfg.load("user://creative.cfg") == OK:
 		creative = bool(_ccfg.get_value("dev", "creative", false))
+	var _lcfg := ConfigFile.new()
+	if _lcfg.load("user://language.cfg") == OK:
+		dive_language = str(_lcfg.get_value("settings", "language", "en"))
 	render_chunks = int(perf_settings.render_chunks)
 	sim_distance = float(perf_settings.sim_distance)
 	particle_density = float(perf_settings.particle_density)
@@ -8603,7 +8606,8 @@ func _build_player() -> void:
 	add_child(player)
 	var scene: PackedScene = load(_current_character().path)
 	player_model = scene.instantiate()
-	player_model.scale = Vector3.ONE * SC.character_scale(_current_character().path, _current_character().get("scale", 1.0)) * float(appearance.get("height_scale", 1.0))
+	var _pf: float = SC.character_scale(_current_character().path, _current_character().get("scale", 1.0)) * float(appearance.get("height_scale", 1.0))
+	player_model.scale = Vector3(_pf * 0.84, _pf * 1.14, _pf * 0.84)  # tall, non-chibi
 	player.add_child(player_model)
 	player_anim = _find_anim(player_model)
 	if player_anim:
@@ -8826,16 +8830,16 @@ func _build_creator() -> void:
 	ui["root"] = root
 	# Warm dim over the 3D backdrop + bronze corner frame.
 	var dim := ColorRect.new()
-	dim.color = Color(0.05, 0.035, 0.02, 0.20)
+	dim.color = Color(0.01, 0.03, 0.08, 0.38)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(dim)
 	ui["dim"] = dim
 	# Ribbon title + subtitle.
-	var ribbon := UiKitRef.make_title_ribbon("Bladebound", 520.0, false, 30)
+	var ribbon := UiKitRef.make_title_ribbon("Select Your Climber", 520.0, false, 30)
 	root.add_child(ribbon)
 	ui["ribbon"] = ribbon
-	var sub := UiKitRef.label("Floating Castle — Choose Your Climber", 16,
+	var sub := UiKitRef.label("Bladebound — Floating Castle", 16,
 		Color(1.0, 0.88, 0.58),
 		{"serif": true, "italic": true,
 		"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true,
@@ -8843,7 +8847,7 @@ func _build_creator() -> void:
 	root.add_child(sub)
 	ui["sub"] = sub
 	# --- Left: roster panel with scrolling ancient plaques ---
-	var roster_panel := UiKitRef.make_ancient_panel("leather", 0.96)
+	var roster_panel := UiKitRef.make_ancient_panel("navy", 0.96)
 	var rp_style := roster_panel.get_theme_stylebox("panel") as StyleBox
 	rp_style.content_margin_left = 18.0
 	rp_style.content_margin_right = 14.0
@@ -8854,7 +8858,7 @@ func _build_creator() -> void:
 	var roster_v := VBoxContainer.new()
 	roster_v.add_theme_constant_override("separation", 6)
 	roster_panel.add_child(roster_v)
-	roster_v.add_child(UiKitRef.label("◆ CLIMBERS ◆", 16,
+	roster_v.add_child(UiKitRef.label("SELECT CLASS", 16,
 		UiKitRef.GOLD_BRIGHT, {"title": true, "weight": 800,
 		"spacing": 2.0, "align": HORIZONTAL_ALIGNMENT_CENTER,
 		"shadow": true, "outline": 3}))
@@ -8903,7 +8907,7 @@ func _build_creator() -> void:
 		roster_plaques.append(rb)
 	ui["roster_plaques"] = roster_plaques
 	# --- Right: medallion stats / skills / gear panel ---
-	var info_panel := UiKitRef.make_ancient_panel("leather", 0.96)
+	var info_panel := UiKitRef.make_ancient_panel("navy", 0.96)
 	var ip_style := info_panel.get_theme_stylebox("panel") as StyleBox
 	ip_style.content_margin_left = 20.0
 	ip_style.content_margin_right = 20.0
@@ -9026,7 +9030,7 @@ func _build_creator() -> void:
 		"outline": 3})
 	root.add_child(mp_hint)
 	ui["mp_hint"] = mp_hint
-	var start := UiKitRef.button("◆ CHOOSE — DIVE IN ◆", Vector2(420, 54),
+	var start := UiKitRef.button("Dive In  »", Vector2(420, 54),
 		true, 23)
 	start.pressed.connect(_start_dive)
 	root.add_child(start)
@@ -9246,6 +9250,7 @@ func _show_dive_intro() -> void:
 	dive_intro.finished.connect(_on_dive_intro_finished)
 	dive_intro.menu_action.connect(_on_dive_menu_action)
 	dive_intro.start({"player_name": player_name, "floor": floor_num,
+		"language": dive_language,
 		"model_path": _current_character().path,
 		"date_text": calendar.date_text() if calendar else ""})
 
@@ -11953,8 +11958,11 @@ func _camera_spring_dist(target: Vector3, dir: Vector3, dist: float) -> float:
 		if perp2 > r * r:
 			continue
 		var hit := t - sqrt(maxf(0.0, r * r - perp2))
-		if target.y + dir.y * hit > cpos.y + 6.5:
-			continue  # above roofs/canopy tops: 2D circle no longer applies
+		# Above the collider's real top (rock/mesa) = clear; the old
+		# fixed +6.5 let the camera clip inside tall rocks.
+		var top_y: float = float(collider.get("top", cpos.y + 6.5))
+		if target.y + dir.y * hit > top_y + 0.30:
+			continue
 		best = minf(best, maxf(hit, 0.0))
 	return best
 
@@ -12017,9 +12025,12 @@ func _update_camera(delta: float = 0.016) -> void:
 		var hide := _player_fade > 0.5
 		if game_state != "playing":
 			hide = false
-		elif actual < 3.8:
+		elif actual < 1.5:
+			# Only when camera is truly inside the model. The old
+			# 3.8 m threshold hid the character at normal zoom
+			# (zoom min 3.5 m) leaving cape/shell = green capsule.
 			hide = true
-		elif actual > 4.2:
+		elif actual > 1.9:
 			hide = false
 		_player_fade = 1.0 if hide else 0.0
 		player_model.visible = not hide and fpp_blend < 0.05
@@ -12456,6 +12467,9 @@ func _open_settings() -> void:
 		values["leaves"] = "Fast" if WV.leaves_fast else "Fancy"
 		values["particle_density"] = particle_density
 		values["dev_creative"] = creative
+		values["language"] = {"en": "English", "hi": "Hindi — हिन्दी",
+			"ja": "Japanese — 日本語", "es": "Spanish — Español",
+			"de": "German — Deutsch"}.get(dive_language, "English")
 		if audio:
 			for k in audio.volumes_dict():
 				values[k] = audio.volumes_dict()[k]
@@ -12482,6 +12496,15 @@ func _open_settings() -> void:
 func _on_setting_changed(id: String, value: Variant) -> void:
 	if id == "dev_creative":
 		_set_creative(bool(value))
+		return
+	if id == "language":
+		dive_language = {"English": "en", "Hindi": "hi",
+			"Japanese": "ja", "Spanish": "es", "German": "de"}.get(
+			str(value).split(" ")[0], "en")
+		var lcfg := ConfigFile.new()
+		lcfg.set_value("settings", "language", dive_language)
+		lcfg.save("user://language.cfg")
+		_show_message("Language: " + str(value))
 		return
 	if not audio:
 		return
@@ -12914,8 +12937,8 @@ func _update_day_night(delta: float) -> void:
 		sun_light.light_color = noon_col.lerp(morning_col, morning_f * 0.8) \
 			.lerp(dusk_col, dusk_f * 0.85)
 		sun_light.shadow_enabled = _quality_shadow_allowed \
-			and elevation > 0.32  # dusk 17:27 elev~0.145: acne stripes, shadows off
-		sun_light.shadow_opacity = 0.82 * smoothstep(0.32, 0.50, elevation)  # fade acne-prone grazing shadows
+			and elevation > 0.38  # grazing sun = grey acne stripes; shadows off
+		sun_light.shadow_opacity = 0.75 * smoothstep(0.38, 0.55, elevation)  # fade acne-prone grazing shadows
 	if moon_light:
 		moon_light.rotation_degrees = Vector3(-rad_to_deg(sun_angle) + 180.0, 145.0, 0)
 		moon_light.light_energy = clampf(-elevation, 0.0, 1.0) * 0.42 \
