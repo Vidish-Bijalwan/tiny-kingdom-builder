@@ -52,9 +52,22 @@ when something is a placeholder.
 
 ## Testing
 
+CI (once the owner adds `.github/workflows/ci.yml` — see
+`bladebound-floating-castle/docs/CI_WORKFLOW.md`) runs headless import, a
+parse check of every script, and the blocking test scenes on every PR.
+Run the identical
+checks locally before opening a PR:
+
+```bash
+GODOT=/path/to/Godot_v4.3-stable_linux.x86_64 bash tools/run_tests.sh
+```
+
+See `bladebound-floating-castle/docs/TESTING.md` for what runs, which
+scenes are non-blocking/excluded and why, and how to add a test.
+
 Before opening a PR:
 
-- Run the game headless/import check and make sure there are **zero script errors**.
+- Run the checks above and make sure there are **zero script errors**.
 - Run the relevant tests in `tests/` for the system you touched.
 - Playtest your change in-game and attach before/after screenshots for visual work.
 - Note performance impact (draw calls / frame time) for world or rendering changes.

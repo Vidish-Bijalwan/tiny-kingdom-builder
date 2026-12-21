@@ -1,5 +1,12 @@
 # QA Audit — Round 7, Lane W3 (QA / balance / perf)
 
+> **Correction (issue #8):** the ~25 logic suites and `qa_audit_test`
+> harness described below were local to the audit lane and are **not in
+> this repo**; that sweep cannot be reproduced from a fresh clone. The
+> in-tree test scenes and what CI actually runs are listed in
+> `docs/TESTING.md`. If the audit suites are committed later, wire them
+> into `tools/run_tests.sh` in the same PR.
+
 Date: 20 Dec 2026. Scope: full playthrough regression, balance DPS/TTK,
 draw calls at town / forest / dungeon, fix defects found. Not pushed
 (coordinator merges lanes W1 floors / W2 weapons-armour / W3 QA).
