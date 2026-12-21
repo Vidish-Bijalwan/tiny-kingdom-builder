@@ -263,7 +263,7 @@ func _build_floor() -> void:
 	chunk_mat.albedo_color = Color(0.32, 0.38, 0.48)
 	chunk_mat.roughness = 0.95
 	for i in SPIKE_COUNT * 3:
-		var near := _spike_pos(i / 3)
+		var near := _spike_pos(int(i / 3.0))
 		var base: Vector3 = near + _side * ((_hash(i, 8.0) - 0.5) * 1.7) \
 			+ _dir * ((_hash(i, 9.0) - 0.5) * 0.9)
 		var chunk := MeshInstance3D.new()
@@ -277,7 +277,7 @@ func _build_floor() -> void:
 			_hash(i, 13.0) * 180.0, _hash(i, 14.0) * 30.0)
 		_root.add_child(chunk)
 		_chunks.append({"node": chunk,
-			"start": T_SPIKE0 + float(i / 3) * SPIKE_GAP + 0.16,
+			"start": T_SPIKE0 + float(int(i / 3.0)) * SPIKE_GAP + 0.16,
 			"base": base, "lift": 0.30 + _hash(i, 15.0) * 0.28,
 			"tilt": 18.0 + _hash(i, 16.0) * 30.0})
 

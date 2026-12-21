@@ -348,10 +348,10 @@ func _dynamic_trade(row: Dictionary, qty: int) -> Dictionary:
 	var state: Dictionary = _econ_state()
 	var item_id := str(row.item_id)
 	var unit := int(row.unit_price)
-	var name := str(row.name)
+	var row_name := str(row.name)
 	if unit < 0:  # quest/unsellable: never mint or burn gold at -1/unit
 		return {"ok": false, "gold": _gold,
-			"msg": "%s cannot be traded." % name}
+			"msg": "%s cannot be traded." % row_name}
 	if tab == "buy":
 		var total := unit * qty
 		if _gold < total:

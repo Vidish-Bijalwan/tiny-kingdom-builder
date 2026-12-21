@@ -118,16 +118,12 @@ var _frame: MenuFrame
 var _anim_t: float = 0.0
 var _parallax: Vector2 = Vector2.ZERO
 var _fx_acc: float = 0.0
-var _redraw_acc: float = 0.0
 var _preview: AppearancePreview
 var _welcome_enter: MenuOption
-# Creator ("Your Reflection") full-screen concept plate + live overlay.
+# Creator ("Your Reflection"): castle backdrop art (background only)
+# + real animated 3D model preview + live appearance panel.
 var _creator_root: Control
 var _creator_stage: Control
-var _creator_hero: TextureRect
-var _creator_hero_mat: ShaderMaterial
-var _creator_drag: float = 0.0
-var _creator_dragging: bool = false
 var _c_hair_value: Label
 var _c_style_value: Label
 var _c_eye_value: Label
@@ -718,6 +714,22 @@ class AppearancePreview:
 	var _base_scale := Vector3.ONE
 	var _cape: Node3D
 	var _eyes: Array = []
+	var show_gear: bool = false
+	var show_height_label: bool = true
+	var _anim_name: String = "Idle"
+	var _anim_player: AnimationPlayer
+	var _hold_yaw: bool = false
+	## Class-native gear shown when show_gear (select screen).
+	const GEAR_SETS: Dictionary = {
+		"Knight": ["1H_Sword", "Round_Shield", "Knight_Helmet",
+			"Knight_Cape"],
+		"Barbarian": ["1H_Axe", "Barbarian_Round_Shield",
+			"Barbarian_Hat", "Barbarian_Cape"],
+		"Mage": ["2H_Staff", "Mage_Hat", "Mage_Cape"],
+		"Ranger": ["Bow", "Ranger_Cape"],
+		"Rogue": ["Knife", "Knife_Offhand", "Rogue_Cape"],
+		"Rogue_Hooded": ["1H_Crossbow", "Rogue_Cape"],
+	}
 
 	func _init() -> void:
 		custom_minimum_size = Vector2(392, 412)
@@ -848,8 +860,8 @@ class AppearancePreview:
 		viewport.add_child(cam)
 		# Framed for the tallest figure (1.95 m + hair) so the height
 		# slider visibly scales the model inside a fixed frame.
-		cam.look_at_from_position(Vector3(0, 1.32, 4.15),
-			Vector3(0, 1.05, 0), Vector3.UP)
+		cam.look_at_from_position(Vector3(0, 1.38, 5.35),
+			Vector3(0, 1.02, 0), Vector3.UP)
 		cam.current = true
 
 	static func _flat(color: Color) -> StandardMaterial3D:
@@ -896,6 +908,39 @@ class AppearancePreview:
 		parent.add_child(mi)
 		return mi
 
+	func set_show_height_label(v: bool) -> void:
+		show_height_label = v
+		if _height_label:
+			_height_label.visible = v
+
+	func set_show_gear(v: bool) -> void:
+		if show_gear == v:
+			return
+		show_gear = v
+		if model_loaded:
+			_load_model()
+
+	func play_preview_animation(anim_name: String) -> void:
+		_anim_name = anim_name
+		_play_current_animation()
+
+	func set_yaw(v: float) -> void:
+		_yaw = v
+		_hold_yaw = true
+		if _turntable:
+			_turntable.rotation.y = _yaw
+
+	func _play_current_animation() -> void:
+		if _anim_player == null:
+			return
+		var want := _anim_name
+		if not _anim_player.has_animation(want):
+			want = "Idle"
+		if _anim_player.has_animation(want):
+			_anim_player.get_animation(want).loop_mode = \
+				Animation.LOOP_LINEAR
+			_anim_player.play(want)
+
 	func set_model_path(path: String) -> void:
 		if path == "":
 			path = DEFAULT_MODEL
@@ -920,18 +965,22 @@ class AppearancePreview:
 		_fallback.visible = false
 		_model = scene.instantiate() as Node3D
 		_turntable.add_child(_model)
+		var gear: Array = GEAR_SETS.get(
+			model_path.get_file().get_basename(), []) \
+			if show_gear else []
 		for node_name in HIDE_NODES:
 			var node := _model.find_child(node_name, true, false)
 			if node:
-				(node as Node3D).visible = false
-		_cape = _model.find_child("Knight_Cape", true, false) as Node3D
-		if _cape == null:
-			_cape = _model.find_child("Mage_Cape", true, false) as Node3D
-		var anim := _model.find_child("AnimationPlayer", true, false) \
-			as AnimationPlayer
-		if anim and anim.has_animation("Idle"):
-			anim.get_animation("Idle").loop_mode = Animation.LOOP_LINEAR
-			anim.play("Idle")
+				(node as Node3D).visible = gear.has(node_name)
+		_cape = null
+		for cape_name in ["Knight_Cape", "Mage_Cape", "Rogue_Cape",
+				"Barbarian_Cape", "Ranger_Cape"]:
+			_cape = _model.find_child(cape_name, true, false) as Node3D
+			if _cape:
+				break
+		_anim_player = _model.find_child("AnimationPlayer", true,
+			false) as AnimationPlayer
+		_play_current_animation()
 		model_loaded = true
 		_apply_appearance()
 
@@ -954,7 +1003,7 @@ class AppearancePreview:
 		var factor := height_m / _native_height()
 		# De-chibi: tall + slender (concept proportions), not a
 		# uniform scale-up of the chibi KayKit figure.
-		_base_scale = Vector3(factor * 0.78, factor * 1.24, factor * 0.78)
+		_base_scale = Vector3(factor * 0.66, factor * 1.34, factor * 0.66)
 		_model.scale = _base_scale
 		_rebuild_hair_and_eyes()
 
@@ -984,8 +1033,8 @@ class AppearancePreview:
 				var polar := deg_to_rad(limit) * float(j) / float(down)
 				var dir := Vector3(sin(polar) * sin(az), cos(polar),
 					sin(polar) * cos(az))
-				verts.append(centre + Vector3(dir.x * radii.x,
-					dir.y * radii.y, dir.z * radii.z))
+				verts.append(centre + Vector3(dir.x * radii.x * 0.88,
+					dir.y * radii.y * 0.92, dir.z * radii.z * 0.88))
 				normals.append(dir.normalized())
 				uvs.append(Vector2(float(i) / around, float(j) / down))
 		for j in down:
@@ -1065,7 +1114,11 @@ class AppearancePreview:
 		_hair.set_meta("style", style)
 		_hair.set_meta("hair_colour", hair_color)
 		head.add_child(_hair)
-		match style:
+		# Select screen: native helmet/hat is the headgear; a hair
+		# shell under it reads as a second dome. Eyes still apply.
+		match "None" if show_gear else style:
+			"None":
+				pass
 			"Crop":
 				_hair_shell(_hair, hair_mat, Vector3(0.622, 0.657, 0.592),
 					54.0, 84.0, 98.0)
@@ -1162,7 +1215,8 @@ class AppearancePreview:
 			return
 		_anim_t += delta
 		# Front three-quarter sway; drag turns further, then resumes.
-		if not _dragging and Time.get_ticks_msec() > _resume_at:
+		if not _dragging and not _hold_yaw \
+				and Time.get_ticks_msec() > _resume_at:
 			_sway_t += delta
 			_yaw = 0.38 * sin(_sway_t * 0.45)
 		_turntable.rotation.y = _yaw
@@ -1194,6 +1248,7 @@ class AppearancePreview:
 			var mb := event as InputEventMouseButton
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				_dragging = mb.pressed
+				_hold_yaw = false
 				if not mb.pressed:
 					_resume_at = Time.get_ticks_msec() + 2500
 				_sway_t = asin(clampf(_yaw / 0.38, -1.0, 1.0)) / 0.45
@@ -1632,29 +1687,13 @@ func _process(delta: float) -> void:
 				_tunnel.fade = f
 				_tunnel.queue_redraw()
 	if state == "appearance" and _creator_root and _creator_root.visible:
-		_anim_t += delta
 		# Fit the 1280x720 stage into the window (letterboxed).
+		# The figure itself is the real 3D preview (idle animation,
+		# breathing, hair/cape sway, drag turntable in its own
+		# SubViewport) — no image layer is moved here.
 		var vp := get_viewport_rect().size
 		var fit := minf(vp.x / 1280.0, vp.y / 720.0)
 		_creator_stage.scale = Vector2.ONE * fit
-		# Living hero: breathing + sway + drag-turn + mouse parallax
-		# + height-slider scale, all about his feet on the platform.
-		if not _creator_dragging:
-			_creator_drag = lerpf(_creator_drag, 0.0, minf(delta * 0.7, 1.0))
-		var mp := get_global_mouse_position()
-		var target := Vector2(
-			clampf(mp.x / maxf(vp.x, 1.0), 0.0, 1.0) - 0.5,
-			clampf(mp.y / maxf(vp.y, 1.0), 0.0, 1.0) - 0.5) * 2.0
-		_parallax = _parallax.lerp(target, minf(delta * 2.5, 1.0))
-		var height_factor := 1.0 + (float(appearance.height_m)
-			- REFERENCE_HEIGHT_M) * 0.14
-		var breath := 1.0 + 0.0035 * sin(_anim_t * 1.55)
-		_creator_hero.scale = Vector2.ONE * height_factor * breath
-		_creator_hero.rotation = 0.0028 * sin(_anim_t * 0.62) \
-			+ _creator_drag
-		_creator_hero.position = Vector2(
-			-_parallax.x * 5.0 + _creator_drag * 260.0,
-			-_parallax.y * 3.0 + 1.6 * sin(_anim_t * 1.55))
 	match state:
 		"tunnel":
 			if _elapsed >= float(DURATIONS.tunnel):
@@ -1689,13 +1728,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 
 
-## --- Creator ("Your Reflection") concept screen -------------------
-## Full-bleed plate from the generated concept art (panel interior
-## repainted navy; hero/title/class/APPEARANCE header/Step Through
-## banner kept) with live controls at the concept's exact positions.
-## Stage is authored at 1280x720 and scaled to fit, so overlay and
-## plate never drift apart. Hero layer = same plate masked to the
-## swordsman, breathing/swaying/parallaxing over the identical base.
+## --- Creator ("Your Reflection") screen ---------------------------
+## Background = floating-castle art cropped below its baked title
+## (background only, no figure in it). The figure is the REAL 3D
+## roster model in AppearancePreview's SubViewport: Idle animation,
+## breathing, hair/cape sway, blink, drag-to-rotate turntable;
+## hair/eye/height controls change the model itself. Right panel is
+## live navy/gold UI. Stage authored at 1280x720, scaled to fit.
 const CREATOR_HAIR_DISPLAY := {"Silver": "Silver White",
 	"Raven": "Raven Black", "Chestnut": "Chestnut", "Ember": "Ember",
 	"Wheat": "Wheat Gold", "Verdant": "Verdant", "Sky": "Sky Blue",
@@ -1716,43 +1755,6 @@ const CREATOR_HAIR_ORDER: Array = [4, 0, 1, 2, 3, 6, 7, 5]
 const CREATOR_EYE_ORDER: Array = [3, 4, 1, 2, 5, 0]
 const CREATOR_EYE_CROP := {"Blue": 0, "Grey": 1, "Amber": 2,
 	"Green": 3, "Violet": 5, "Brown": 6}
-
-const CREATOR_HERO_SHADER := """
-shader_type canvas_item;
-uniform vec4 hair_tint : source_color = vec4(0.82, 0.84, 0.88, 1.0);
-uniform float tint_strength = 0.0;
-float feather(float v, float a, float b) {
-	return smoothstep(a, b, v);
-}
-void fragment() {
-	vec4 col = texture(TEXTURE, UV);
-	// Mask to the swordsman (feathered box, title zone excluded).
-	float m = feather(UV.x, 0.055, 0.10) * (1.0 - feather(UV.x, 0.50, 0.555));
-	m *= feather(UV.y, 0.075, 0.13) * (1.0 - feather(UV.y, 0.965, 0.995));
-	// Keep baked title (top-left) and CLASS block (bottom-left)
-	// out of the moving layer so they never ghost.
-	m *= mix(feather(UV.y, 0.24, 0.295), 1.0, feather(UV.x, 0.25, 0.315));
-	m *= mix(1.0 - feather(UV.y, 0.585, 0.65), 1.0, feather(UV.x, 0.195, 0.265));
-	// Hair tint: bright, desaturated pixels inside the hair zones
-	// (flowing hair + head; white shirt sits outside both).
-	bool hair_zone = (UV.x > 0.125 && UV.x < 0.318 && UV.y > 0.165 && UV.y < 0.50)
-		|| (UV.x > 0.29 && UV.x < 0.39 && UV.y > 0.085 && UV.y < 0.24);
-	// Never tint the moon.
-	if (distance(UV * vec2(1.778, 1.0), vec2(0.24 * 1.778, 0.10)) < 0.108) {
-		hair_zone = false;
-	}
-	if (hair_zone && tint_strength > 0.001) {
-		float lum = dot(col.rgb, vec3(0.299, 0.587, 0.114));
-		float sat = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
-		float w = smoothstep(0.32, 0.72, lum) * (1.0 - smoothstep(0.10, 0.30, sat));
-		vec3 tinted = hair_tint.rgb * (0.35 + lum * 1.05);
-		col.rgb = mix(col.rgb, tinted, w * tint_strength);
-	}
-	col.a *= m;
-	COLOR = col;
-}
-"""
-
 
 func _c_label(text: String, pos: Vector2, width: float,
 		align := HORIZONTAL_ALIGNMENT_LEFT, serif := false,
@@ -1780,13 +1782,17 @@ func _build_creator() -> void:
 	_creator_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_creator_root.visible = false
 	add_child(_creator_root)
-	# Letterbox fill: same plate, dimmed, covered.
+	# Background art only: castle/moon/waterfalls cropped below the
+	# baked BLADEBOUND title. No character is in this image.
+	var bg_tex := AtlasTexture.new()
+	bg_tex.atlas = load("res://assets/ui/threshold-backdrop-clean.jpg")
+	bg_tex.region = Rect2(0, 255, 1600, 645)
 	var fill := TextureRect.new()
-	fill.texture = load("res://assets/ui/creator-reflection.jpg")
+	fill.texture = bg_tex
 	fill.set_anchors_preset(Control.PRESET_FULL_RECT)
 	fill.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	fill.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	fill.modulate = Color(0.35, 0.38, 0.48)
+	fill.modulate = Color(0.40, 0.44, 0.58)
 	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_creator_root.add_child(fill)
 	_creator_stage = Control.new()
@@ -1800,41 +1806,52 @@ func _build_creator() -> void:
 	_creator_stage.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_creator_root.add_child(_creator_stage)
 	var plate := TextureRect.new()
-	plate.texture = load("res://assets/ui/creator-reflection.jpg")
+	plate.texture = bg_tex
 	plate.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	plate.set_anchors_preset(Control.PRESET_FULL_RECT)
 	plate.stretch_mode = TextureRect.STRETCH_SCALE
 	plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_creator_stage.add_child(plate)
-	# Living hero layer over the identical base plate.
-	_creator_hero = TextureRect.new()
-	_creator_hero.texture = plate.texture
-	_creator_hero.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_creator_hero.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_creator_hero.stretch_mode = TextureRect.STRETCH_SCALE
-	_creator_hero.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_creator_hero.pivot_offset = Vector2(405, 662)
-	var shader := Shader.new()
-	shader.code = CREATOR_HERO_SHADER
-	_creator_hero_mat = ShaderMaterial.new()
-	_creator_hero_mat.shader = shader
-	_creator_hero.material = _creator_hero_mat
-	_creator_stage.add_child(_creator_hero)
-	# Drag on the hero = "rotate" sway (baked hint, bottom-left).
-	var drag := Control.new()
-	drag.position = Vector2(70, 90)
-	drag.size = Vector2(620, 590)
-	drag.mouse_default_cursor_shape = Control.CURSOR_DRAG
-	drag.gui_input.connect(func(event: InputEvent) -> void:
-		if event is InputEventMouseButton:
-			var mb := event as InputEventMouseButton
-			if mb.button_index == MOUSE_BUTTON_LEFT:
-				_creator_dragging = mb.pressed
-		elif event is InputEventMouseMotion and _creator_dragging:
-			_creator_drag = clampf(_creator_drag
-				+ (event as InputEventMouseMotion).relative.x * 0.0016,
-				-0.055, 0.055))
-	_creator_stage.add_child(drag)
+	var shade := ColorRect.new()
+	shade.color = Color(0.01, 0.03, 0.08, 0.35)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_creator_stage.add_child(shade)
+	# Title block (live text, top-left).
+	_c_label("YOUR", Vector2(58, 36), 300,
+		HORIZONTAL_ALIGNMENT_LEFT, false, 20)
+	_c_label("REFLECTION", Vector2(56, 58), 460,
+		HORIZONTAL_ALIGNMENT_LEFT, false, 46)
+	_c_label("CHARACTER CREATION", Vector2(58, 116), 380,
+		HORIZONTAL_ALIGNMENT_LEFT, true, 15)
+	_c_label("CLASS", Vector2(58, 540), 200,
+		HORIZONTAL_ALIGNMENT_LEFT, false, 13)
+	_c_label("Swordsman", Vector2(56, 560), 320,
+		HORIZONTAL_ALIGNMENT_LEFT, true, 34)
+	_c_label("Drag to rotate  ·  R randomize  ·  Esc back",
+		Vector2(58, 672), 520, HORIZONTAL_ALIGNMENT_LEFT, true, 14)
+	# Appearance panel (live navy/gold, right side).
+	var panel := Panel.new()
+	panel.position = Vector2(724, 28)
+	panel.size = Vector2(528, 664)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var ps := StyleBoxFlat.new()
+	ps.bg_color = Color(0.016, 0.043, 0.094, 0.90)
+	ps.border_color = Color(0.83, 0.68, 0.38, 0.85)
+	ps.set_border_width_all(1)
+	ps.set_corner_radius_all(4)
+	panel.add_theme_stylebox_override("panel", ps)
+	_creator_stage.add_child(panel)
+	_c_label("APPEARANCE", Vector2(752, 52), 300,
+		HORIZONTAL_ALIGNMENT_LEFT, false, 22)
+	# Real animated 3D model, centre-left on its glowing platform.
+	# Drag rotates the actual model; controls below restyle it.
+	_preview = AppearancePreview.new()
+	_preview.position = Vector2(150, 96)
+	_preview.size = Vector2(540, 560)
+	_preview.set_model_path(str(_opts.get("model_path", "")))
+	_preview.set_appearance(appearance)
+	_creator_stage.add_child(_preview)
 	# --- APPEARANCE panel controls (concept positions, 1280x720) ---
 	_c_label("HAIR COLOUR", Vector2(752, 114), 220)
 	_c_hair_value = _c_label("", Vector2(972, 112), 232,
@@ -1937,22 +1954,25 @@ func _build_creator() -> void:
 	_creator_stage.add_child(next_btn)
 	_c_label("›", Vector2(976, 546), 30,
 		HORIZONTAL_ALIGNMENT_CENTER, true, 22)
-	# Baked-art hotspots: Random / Reset / Step Through / gear / help.
-	var random_btn := CreatorHotspot.new()
-	random_btn.position = Vector2(1104, 44)
-	random_btn.size = Vector2(54, 56)
+	# Real visible buttons: Random / Reset / Step Through.
+	var random_btn := UiKitRef.button("Random", Vector2(104, 38),
+		false, 14)
+	random_btn.position = Vector2(1028, 48)
+	random_btn.size = Vector2(104, 38)
 	random_btn.tooltip_text = "Randomize appearance (R)"
 	random_btn.pressed.connect(_creator_randomize)
 	_creator_stage.add_child(random_btn)
-	var reset_btn := CreatorHotspot.new()
-	reset_btn.position = Vector2(1164, 44)
-	reset_btn.size = Vector2(54, 56)
+	var reset_btn := UiKitRef.button("Reset", Vector2(92, 38),
+		false, 14)
+	reset_btn.position = Vector2(1142, 48)
+	reset_btn.size = Vector2(92, 38)
 	reset_btn.tooltip_text = "Reset appearance"
 	reset_btn.pressed.connect(func() -> void:
 		appearance = default_appearance()
 		_creator_commit())
 	_creator_stage.add_child(reset_btn)
-	var step_btn := CreatorHotspot.new(true)
+	var step_btn := UiKitRef.button("◆  STEP THROUGH  ◆",
+		Vector2(436, 58), true, 19)
 	step_btn.position = Vector2(762, 586)
 	step_btn.size = Vector2(436, 58)
 	step_btn.tooltip_text = "Step Through"
@@ -1960,25 +1980,6 @@ func _build_creator() -> void:
 		if state == "appearance":
 			advance())
 	_creator_stage.add_child(step_btn)
-	var gear_btn := CreatorHotspot.new()
-	gear_btn.position = Vector2(1146, 6)
-	gear_btn.size = Vector2(38, 38)
-	gear_btn.tooltip_text = "Settings"
-	gear_btn.pressed.connect(func() -> void:
-		menu_action.emit("settings"))
-	_creator_stage.add_child(gear_btn)
-	var help_btn := CreatorHotspot.new()
-	help_btn.position = Vector2(1190, 6)
-	help_btn.size = Vector2(38, 38)
-	help_btn.tooltip_text = "Drag the swordsman to turn him. " \
-		+ "R randomizes, Esc goes back."
-	_creator_stage.add_child(help_btn)
-	# Hidden 3D preview kept in sync (coordinator/tests may read it);
-	# the concept hero is the visible figure on this screen.
-	_preview = AppearancePreview.new()
-	_preview.visible = false
-	_preview.process_mode = Node.PROCESS_MODE_DISABLED
-	_creator_root.add_child(_preview)
 	_creator_refresh()
 
 
@@ -2039,12 +2040,9 @@ func _creator_refresh() -> void:
 			CREATOR_THUMB_STYLES[i] == appearance.hair_style
 	if absf(_c_height_slider.value - float(appearance.height_m)) > 0.0001:
 		_c_height_slider.value = float(appearance.height_m)
-	# Hair tint feedback on the hero (silver = untinted concept).
-	var hair_col: Color = appearance.hair_colour
-	_creator_hero_mat.set_shader_parameter("hair_tint",
-		hair_col.lightened(0.25))
-	_creator_hero_mat.set_shader_parameter("tint_strength",
-		0.0 if appearance.hair_colour_name == "Silver" else 0.62)
+	# Customization applies to the real 3D model itself.
+	if _preview and is_instance_valid(_preview):
+		_preview.set_appearance(appearance)
 
 
 ## Standalone appearance customisation panel (also used inside the dive):

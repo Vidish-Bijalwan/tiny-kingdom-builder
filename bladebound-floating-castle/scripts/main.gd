@@ -3968,16 +3968,16 @@ func _dungeon_interact() -> void:
 	_update_minimap()
 
 
-func _apply_dungeon_loot(loot: Dictionary) -> void:
-	if loot.is_empty():
+func _apply_dungeon_loot(loot_table: Dictionary) -> void:
+	if loot_table.is_empty():
 		return
-	var gained_gold := int(loot.get("gold", 0))
+	var gained_gold := int(loot_table.get("gold", 0))
 	gold += gained_gold
 	stats.gold_earned = int(stats.gold_earned) + gained_gold
-	_add_xp(int(loot.get("xp", 0)))
+	_add_xp(int(loot_table.get("xp", 0)))
 	var parts: Array = ["%d gold" % gained_gold,
-		"%d XP" % int(loot.get("xp", 0))]
-	var items: Dictionary = loot.get("items", {})
+		"%d XP" % int(loot_table.get("xp", 0))]
+	var items: Dictionary = loot_table.get("items", {})
 	for item_id in items:
 		var count := int(items[item_id])
 		inventory[item_id] = int(inventory.get(item_id, 0)) + count
@@ -3991,15 +3991,15 @@ func _apply_dungeon_loot(loot: Dictionary) -> void:
 		parts.append("%s x%d" % [str(def.get("name", item_id)), count])
 		if quests:
 			_quest_events(quests.on_collect(str(item_id), count))
-	_show_message("Chest loot: " + ", ".join(parts))
+	_show_message("Chest loot_table: " + ", ".join(parts))
 	_chat_system("Dungeon chest: " + ", ".join(parts))
 	_burst(player.position + Vector3(0, 1.4, 0), Color(1.0, 0.85, 0.35))
 
 
-func _spawn_dungeon_guards(level: int) -> void:
+func _spawn_dungeon_guards(dungeon_level: int) -> void:
 	if not dungeon:
 		return
-	for spec in dungeon.guard_spawns(level):
+	for spec in dungeon.guard_spawns(dungeon_level):
 		# wild=true: no field respawn timer when a guard dies.
 		var enemy := _spawn_enemy(false, spec.pos, float(spec.mult), true)
 		enemy["dungeon"] = true
@@ -6560,7 +6560,6 @@ var mp_peer: ENetMultiplayerPeer
 var mp_active := false
 var remote_players := {}  # peer_id -> {node, anim, label, target_pos, target_rot}
 var player_name := "Climber"
-var _mp_sync_timer := 0.0
 # HUD round 4 sizes (single source for _build_* and _layout_hud).
 var chat_panel: PanelContainer  # kit panel; "label" meta is RichText
 var chat_input: LineEdit
@@ -6752,12 +6751,22 @@ func _mp_leave() -> void:
 	_update_party()
 
 
+## MP status that is actually visible on the select screen (the
+## in-game message label is hidden outside "playing").
+func _mp_status(text: String) -> void:
+	_show_message(text)
+	if creator_layer and creator_layer.has_meta("ui"):
+		var ui: Dictionary = creator_layer.get_meta("ui")
+		if ui.has("mp_status"):
+			(ui.mp_status as Label).text = text
+
+
 func _mp_host() -> void:
 	_mp_leave()
 	mp_peer = ENetMultiplayerPeer.new()
 	var err := mp_peer.create_server(MP_PORT, 16)
 	if err != OK:
-		_show_message("Host failed (port %d busy?)" % MP_PORT)
+		_mp_status("Host failed (port %d busy?)" % MP_PORT)
 		return
 	multiplayer.multiplayer_peer = mp_peer
 	mp_active = true
@@ -6768,16 +6777,25 @@ func _mp_host() -> void:
 	if not multiplayer.server_disconnected.is_connected(_mp_leave):
 		multiplayer.server_disconnected.connect(_mp_leave)
 	_chat_system("Hosting on port %d — friends join with your IP." % MP_PORT)
-	_show_message("Hosting! Share your IP; friends use Join Game.")
+	_mp_status("Hosting on port %d! Share your IP; friends use "
+		% MP_PORT + "Join Game. Diving in…")
+	if game_state == "creator":
+		_start_dive()
 
 
 func _mp_join(ip: String) -> void:
+	var host := ip.strip_edges()
+	if host == "":
+		_mp_status("Enter the host's IP first, then tap Join Game.")
+		return
 	_mp_leave()
 	mp_peer = ENetMultiplayerPeer.new()
-	var err := mp_peer.create_client(ip.strip_edges(), MP_PORT)
+	var err := mp_peer.create_client(host, MP_PORT)
 	if err != OK:
-		_show_message("Join failed — check the IP.")
+		_mp_status("Join failed — check the IP (%s)." % host)
+		mp_peer = null
 		return
+	_mp_status("Joining %s:%d…" % [host, MP_PORT])
 	multiplayer.multiplayer_peer = mp_peer
 	mp_active = true
 	if not multiplayer.peer_connected.is_connected(_on_peer_connected):
@@ -6794,11 +6812,15 @@ func _mp_join(ip: String) -> void:
 
 func _mp_connected() -> void:
 	_chat_system("Connected to host.")
+	_mp_status("Connected to host!")
 	_rpc_hello.rpc(player_name, level, appearance.character)
+	if game_state == "creator":
+		_start_dive()
 
 
 func _mp_conn_failed() -> void:
-	_show_message("Connection failed — host offline or IP wrong.")
+	_mp_status("Connection failed — host offline, IP wrong, or "
+		+ "port %d blocked." % MP_PORT)
 	_mp_leave()
 
 
@@ -8811,15 +8833,14 @@ func _stage_creator_preview() -> void:
 		light.position = player.position + Vector3(2.2, 3.2, 2.6)
 
 
-## --- Concept-matched class select (premium anime RPG concept) ---
-## Full-bleed plate (assets/ui/select-class-plate.jpg, cropped from the
-## approved concept) carries the floating-castle dusk art, tall silver
-## knight on the glowing platform, red Dive In banner and bottom-left
-## menu icons; live navy/gold panels are laid exactly over the baked
-## left/right panels, transparent live buttons over Dive In / icons.
-## All 18 roster entries scroll in the left cards (wheel + ‹ › counter
-## arrows); gear/name/host/join live in a compact drawer opened from
-## the bottom-left icons, so the resting screen matches the concept.
+## --- Class select (real 3D, no pasted figure) ---
+## Background = floating-castle art cropped below its baked title
+## (background only). Centre figure is the REAL 3D model for the
+## selected class (BBDiveIntro.AppearancePreview SubViewport):
+## changing class swaps model + native gear + preview animation;
+## drag rotates it. Live navy/gold panels left/right, real visible
+## Dive In + menu buttons. All 18 roster entries scroll in the left
+## cards; gear/name/host/join live in the bottom-left drawer.
 
 func _sel_style(bg: Color, border: Color, bw := 1) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
@@ -8885,6 +8906,36 @@ func _sel_desc(c: Dictionary) -> String:
 				% str(c.class)
 
 
+## Preview animation per class family (real model animation).
+func _sel_preview_animation() -> String:
+	var n := str(_current_character().name).to_lower()
+	if "mage" in n or "sorceress" in n:
+		return "Spellcast_Raise"
+	if "rogue" in n or "ronin" in n or "rapier" in n or "elf" in n:
+		return "1H_Melee_Attack_Stab"
+	if "barbarian" in n or "dwarf" in n:
+		return "2H_Melee_Attack_Chop"
+	if "gunner" in n or "ranger" in n:
+		return "1H_Ranged_Shoot"
+	return "Idle"
+
+
+## Push the selected class into the centre 3D preview: model, native
+## gear and animation all change with the roster selection.
+func _sync_select_preview() -> void:
+	if not creator_layer or not creator_layer.has_meta("ui"):
+		return
+	var ui: Dictionary = creator_layer.get_meta("ui")
+	if not ui.has("preview"):
+		return
+	var preview = ui.preview
+	preview.set_show_gear(true)
+	preview.set_show_height_label(false)
+	preview.set_model_path(_current_character().path)
+	preview.set_appearance(appearance)
+	preview.play_preview_animation(_sel_preview_animation())
+
+
 func _build_creator() -> void:
 	_stage_creator_preview()
 	if not creator_layer:
@@ -8903,14 +8954,39 @@ func _build_creator() -> void:
 	var gold_bright := Color(1.0, 0.88, 0.55)
 	var cream := Color(0.96, 0.92, 0.82)
 	var dim_text := Color(0.78, 0.80, 0.84)
-	# Full-bleed concept plate (knight / castle / platform / banner).
+	# Background art only (castle/moon/waterfalls, title cropped
+	# out). No character is in this image.
+	var bg_tex := AtlasTexture.new()
+	bg_tex.atlas = load("res://assets/ui/threshold-backdrop-clean.jpg")
+	bg_tex.region = Rect2(0, 255, 1600, 645)
 	var plate := TextureRect.new()
-	plate.texture = load("res://assets/ui/select-class-plate.jpg")
+	plate.texture = bg_tex
 	plate.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	plate.stretch_mode = TextureRect.STRETCH_SCALE
 	plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(plate)
 	ui["plate"] = plate
+	var shade := ColorRect.new()
+	shade.color = Color(0.01, 0.03, 0.08, 0.32)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(shade)
+	ui["shade"] = shade
+	# Real animated 3D model for the selected class, centre column.
+	var preview = BBDiveIntroRef.AppearancePreview.new()
+	preview.set_show_gear(true)
+	preview.set_model_path(_current_character().path)
+	preview.set_appearance(appearance)
+	preview.play_preview_animation(_sel_preview_animation())
+	root.add_child(preview)
+	ui["preview"] = preview
+	var drag_hint := UiKitRef.label("Drag to rotate", 13,
+		Color(0.92, 0.85, 0.68),
+		{"serif": true, "italic": true, "shadow": true,
+		"align": HORIZONTAL_ALIGNMENT_CENTER})
+	drag_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(drag_hint)
+	ui["drag_hint"] = drag_hint
 	# Drifting gold motes over the platform (subtle life).
 	var motes := CPUParticles2D.new()
 	motes.amount = 42
@@ -8997,6 +9073,7 @@ func _build_creator() -> void:
 		card.pressed.connect(func() -> void:
 			appearance.character = idx
 			_build_player()
+			_sync_select_preview()
 			_refresh_creator_info()
 			hud_layer.visible = false
 			_play_sfx("ui_click"))
@@ -9208,7 +9285,7 @@ func _build_creator() -> void:
 	mp_row.add_child(host_button)
 	ui["host_button"] = host_button
 	var ip_field := LineEdit.new()
-	ip_field.placeholder_text = "Host IP"
+	ip_field.placeholder_text = "Host IP (e.g. 192.168.1.5)"
 	ip_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	UiKitRef.style_line_edit(ip_field, 14)
 	mp_row.add_child(ip_field)
@@ -9216,45 +9293,33 @@ func _build_creator() -> void:
 	var join_button := UiKitRef.button("◆ Join Game ◆", Vector2(280, 38),
 		true, 15)
 	join_button.pressed.connect(func() -> void: _mp_join(ip_field.text))
+	ip_field.text_submitted.connect(func(t: String) -> void:
+		_mp_join(t))
 	drawer_v.add_child(join_button)
 	ui["join_button"] = join_button
+	var mp_status := UiKitRef.label("", 13,
+		Color(1.0, 0.88, 0.55),
+		{"serif": true, "shadow": true, "wrap": true,
+		"align": HORIZONTAL_ALIGNMENT_CENTER})
+	drawer_v.add_child(mp_status)
+	ui["mp_status"] = mp_status
 	drawer_v.add_child(UiKitRef.label(
 		"Host: share your IP · Join: enter host IP", 11,
 		Color(0.92, 0.85, 0.68),
 		{"serif": true, "italic": true,
 		"align": HORIZONTAL_ALIGNMENT_CENTER, "shadow": true}))
-	# --- Transparent live buttons over baked banner / icons ---
-	var start := Button.new()
+	# --- Real visible Dive In + menu buttons ---
+	var start := UiKitRef.button("◆  DIVE IN  ◆", Vector2(320, 64),
+		true, 22)
 	start.tooltip_text = "Dive In"
-	start.focus_mode = Control.FOCUS_ALL
-	var empty := StyleBoxEmpty.new()
-	start.add_theme_stylebox_override("normal", empty)
-	start.add_theme_stylebox_override("pressed", empty)
-	start.add_theme_stylebox_override("focus", empty)
-	var hover := StyleBoxFlat.new()
-	hover.bg_color = Color(1.0, 0.35, 0.18, 0.14)
-	hover.border_color = gold_bright
-	hover.set_border_width_all(2)
-	hover.set_corner_radius_all(4)
-	start.add_theme_stylebox_override("hover", hover)
 	start.pressed.connect(_start_dive)
 	root.add_child(start)
 	ui["start"] = start
 	var icon_modes := ["Inventory", "Equipment", "Appearance", "Lore"]
 	var icon_buttons: Array = []
 	for mode in icon_modes:
-		var b := Button.new()
+		var b := UiKitRef.button(mode, Vector2(130, 44), false, 14)
 		b.tooltip_text = mode
-		b.focus_mode = Control.FOCUS_ALL
-		b.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-		b.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
-		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-		var ih := StyleBoxFlat.new()
-		ih.bg_color = Color(1.0, 0.85, 0.45, 0.10)
-		ih.border_color = Color(gold_bright, 0.8)
-		ih.set_border_width_all(1)
-		ih.set_corner_radius_all(28)
-		b.add_theme_stylebox_override("hover", ih)
 		var m: String = mode
 		b.pressed.connect(func() -> void: _toggle_creator_drawer(m))
 		root.add_child(b)
@@ -9367,6 +9432,7 @@ func _step_creator_roster(dir: int) -> void:
 	appearance.character = posmod(appearance.character + dir,
 		roster.size())
 	_build_player()
+	_sync_select_preview()
 	_refresh_creator_info()
 	hud_layer.visible = false
 	_play_sfx("ui_click")
@@ -9377,8 +9443,8 @@ func _on_viewport_resized() -> void:
 	_layout_hud()
 
 
-## Concept geometry as viewport fractions (2048x1152 concept), so the
-## live panels stay registered over the plate at any window size.
+## Layout as viewport fractions, so panels/preview/buttons stay
+## registered at any window size.
 func _layout_creator() -> void:
 	if not creator_layer or not creator_layer.has_meta("ui"):
 		return
@@ -9402,24 +9468,32 @@ func _layout_creator() -> void:
 		v.x * 0.284, v.y * 0.822)
 	(ui.info_panel as Control).position = right.position
 	(ui.info_panel as Control).size = right.size
-	# Drawer floats over the platform's left edge, above the icons.
+	# Real 3D preview: centre column between the panels.
+	if ui.has("preview"):
+		var preview := ui.preview as Control
+		preview.position = Vector2(v.x * 0.235, v.y * 0.015)
+		preview.size = Vector2(v.x * 0.44, v.y * 0.895)
+		var hint := ui.drag_hint as Control
+		hint.position = Vector2(v.x * 0.235, v.y * 0.915)
+		hint.size = Vector2(v.x * 0.44, 24)
+	# Appearance/gear drawer: bottom-left, above the menu buttons,
+	# clear of the centre model.
 	var drawer := ui.drawer as Control
-	drawer.position = Vector2(v.x * 0.225, v.y * 0.400)
-	drawer.size = Vector2(v.x * 0.375, v.y * 0.440)
-	# Baked red Dive In banner + its glow.
-	var dive := Rect2(v.x * 0.712, v.y * 0.860,
+	drawer.position = Vector2(v.x * 0.0137, v.y * 0.395)
+	drawer.size = Vector2(v.x * 0.44, v.y * 0.490)
+	# Dive In under the info panel.
+	var dive := Rect2(v.x * 0.712, v.y * 0.862,
 		v.x * 0.256, v.y * 0.098)
 	(ui.start as Control).position = dive.position
 	(ui.start as Control).size = dive.size
 	(ui.dive_glow as Control).position = dive.position + Vector2(14, 8)
 	(ui.dive_glow as Control).size = dive.size - Vector2(28, 16)
-	# Baked bottom-left menu icons.
-	var icon_cx := [0.0415, 0.1025, 0.1636, 0.2246]
+	# Menu buttons row, bottom-left.
 	for i in ui.icon_buttons.size():
 		var b := ui.icon_buttons[i] as Control
-		b.position = Vector2(v.x * icon_cx[i] - v.x * 0.026,
-			v.y * 0.898 - v.y * 0.047)
-		b.size = Vector2(v.x * 0.052, v.y * 0.094)
+		b.position = Vector2(v.x * 0.0137 + i * (v.x * 0.108 + 8.0),
+			v.y * 0.898)
+		b.size = Vector2(v.x * 0.108, v.y * 0.062)
 	# Counter pill bottom-centre.
 	var counter := ui.counter as Control
 	counter.position = Vector2(v.x * 0.500 - 88.0, v.y * 0.943)
@@ -9441,6 +9515,7 @@ func _cycle_appearance(key: String) -> void:
 		"helmet": count = HELMET_REGISTRY.size()
 	appearance[key] = (appearance[key] + 1) % count
 	_build_player()
+	_sync_select_preview()
 	_refresh_creator_info()
 	hud_layer.visible = false
 	_play_sfx("ui_click")
@@ -11443,8 +11518,8 @@ func _w2_apply_status(enemy: Dictionary, effect: String,
 
 
 func _shield_bash() -> void:
-	var stats: Dictionary = BBWeaponsArmourRef.shield_stats(_shield_key())
-	if float(stats.bash) <= 0.0:
+	var shield_stats: Dictionary = BBWeaponsArmourRef.shield_stats(_shield_key())
+	if float(shield_stats.bash) <= 0.0:
 		_show_message("No shield to bash with — equip one in the Armoury [F6].")
 		return
 	if _bash_cd > 0.0 or stamina < 10.0:
@@ -11464,7 +11539,7 @@ func _shield_bash() -> void:
 		if to_enemy.length() < 2.9 and facing.dot(to_enemy.normalized()) > 0.2:
 			hit_any = true
 			_damage_enemy(enemy,
-				(float(stats.bash) + level * 2.0)
+				(float(shield_stats.bash) + level * 2.0)
 					* float(w2_mods.get("damage_mult", 1.0)),
 				to_enemy.normalized() * 2.2, Color(0.95, 0.85, 0.5))
 			_w2_apply_status(enemy, "stagger", 0.0)
@@ -13162,7 +13237,6 @@ func _burst(pos: Vector3, color: Color) -> void:
 
 
 var _sfx_cache := {}
-var _step_timer := 0.0
 
 
 func _play_sfx(sfx_name: String, pitch := 1.0) -> void:
@@ -14569,12 +14643,12 @@ func _enemy_key(enemy: Dictionary) -> String:
 func _alive_party_ids() -> Array:
 	var ids := ["player"]
 	if party:
-		for name in party.companions:
-			var adv := _companion_dict(str(name))
+		for companion_name in party.companions:
+			var adv := _companion_dict(str(companion_name))
 			if not adv.is_empty() \
 					and float(adv.get("down_timer", 0.0)) <= 0.0 \
 					and float(adv.hp) > 0.0:
-				ids.append(str(name))
+				ids.append(str(companion_name))
 	return ids
 
 
@@ -14615,12 +14689,12 @@ func _party_members_data() -> Array:
 		"mp_frac": mana / maxf(1.0, mana_max), "downed": dead,
 		"leader": true, "aggro": aggro_ids.has("player")}]
 	if party:
-		for name in party.companions:
-			var adv := _companion_dict(str(name))
+		for companion_name in party.companions:
+			var adv := _companion_dict(str(companion_name))
 			if adv.is_empty():
 				continue
-			members.append({"name": str(name),
-				"role": BBPartyRef.role_of(str(name)),
+			members.append({"name": str(companion_name),
+				"role": BBPartyRef.role_of(str(companion_name)),
 				"level": int(adv.level),
 				"hp_frac": float(adv.hp) / maxf(1.0, float(adv.max_hp)),
 				"mp_frac": float(adv.get("mp", 100.0)) / 100.0,
@@ -14963,11 +15037,11 @@ func _switch_key() -> void:
 		_show_message("Switch needs a monster in reach — get closer or lock on (hold RMB).")
 		return
 	var candidates: Array = []
-	for name in party.companions:
-		var adv := _companion_dict(str(name))
+	for companion_name in party.companions:
+		var adv := _companion_dict(str(companion_name))
 		if adv.is_empty():
 			continue
-		candidates.append({"name": str(name),
+		candidates.append({"name": str(companion_name),
 			"dist": player.position.distance_to(adv.node.position),
 			"hp_frac": float(adv.hp) / maxf(1.0, float(adv.max_hp)),
 			"downed": float(adv.get("down_timer", 0.0)) > 0.0})

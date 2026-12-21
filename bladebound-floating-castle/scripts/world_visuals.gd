@@ -245,7 +245,7 @@ static func _paint_grass(size: int) -> Image:
 	# Blade speckle: thousands of short vertical strokes, light + dark.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4242
-	for k in size * size * 10 / 512:
+	for k in int(size * size * 10 / float(512)):
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var h := rng.randi_range(2, 5)
@@ -256,7 +256,7 @@ static func _paint_grass(size: int) -> Image:
 		for j in h:
 			_blend_px(data, size, x + int(j / 3.0), y - j, col, 0.75)
 	# Clover / tiny leaf dots.
-	for k in size * size * 2 / 512:
+	for k in int(size * size * 2 / float(512)):
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.20, 0.44, 0.16), 0.8)
 	return _img_from(data, size)
@@ -279,7 +279,7 @@ static func _paint_dirt(size: int) -> Image:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 777
 	# Embedded pebbles with a lit top edge.
-	for k in size * size * 3 / 512:
+	for k in int(size * size * 3 / float(512)):
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var r := rng.randi_range(1, 3)
@@ -290,11 +290,11 @@ static func _paint_dirt(size: int) -> Image:
 					_blend_px(data, size, x + dx, y + dy, Color(g, g * 0.97, g * 0.9), 0.9)
 		_blend_px(data, size, x, y - r, Color(0.75, 0.72, 0.66), 0.8)
 	# Sparse grass flecks creeping in from the edges of the worn track.
-	for k in size * size * 3 / 512:
+	for k in int(size * size * 3 / float(512)):
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.16, 0.34, 0.11), 0.65)
 	# Micro grit / dry crumbs at close range.
-	for k in size * size * 5 / 512:
+	for k in int(size * size * 5 / float(512)):
 		var gv := rng.randf_range(0.3, 0.85)
 		_blend_px(data, size, rng.randi_range(0, size - 1),
 			rng.randi_range(0, size - 1), Color(gv, gv * 0.88, gv * 0.7), 0.5)
@@ -341,7 +341,7 @@ static func _paint_cobble(size: int) -> Image:
 					_blend_px(data, size, x0 + rng.randi_range(0, cw),
 						y0 + rh - rng.randi_range(0, 5), Color(0.14, 0.30, 0.10), 0.7)
 	# Micro grit so stone faces keep detail at 1024 close range.
-	for k in size * size * 6 / 512:
+	for k in int(size * size * 6 / float(512)):
 		var gv := rng.randf_range(0.25, 0.8)
 		_blend_px(data, size, rng.randi_range(0, size - 1),
 			rng.randi_range(0, size - 1), Color(gv, gv * 0.97, gv * 0.92), 0.45)
@@ -379,7 +379,7 @@ static func _paint_plaster(size: int) -> Image:
 			x += rng.randi_range(-1, 1)
 			y += 1
 			_blend_px(data, size, x, y, Color(0.40, 0.35, 0.28), 0.55)
-	for k in size * size * 4 / 512:
+	for k in int(size * size * 4 / float(512)):
 		var g := rng.randf_range(0.5, 0.85)
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(g, g * 0.94, g * 0.82), 0.5)
@@ -563,7 +563,7 @@ static func _paint_rock(size: int) -> Image:
 			x += rng.randi_range(-1, 1)
 			y += rng.randi_range(0, 1)
 			_blend_px(data, size, x, y, Color(0.13, 0.12, 0.11), 0.6)
-	for k in size * size * 2 / 512:  # lichen flecks
+	for k in int(size * size * 2 / float(512)):  # lichen flecks
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.42, 0.50, 0.30), 0.5)
 	return _img_from(data, size)
@@ -587,7 +587,7 @@ static func _paint_sand(size: int) -> Image:
 			data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 666
-	for k in size * size * 5 / 512:
+	for k in int(size * size * 5 / float(512)):
 		var g := rng.randf_range(0.45, 0.95)
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(g, g * 0.95, g * 0.85), 0.7)
@@ -610,7 +610,7 @@ static func _paint_gravel(size: int) -> Image:
 		data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 3131
-	for k in size * size * 7 / 256:  # angular stones: dark rim, lit top facet
+	for k in int(size * size * 7 / float(256)):  # angular stones: dark rim, lit top facet
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var r := rng.randi_range(2, 5)
@@ -622,7 +622,7 @@ static func _paint_gravel(size: int) -> Image:
 					var shade := g * (1.12 if dy < 0 else 0.78)
 					_blend_px(data, size, x + dx, y + dy,
 						Color(shade + warm, shade, shade * 0.94), 0.92)
-	for k in size * size * 4 / 256:  # grit sparkle
+	for k in int(size * size * 4 / float(256)):  # grit sparkle
 		var g2 := rng.randf_range(0.5, 0.9)
 		_blend_px(data, size, rng.randi_range(0, size - 1),
 			rng.randi_range(0, size - 1), Color(g2, g2 * 0.97, g2 * 0.9), 0.7)
@@ -653,7 +653,7 @@ static func _paint_mud(size: int) -> Image:
 			data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4141
-	for k in size * size * 2 / 256:  # pits + embedded grit
+	for k in int(size * size * 2 / float(256)):  # pits + embedded grit
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var r := rng.randi_range(1, 3)
@@ -684,7 +684,7 @@ static func _paint_bark(size: int) -> Image:
 			data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 888
-	for k in size * size * 3 / 512:  # moss in the fissures
+	for k in int(size * size * 3 / float(512)):  # moss in the fissures
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.16, 0.32, 0.12), 0.45)
 	return _img_from(data, size)
@@ -696,7 +696,7 @@ static func _paint_leaves(size: int, alpha_cards: bool) -> Image:
 	if alpha_cards:
 		var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
 		img.fill(Color(0, 0, 0, 0))
-		for k in size * size * 5 / 256:
+		for k in int(size * size * 5 / float(256)):
 			var cx := rng.randi_range(0, size - 1)
 			var cy := rng.randi_range(0, size - 1)
 			var rx := rng.randi_range(4, 9)
@@ -733,7 +733,7 @@ static func _paint_leaves(size: int, alpha_cards: bool) -> Image:
 		data[i * 3] = int(bg.r * 255.0)
 		data[i * 3 + 1] = int(bg.g * 255.0)
 		data[i * 3 + 2] = int(bg.b * 255.0)
-	for k in size * size * 6 / 512:
+	for k in int(size * size * 6 / float(512)):
 		var cx := rng.randi_range(0, size - 1)
 		var cy := rng.randi_range(0, size - 1)
 		var rx := rng.randi_range(4, 10)
@@ -773,7 +773,7 @@ static func _paint_thatch(size: int) -> Image:
 			data[i * 3] = int(col.r * 255.0)
 			data[i * 3 + 1] = int(col.g * 255.0)
 			data[i * 3 + 2] = int(col.b * 255.0)
-	for k in size * size * 16 / 512:  # individual straw strokes
+	for k in int(size * size * 16 / float(512)):  # individual straw strokes
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var col := Color(0.78, 0.66, 0.40) if rng.randf() > 0.5 else Color(0.28, 0.21, 0.10)
@@ -2995,7 +2995,7 @@ static func _veg_sphere(radius: float, mat: Material,
 	mesh.radius = radius
 	mesh.height = radius * 2.0
 	mesh.radial_segments = segments
-	mesh.rings = maxi(4, segments / 2)
+	mesh.rings = maxi(4, int(segments / 2.0))
 	mesh.material = mat
 	return mesh
 

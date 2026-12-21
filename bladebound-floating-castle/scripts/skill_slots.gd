@@ -894,7 +894,7 @@ class Screen:
 				if sid != "":
 					show_skill(sid))
 			_place(b, SLOT_X + (i % 3) * SLOT_PITCH_X,
-				SLOT_Y + (i / 3) * SLOT_PITCH_Y, SLOT_W, SLOT_H)
+				SLOT_Y + int(i / 3.0) * SLOT_PITCH_Y, SLOT_W, SLOT_H)
 			_slot_buttons.append(b)
 
 		var explainer := UiKitRef.label(
@@ -985,7 +985,7 @@ class Screen:
 			b.mouse_entered.connect(func() -> void: show_skill(sid))
 			b.focus_entered.connect(func() -> void: show_skill(sid))
 			_place(b, CAT_X + (n % 3) * CAT_PITCH_X,
-				CAT_Y + (n / 3) * CAT_PITCH_Y, CAT_W, CAT_H)
+				CAT_Y + int(n / 3.0) * CAT_PITCH_Y, CAT_W, CAT_H)
 			_catalog_buttons[skill_id] = b
 
 	func _show_default_detail() -> void:

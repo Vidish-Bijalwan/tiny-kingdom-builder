@@ -628,7 +628,7 @@ func attachable_face(pos: Vector3) -> Dictionary:
 	return best
 
 
-func _build_grapple(def: Dictionary, ground_fn: Callable) -> void:
+func _build_grapple(def: Dictionary, _ground_fn: Callable) -> void:
 	var pos: Vector3 = def.pos
 	# Anchor heights in the defs are authored above local ground for the
 	# tall landmarks; keep them absolute so rings sit on the structures.

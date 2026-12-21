@@ -536,7 +536,7 @@ class BattleTracker:
 
 static func format_duration(sec: float) -> String:
 	var s := int(round(sec))
-	return "%d:%02d" % [s / 60, s % 60]
+	return "%d:%02d" % [int(s / 60.0), s % 60]
 
 
 # ---- Screen controls ---------------------------------------------------------------
