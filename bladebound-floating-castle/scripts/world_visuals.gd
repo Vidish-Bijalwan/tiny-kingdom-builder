@@ -29,6 +29,7 @@ extends RefCounted
 
 const UT = preload("res://scripts/unique_trees.gd")
 const ReelB = preload("res://scripts/reel_b.gd")
+const PaletteRef = preload("res://scripts/systems/palette.gd")
 
 ## Sun shadow budget (perf round 3): ONE place owns mode/distance/bias
 ## so apply_environment, the batcher and main's quality path cannot
@@ -245,7 +246,7 @@ static func _paint_grass(size: int) -> Image:
 	# Blade speckle: thousands of short vertical strokes, light + dark.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4242
-	for k in size * size * 10 / 512:
+	for k in int(size * size * 10 / float(512)):
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var h := rng.randi_range(2, 5)
@@ -256,7 +257,7 @@ static func _paint_grass(size: int) -> Image:
 		for j in h:
 			_blend_px(data, size, x + int(j / 3.0), y - j, col, 0.75)
 	# Clover / tiny leaf dots.
-	for k in size * size * 2 / 512:
+	for k in int(size * size * 2 / float(512)):
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.20, 0.44, 0.16), 0.8)
 	return _img_from(data, size)
@@ -279,7 +280,7 @@ static func _paint_dirt(size: int) -> Image:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 777
 	# Embedded pebbles with a lit top edge.
-	for k in size * size * 3 / 512:
+	for k in int(size * size * 3 / float(512)):
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var r := rng.randi_range(1, 3)
@@ -290,11 +291,11 @@ static func _paint_dirt(size: int) -> Image:
 					_blend_px(data, size, x + dx, y + dy, Color(g, g * 0.97, g * 0.9), 0.9)
 		_blend_px(data, size, x, y - r, Color(0.75, 0.72, 0.66), 0.8)
 	# Sparse grass flecks creeping in from the edges of the worn track.
-	for k in size * size * 3 / 512:
+	for k in int(size * size * 3 / float(512)):
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.16, 0.34, 0.11), 0.65)
 	# Micro grit / dry crumbs at close range.
-	for k in size * size * 5 / 512:
+	for k in int(size * size * 5 / float(512)):
 		var gv := rng.randf_range(0.3, 0.85)
 		_blend_px(data, size, rng.randi_range(0, size - 1),
 			rng.randi_range(0, size - 1), Color(gv, gv * 0.88, gv * 0.7), 0.5)
@@ -341,7 +342,7 @@ static func _paint_cobble(size: int) -> Image:
 					_blend_px(data, size, x0 + rng.randi_range(0, cw),
 						y0 + rh - rng.randi_range(0, 5), Color(0.14, 0.30, 0.10), 0.7)
 	# Micro grit so stone faces keep detail at 1024 close range.
-	for k in size * size * 6 / 512:
+	for k in int(size * size * 6 / float(512)):
 		var gv := rng.randf_range(0.25, 0.8)
 		_blend_px(data, size, rng.randi_range(0, size - 1),
 			rng.randi_range(0, size - 1), Color(gv, gv * 0.97, gv * 0.92), 0.45)
@@ -379,7 +380,7 @@ static func _paint_plaster(size: int) -> Image:
 			x += rng.randi_range(-1, 1)
 			y += 1
 			_blend_px(data, size, x, y, Color(0.40, 0.35, 0.28), 0.55)
-	for k in size * size * 4 / 512:
+	for k in int(size * size * 4 / float(512)):
 		var g := rng.randf_range(0.5, 0.85)
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(g, g * 0.94, g * 0.82), 0.5)
@@ -563,7 +564,7 @@ static func _paint_rock(size: int) -> Image:
 			x += rng.randi_range(-1, 1)
 			y += rng.randi_range(0, 1)
 			_blend_px(data, size, x, y, Color(0.13, 0.12, 0.11), 0.6)
-	for k in size * size * 2 / 512:  # lichen flecks
+	for k in int(size * size * 2 / float(512)):  # lichen flecks
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.42, 0.50, 0.30), 0.5)
 	return _img_from(data, size)
@@ -587,7 +588,7 @@ static func _paint_sand(size: int) -> Image:
 			data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 666
-	for k in size * size * 5 / 512:
+	for k in int(size * size * 5 / float(512)):
 		var g := rng.randf_range(0.45, 0.95)
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(g, g * 0.95, g * 0.85), 0.7)
@@ -610,7 +611,7 @@ static func _paint_gravel(size: int) -> Image:
 		data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 3131
-	for k in size * size * 7 / 256:  # angular stones: dark rim, lit top facet
+	for k in int(size * size * 7 / float(256)):  # angular stones: dark rim, lit top facet
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var r := rng.randi_range(2, 5)
@@ -622,7 +623,7 @@ static func _paint_gravel(size: int) -> Image:
 					var shade := g * (1.12 if dy < 0 else 0.78)
 					_blend_px(data, size, x + dx, y + dy,
 						Color(shade + warm, shade, shade * 0.94), 0.92)
-	for k in size * size * 4 / 256:  # grit sparkle
+	for k in int(size * size * 4 / float(256)):  # grit sparkle
 		var g2 := rng.randf_range(0.5, 0.9)
 		_blend_px(data, size, rng.randi_range(0, size - 1),
 			rng.randi_range(0, size - 1), Color(g2, g2 * 0.97, g2 * 0.9), 0.7)
@@ -653,7 +654,7 @@ static func _paint_mud(size: int) -> Image:
 			data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4141
-	for k in size * size * 2 / 256:  # pits + embedded grit
+	for k in int(size * size * 2 / float(256)):  # pits + embedded grit
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var r := rng.randi_range(1, 3)
@@ -684,7 +685,7 @@ static func _paint_bark(size: int) -> Image:
 			data[i * 3 + 2] = int(col.b * 255.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 888
-	for k in size * size * 3 / 512:  # moss in the fissures
+	for k in int(size * size * 3 / float(512)):  # moss in the fissures
 		_blend_px(data, size, rng.randi_range(0, size - 1), rng.randi_range(0, size - 1),
 			Color(0.16, 0.32, 0.12), 0.45)
 	return _img_from(data, size)
@@ -696,7 +697,7 @@ static func _paint_leaves(size: int, alpha_cards: bool) -> Image:
 	if alpha_cards:
 		var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
 		img.fill(Color(0, 0, 0, 0))
-		for k in size * size * 5 / 256:
+		for k in int(size * size * 5 / float(256)):
 			var cx := rng.randi_range(0, size - 1)
 			var cy := rng.randi_range(0, size - 1)
 			var rx := rng.randi_range(4, 9)
@@ -733,7 +734,7 @@ static func _paint_leaves(size: int, alpha_cards: bool) -> Image:
 		data[i * 3] = int(bg.r * 255.0)
 		data[i * 3 + 1] = int(bg.g * 255.0)
 		data[i * 3 + 2] = int(bg.b * 255.0)
-	for k in size * size * 6 / 512:
+	for k in int(size * size * 6 / float(512)):
 		var cx := rng.randi_range(0, size - 1)
 		var cy := rng.randi_range(0, size - 1)
 		var rx := rng.randi_range(4, 10)
@@ -773,7 +774,7 @@ static func _paint_thatch(size: int) -> Image:
 			data[i * 3] = int(col.r * 255.0)
 			data[i * 3 + 1] = int(col.g * 255.0)
 			data[i * 3 + 2] = int(col.b * 255.0)
-	for k in size * size * 16 / 512:  # individual straw strokes
+	for k in int(size * size * 16 / float(512)):  # individual straw strokes
 		var x := rng.randi_range(0, size - 1)
 		var y := rng.randi_range(0, size - 1)
 		var col := Color(0.78, 0.66, 0.40) if rng.randf() > 0.5 else Color(0.28, 0.21, 0.10)
@@ -1102,22 +1103,22 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 	# near field sharp (~1% at 50 m) while distant islands melt blue
 	# (~40% at 300 m, ~65% at 450 m). Sky only partly fogged so the
 	# horizon stays luminous instead of washing to fog colour.
-	env.fog_light_color = Color(0.54, 0.67, 0.88)
+	env.fog_light_color = PaletteRef.SKY_HORIZON_DAY  # fog matched to sky horizon
 	env.fog_light_energy = 0.95
 	env.fog_sun_scatter = 0.35
-	env.fog_density = 0.0024
-	env.fog_sky_affect = 0.55
+	env.fog_density = PaletteRef.FOG_DENSITY
+	env.fog_sky_affect = PaletteRef.FOG_SKY_AFFECT
 	# Reel3 height fog: density pools BELOW the island rim (y=-8), so
 	# the cloud sea under the pads thickens without milking the ground.
 	env.fog_height = -8.0
 	env.fog_height_density = 0.012
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 0.92  # 1.02 washed noon white
+	env.tonemap_exposure = PaletteRef.TONEMAP_EXPOSURE  # 1.02 washed noon white
 	env.tonemap_white = 1.0
 	env.adjustment_enabled = true
-	env.adjustment_brightness = 1.0
-	env.adjustment_contrast = 1.08
-	env.adjustment_saturation = 1.07
+	env.adjustment_brightness = PaletteRef.ADJUSTMENT_BRIGHTNESS
+	env.adjustment_contrast = PaletteRef.ADJUSTMENT_CONTRAST
+	env.adjustment_saturation = PaletteRef.ADJUSTMENT_SATURATION  # env muted, skills vivid
 	env.glow_enabled = true
 	env.glow_intensity = 0.22
 	env.glow_strength = 0.75
@@ -1125,8 +1126,8 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	if env.sky and env.sky.sky_material is ProceduralSkyMaterial:
 		var psm := env.sky.sky_material as ProceduralSkyMaterial
-		psm.sky_top_color = Color(0.10, 0.27, 0.56)
-		psm.sky_horizon_color = Color(0.72, 0.80, 0.90)
+		psm.sky_top_color = PaletteRef.SKY_TOP_DAY
+		psm.sky_horizon_color = PaletteRef.SKY_HORIZON_DAY
 		psm.sky_curve = 0.09
 		psm.ground_bottom_color = Color(0.42, 0.52, 0.68)  # Reel3 cloud-sea haze, not black
 		psm.ground_horizon_color = Color(0.62, 0.70, 0.82)
@@ -1243,19 +1244,14 @@ static func _xf(pos: Vector3, rot_y: float, scale_v: Vector3) -> Transform3D:
 ## scale = world height multiplier (models are ~1.1-1.7 units tall, dead
 ## tree ~5). weight = relative frequency. tint = instance colour range
 ## (dark, desaturated — the anti-candy fix).
+## Tree unification (environment slice 1): the KayKit tree_single and
+## props trees_A/B "lollipop" species are retired from scatter -- their
+## flat candy canopy silhouette fought both the procedural unique trees
+## (primary) and the textured Quaternius trees (external_assets
+## NATURE_SPECIES, hero accents). What remains here is the conifer /
+## autumn / dead accent layer only; Floor-1 broadleaf comes from
+## unique_trees + Quaternius, never from this table.
 const SPECIES := [
-	{"path": "res://assets/kaykit/nature/tree_single_A.gltf", "weight": 22.0,
-		"smin": 5.8, "smax": 8.3, "col": 0.7, "xz": 1.0},
-	{"path": "res://assets/kaykit/nature/tree_single_B.gltf", "weight": 22.0,
-		"smin": 5.8, "smax": 8.3, "col": 0.7, "xz": 1.0},
-	{"path": "res://assets/props/trees_A_medium.gltf", "weight": 14.0,
-		"smin": 4.6, "smax": 6.5, "col": 0.8, "xz": 0.5},
-	{"path": "res://assets/props/trees_B_medium.gltf", "weight": 14.0,
-		"smin": 5.1, "smax": 7.3, "col": 0.8, "xz": 0.5},
-	{"path": "res://assets/props/trees_A_large.gltf", "weight": 8.0,
-		"smin": 9.7, "smax": 12.9, "col": 0.9, "xz": 0.35},
-	{"path": "res://assets/props/trees_B_large.gltf", "weight": 8.0,
-		"smin": 7.7, "smax": 10.3, "col": 0.9, "xz": 0.4},
 	{"path": "res://assets/floor2/kenney-nature-kit/tree_pineTallA.glb", "weight": 7.0,
 		"smin": 6.5, "smax": 9.2, "col": 0.7, "xz": 1.0},
 	{"path": "res://assets/floor2/kenney-nature-kit/tree_pineRoundA.glb", "weight": 5.0,
@@ -1285,7 +1281,7 @@ static func _pick_species(rng: RandomNumberGenerator) -> Dictionary:
 static func _tree_tint(rng: RandomNumberGenerator) -> Color:
 	# Wide per-instance range (lane K): neighbouring pines must not read
 	# as one stamped cone army — value, warmth and a rare sun-gold tree.
-	var v := rng.randf_range(0.30, 0.60)
+	var v := rng.randf_range(0.38, 0.66)
 	var warm := rng.randf_range(-0.09, 0.17)
 	if rng.randf() < 0.06:
 		warm += 0.22
@@ -2995,7 +2991,7 @@ static func _veg_sphere(radius: float, mat: Material,
 	mesh.radius = radius
 	mesh.height = radius * 2.0
 	mesh.radial_segments = segments
-	mesh.rings = maxi(4, segments / 2)
+	mesh.rings = maxi(4, int(segments / 2.0))
 	mesh.material = mat
 	return mesh
 
@@ -3836,6 +3832,7 @@ class Batcher:
 	# Inner classes cannot see outer statics unqualified (parse error in
 	# 4.3); alias the outer script to reach configure_sun_shadow().
 	const _WV = preload("res://scripts/world_visuals.gd")
+	const _Perf = preload("res://scripts/perf_core.gd")
 	const CELL := 96.0  # B3: was 320 (frustum culling useless); 96 culls prims
 	const SCAN_INTERVAL := 0.6
 
@@ -4441,6 +4438,7 @@ class Batcher:
 						or wn is OmniLight3D:
 					_cull_cache.append(wn)
 		var stack: Array = _cull_cache.duplicate()
+		var omni_candidates: Array = []  # issue #2 light cap, applied below
 		while not stack.is_empty():
 			var node = stack.pop_back()  # untyped: freed cache entries must not error on assign
 			if not is_instance_valid(node):
@@ -4471,11 +4469,28 @@ class Batcher:
 						p.emitting = near
 			elif node is OmniLight3D:
 				var light := node as OmniLight3D
-				if not lamp_ids.has(light.get_instance_id()):
-					var near := light.global_position \
-						.distance_squared_to(ppos) < 42.0 * 42.0
-					if light.visible != near:
-						light.visible = near
+				# Town lamps stay main.gd-managed (night-only, 65 m).
+				# Zero-energy omnis (daytime lanterns) cost no shading
+				# and must not eat a cap slot; their owner drives them.
+				if not lamp_ids.has(light.get_instance_id()) \
+						and light.light_energy > 0.01:
+					omni_candidates.append(light)
+		# Issue #2: cap live non-lamp omnis at BBPerf.MAX_ACTIVE_OMNI
+		# nearest-by-relative-range within 42 m (was: all of them --
+		# 51 live at town plaza). Losers hide only the light node;
+		# emissive bulb/flame meshes stay, so distant glow survives.
+		if not omni_candidates.is_empty():
+			var dists: Array = []
+			var ranges: Array = []
+			for light in omni_candidates:
+				dists.append((light as OmniLight3D).global_position
+					.distance_to(ppos))
+				ranges.append((light as OmniLight3D).omni_range)
+			var mask := _Perf.omni_active_mask(dists, ranges)
+			for i in omni_candidates.size():
+				var light := omni_candidates[i] as OmniLight3D
+				if is_instance_valid(light) and light.visible != bool(mask[i]):
+					light.visible = bool(mask[i])
 
 	func _qcol(c: Color) -> String:
 		# Quantise to 1/10 steps so near-identical flat colours share one
