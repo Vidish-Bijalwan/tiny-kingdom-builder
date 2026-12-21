@@ -69,6 +69,27 @@ const AMBIENT_DUSK := Color(1.0, 0.72, 0.52)
 const AMBIENT_ENERGY_NIGHT := 0.26
 const AMBIENT_ENERGY_DAY := 0.42
 
+# ---- Canopy (unique_trees shader + baked chunk/merged forests) ----
+# Shade side of the canopy gradient. The old summer shade
+# (0.05, 0.39, 0.34) was a dark teal: multiplied by baked AO (x0.74),
+# instance value (x0.82) and shadowed ambient it crushed to the
+# "giant black blob" read in forest screenshots. Shade colours now
+# keep green dominant over blue and clear a luminance floor
+# (tests/tree_palette_test); sun side stays below skill saturation.
+const CANOPY_SHADE_SPRING := Color(0.16, 0.48, 0.32)
+const CANOPY_SUN_SPRING := Color(0.42, 0.78, 0.26)
+const CANOPY_SHADE_SUMMER := Color(0.15, 0.50, 0.30)
+const CANOPY_SUN_SUMMER := Color(0.36, 0.72, 0.22)
+const CANOPY_SHADE_AUTUMN := Color(0.30, 0.38, 0.14)
+const CANOPY_SUN_AUTUMN := Color(0.45, 0.48, 0.16)
+const CANOPY_SHADE_WINTER := Color(0.13, 0.40, 0.30)
+const CANOPY_SUN_WINTER := Color(0.34, 0.52, 0.26)
+const CANOPY_MID := Color(0.16, 0.56, 0.27)
+# Hard albedo floor in the canopy shader (keep the vec3 in
+# unique_trees._SHADER_CODE in sync): no canopy fragment may crush
+# below this, whatever AO/speckle/instance value stack on top.
+const CANOPY_ALBEDO_FLOOR := Color(0.06, 0.20, 0.12)
+
 
 ## WCAG relative luminance of an sRGB colour (alpha ignored).
 static func luminance(c: Color) -> float:

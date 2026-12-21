@@ -35,6 +35,7 @@ extends RefCounted
 ## world_visuals.scatter_forest / external_assets.scatter_nature.
 
 const SA = preload("res://scripts/slope_aspect.gd")
+const PaletteRef = preload("res://scripts/systems/palette.gd")
 
 const SPECIES := ["oak", "pine", "birch", "willow", "ancient", "dead"]
 const AGES := ["sapling", "mature", "ancient", "dead"]
@@ -199,26 +200,26 @@ static func set_season(season: String) -> void:
 	# seasonal susceptibility, so pine stays green while birch turns/bare.
 	match _season:
 		"spring":
-			m.set_shader_parameter("u_leaf_a", Color(0.05, 0.36, 0.30))
-			m.set_shader_parameter("u_leaf_b", Color(0.46, 0.88, 0.24))
+			m.set_shader_parameter("u_leaf_a", PaletteRef.CANOPY_SHADE_SPRING)
+			m.set_shader_parameter("u_leaf_b", PaletteRef.CANOPY_SUN_SPRING)
 			m.set_shader_parameter("u_autumn_amt", 0.0)
 			m.set_shader_parameter("u_snow_amt", 0.0)
 			m.set_shader_parameter("u_bare_amt", 0.10)
 		"autumn", "fall":
-			m.set_shader_parameter("u_leaf_a", Color(0.15, 0.23, 0.07))
-			m.set_shader_parameter("u_leaf_b", Color(0.32, 0.36, 0.11))
+			m.set_shader_parameter("u_leaf_a", PaletteRef.CANOPY_SHADE_AUTUMN)
+			m.set_shader_parameter("u_leaf_b", PaletteRef.CANOPY_SUN_AUTUMN)
 			m.set_shader_parameter("u_autumn_amt", 0.88)
 			m.set_shader_parameter("u_snow_amt", 0.0)
 			m.set_shader_parameter("u_bare_amt", 0.16)
 		"winter":
-			m.set_shader_parameter("u_leaf_a", Color(0.04, 0.24, 0.24))
-			m.set_shader_parameter("u_leaf_b", Color(0.30, 0.48, 0.22))
+			m.set_shader_parameter("u_leaf_a", PaletteRef.CANOPY_SHADE_WINTER)
+			m.set_shader_parameter("u_leaf_b", PaletteRef.CANOPY_SUN_WINTER)
 			m.set_shader_parameter("u_autumn_amt", 0.12)
 			m.set_shader_parameter("u_snow_amt", 0.78)
 			m.set_shader_parameter("u_bare_amt", 0.58)
 		_:  # summer
-			m.set_shader_parameter("u_leaf_a", Color(0.05, 0.39, 0.34))
-			m.set_shader_parameter("u_leaf_b", Color(0.33, 0.75, 0.19))
+			m.set_shader_parameter("u_leaf_a", PaletteRef.CANOPY_SHADE_SUMMER)
+			m.set_shader_parameter("u_leaf_b", PaletteRef.CANOPY_SUN_SUMMER)
 			m.set_shader_parameter("u_autumn_amt", 0.0)
 			m.set_shader_parameter("u_snow_amt", 0.0)
 			m.set_shader_parameter("u_bare_amt", 0.0)
@@ -471,7 +472,7 @@ class Builder:
 		# Baked canopy AO: faces pointing down / inward read darker.
 		var shade := 1.0
 		if part > 0.75:
-			shade = 0.74 + 0.34 * clampf(n.y * 0.5 + 0.5, 0.0, 1.0)
+			shade = 0.86 + 0.22 * clampf(n.y * 0.5 + 0.5, 0.0, 1.0)
 		var cc := Color(col.r * shade, col.g * shade, col.b * shade)
 		for v in [a, b, c]:
 			verts.append(v)
@@ -916,7 +917,7 @@ void fragment() {
 		// mid-green flanks, lime top; per-tree/blob drift on top.
 		float up = clamp(v_wnormal.y * 0.5 + 0.5, 0.0, 1.0);
 		vec3 mid = mix(u_leaf_a.rgb, u_leaf_b.rgb, 0.48);
-		mid = mix(mid, vec3(0.08, 0.54, 0.25), 0.45);
+		mid = mix(mid, vec3(0.16, 0.56, 0.27), 0.45);  // BBPalette.CANOPY_MID
 		albedo = mix(u_leaf_a.rgb, mid, smoothstep(0.12, 0.55, up));
 		albedo = mix(albedo, u_leaf_b.rgb, smoothstep(0.55, 0.94, up));
 		float h = hash1(seed * 37.7) * 0.16
@@ -942,8 +943,8 @@ void fragment() {
 			+ floor(v_local.z * 130.0) * 131.0) * 0.18;
 		albedo *= 0.88 + sp * 0.24;
 		// Inner-canopy AO: lower / inward faces darker (contact shade).
-		albedo *= 0.94 + 0.06 * clamp(v_wnormal.y * 0.5 + 0.5, 0.0, 1.0);
-		albedo = max(albedo, vec3(0.015, 0.09, 0.07));
+		albedo *= 0.97 + 0.03 * clamp(v_wnormal.y * 0.5 + 0.5, 0.0, 1.0);
+		albedo = max(albedo, vec3(0.06, 0.20, 0.12));  // CANOPY_ALBEDO_FLOOR
 	} else if (part > 0.25) {
 		// Vines / moss curtains: greener where the tree is mossy.
 		albedo = mix(vec3(0.16, 0.13, 0.08), vec3(0.10, 0.28, 0.09),
@@ -1133,10 +1134,13 @@ static func build_merged_unique_forest(parent: Node, entries: Array,
 				# Reel gradient baked: teal underside, vivid mid,
 				# lime top, per-tree hue/value drift.
 				var up := clampf(n.y * 0.5 + 0.5, 0.0, 1.0)
-				var col := Color(0.05, 0.38, 0.34).lerp(
-					Color(0.16 + hue, 0.62, 0.27),
+				var col := PaletteRef.CANOPY_SHADE_SUMMER.lerp(
+					Color(PaletteRef.CANOPY_MID.r + hue,
+						PaletteRef.CANOPY_MID.g, PaletteRef.CANOPY_MID.b),
 					smoothstep(0.12, 0.55, up))
-				col = col.lerp(Color(0.48 + hue, 0.86, 0.24),
+				col = col.lerp(Color(PaletteRef.CANOPY_SUN_SUMMER.r + hue,
+						PaletteRef.CANOPY_SUN_SUMMER.g,
+						PaletteRef.CANOPY_SUN_SUMMER.b),
 					smoothstep(0.55, 0.94, up))
 				var cc := col * value * Color(1.0 + warm, 1.0,
 					1.0 - warm)
@@ -1255,9 +1259,13 @@ static func _pad(v: PackedVector3Array, n: PackedVector3Array,
 		c: PackedColorArray, centre: Vector3, radius: float,
 		rng: RandomNumberGenerator, hue: float) -> void:
 	var seg := 11
-	var top_col := Color(0.55 + hue, 0.85, 0.25, 1.0)
-	var mid_col := Color(0.18 + hue, 0.62, 0.28, 0.92)
-	var under_col := Color(0.05, 0.38, 0.36, 0.85)
+	var top_col := Color(PaletteRef.CANOPY_SUN_SUMMER.r + hue,
+		PaletteRef.CANOPY_SUN_SUMMER.g, PaletteRef.CANOPY_SUN_SUMMER.b, 1.0)
+	var mid_col := Color(PaletteRef.CANOPY_MID.r + hue,
+		PaletteRef.CANOPY_MID.g, PaletteRef.CANOPY_MID.b, 0.92)
+	var under_col := Color(PaletteRef.CANOPY_SHADE_SUMMER.r,
+		PaletteRef.CANOPY_SHADE_SUMMER.g,
+		PaletteRef.CANOPY_SHADE_SUMMER.b, 0.85)
 	var ring: Array = []
 	for i in seg:
 		var a := TAU * float(i) / seg + rng.randf_range(-0.08, 0.08)
