@@ -9979,11 +9979,18 @@ func _build_hud() -> void:
 	_style_banner(level_banner)
 	level_banner.visible = false
 	# Lane W2 pouch/set chip, bottom-right (placed by _layout_hud).
+	# Navy chip (design-rule navy/gold); _layout_hud sizes it to the
+	# space right of the hotbar tray so it never clips/overlaps (#5).
 	w2_hud_panel = _panel(layer, Vector2(760, 668), Vector2(504, 36),
-		Color(0.10, 0.08, 0.05, 0.85))
+		Color(0.04, 0.07, 0.14, 0.88))
 	w2_hud_label = _label(layer, Vector2(772, 676), 13)
 	w2_hud_label.size = Vector2(480, 22)
 	w2_hud_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	w2_hud_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	w2_hud_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	w2_hud_label.clip_text = true
+	w2_hud_label.text_overrun_behavior = \
+		TextServer.OVERRUN_TRIM_ELLIPSIS
 	w2_hud_label.text = BBWeaponsArmourRef.summary_line(w2_state)
 	lock_marker = MeshInstance3D.new()
 	var marker_mesh := SphereMesh.new()
@@ -10057,12 +10064,6 @@ func _layout_hud() -> void:
 	var v := get_viewport().get_visible_rect().size
 	# Lane U2 zones: cursor chip under the player frame, haven/duel
 	# banners top-centre below the boss bar, panels centred.
-	if w2_hud_panel:
-		w2_hud_panel.position = Vector2(v.x - 520.0, v.y - 52.0)
-		w2_hud_panel.size = Vector2(504, 36)
-	if w2_hud_label:
-		w2_hud_label.position = Vector2(v.x - 508.0, v.y - 44.0)
-		w2_hud_label.size = Vector2(480, 22)
 	if _party_hud:
 		_party_hud.position = Vector2(16, 16.0 + PLAYER_FRAME_SIZE.y + 68.0)
 	if _party_panel:
@@ -10151,6 +10152,20 @@ func _layout_hud() -> void:
 			tray_x = chat_right
 		hotbar_tray_ui.position = Vector2(tray_x, v.y - m - tray_h)
 		hotbar_tray_ui.size = tray_min
+	# Pouch/armoury ticker: right of the tray, capped to free space
+	# (issue #5 -- fixed 504px at v.x-520 overlapped the tray and
+	# its text ran past the panel at 720p).
+	var tray_rect := Rect2((v.x - 403.0) * 0.5, v.y - m - tray_h,
+		403.0, tray_h)
+	if hotbar_tray_ui:
+		tray_rect = Rect2(hotbar_tray_ui.position, hotbar_tray_ui.size)
+	var ticker := BBHudRef.ticker_rect(v, tray_rect)
+	if w2_hud_panel:
+		w2_hud_panel.position = ticker.position
+		w2_hud_panel.size = ticker.size
+	if w2_hud_label:
+		w2_hud_label.position = ticker.position + Vector2(12, 4)
+		w2_hud_label.size = ticker.size - Vector2(24, 8)
 	# Stack above the tray: power hint, message pill, interact plaque.
 	var stack_y := v.y - m - tray_h
 	if power_panel:
