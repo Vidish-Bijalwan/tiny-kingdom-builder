@@ -401,6 +401,47 @@ static func apply_vis_range(gi: GeometryInstance3D, range_m: float,
 	gi.visibility_range_end_margin = margin
 	return true
 
+# ------------------------------------------------------------- omni light cap --
+## Issue #2: town plaza measured 51 live lights (QA-AUDIT §3). The old
+## rule only distance-culled non-lamp omnis past 42 m, so every torch,
+## fireplace, chandelier and glow omni inside 42 m stayed live at once
+## and multiplied forward-renderer shading cost on the i3/UHD target.
+## Budget: at most MAX_ACTIVE_OMNI non-lamp omnis live at any time
+## (town lamps are main.gd-managed, night-only, 65 m, 5 per village).
+## Winners are scored by distance relative to each light's own range,
+## so a wide lava/torch light outranks a small candle at the same
+## distance; losers keep their emissive bulb/flame mesh, only the
+## OmniLight3D node hides, so the night look survives at distance.
+const MAX_ACTIVE_OMNI := 12
+const OMNI_ACTIVE_RANGE := 42.0
+
+## Pure selection: dists/ranges are parallel Arrays of floats (metres).
+## Returns an Array[bool] mask, true for the `cap` best-scoring lights
+## within max_dist. Ties break by index so the set is deterministic
+## between cull passes (no flicker from sort instability).
+static func omni_active_mask(dists: Array, ranges: Array,
+		cap: int = MAX_ACTIVE_OMNI,
+		max_dist: float = OMNI_ACTIVE_RANGE) -> Array:
+	var mask: Array = []
+	mask.resize(dists.size())
+	mask.fill(false)
+	if cap <= 0:
+		return mask
+	var order: Array = []
+	for i in dists.size():
+		var d := float(dists[i])
+		if d <= max_dist:
+			var r := maxf(float(ranges[i]) if i < ranges.size() else 0.0, 1.0)
+			order.append([d / r, i])
+	order.sort_custom(func(a: Array, b: Array) -> bool:
+		if a[0] != b[0]:
+			return float(a[0]) < float(b[0])
+		return int(a[1]) < int(b[1]))
+	for k in mini(cap, order.size()):
+		mask[int(order[k][1])] = true
+	return mask
+
+
 # ---------------------------------------------------------------- MP batching --
 ## Coalesce player-sync into one quantised packet: position at cm
 ## precision as int32s, yaw as int16, anim name only when it changed,

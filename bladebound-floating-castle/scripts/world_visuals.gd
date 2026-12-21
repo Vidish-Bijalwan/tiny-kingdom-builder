@@ -3837,6 +3837,7 @@ class Batcher:
 	# Inner classes cannot see outer statics unqualified (parse error in
 	# 4.3); alias the outer script to reach configure_sun_shadow().
 	const _WV = preload("res://scripts/world_visuals.gd")
+	const _Perf = preload("res://scripts/perf_core.gd")
 	const CELL := 96.0  # B3: was 320 (frustum culling useless); 96 culls prims
 	const SCAN_INTERVAL := 0.6
 
@@ -4442,6 +4443,7 @@ class Batcher:
 						or wn is OmniLight3D:
 					_cull_cache.append(wn)
 		var stack: Array = _cull_cache.duplicate()
+		var omni_candidates: Array = []  # issue #2 light cap, applied below
 		while not stack.is_empty():
 			var node = stack.pop_back()  # untyped: freed cache entries must not error on assign
 			if not is_instance_valid(node):
@@ -4472,11 +4474,28 @@ class Batcher:
 						p.emitting = near
 			elif node is OmniLight3D:
 				var light := node as OmniLight3D
-				if not lamp_ids.has(light.get_instance_id()):
-					var near := light.global_position \
-						.distance_squared_to(ppos) < 42.0 * 42.0
-					if light.visible != near:
-						light.visible = near
+				# Town lamps stay main.gd-managed (night-only, 65 m).
+				# Zero-energy omnis (daytime lanterns) cost no shading
+				# and must not eat a cap slot; their owner drives them.
+				if not lamp_ids.has(light.get_instance_id()) \
+						and light.light_energy > 0.01:
+					omni_candidates.append(light)
+		# Issue #2: cap live non-lamp omnis at BBPerf.MAX_ACTIVE_OMNI
+		# nearest-by-relative-range within 42 m (was: all of them --
+		# 51 live at town plaza). Losers hide only the light node;
+		# emissive bulb/flame meshes stay, so distant glow survives.
+		if not omni_candidates.is_empty():
+			var dists: Array = []
+			var ranges: Array = []
+			for light in omni_candidates:
+				dists.append((light as OmniLight3D).global_position
+					.distance_to(ppos))
+				ranges.append((light as OmniLight3D).omni_range)
+			var mask := _Perf.omni_active_mask(dists, ranges)
+			for i in omni_candidates.size():
+				var light := omni_candidates[i] as OmniLight3D
+				if is_instance_valid(light) and light.visible != bool(mask[i]):
+					light.visible = bool(mask[i])
 
 	func _qcol(c: Color) -> String:
 		# Quantise to 1/10 steps so near-identical flat colours share one
