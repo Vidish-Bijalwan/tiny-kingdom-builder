@@ -29,6 +29,7 @@ extends RefCounted
 
 const UT = preload("res://scripts/unique_trees.gd")
 const ReelB = preload("res://scripts/reel_b.gd")
+const PaletteRef = preload("res://scripts/systems/palette.gd")
 
 ## Sun shadow budget (perf round 3): ONE place owns mode/distance/bias
 ## so apply_environment, the batcher and main's quality path cannot
@@ -1102,22 +1103,22 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 	# near field sharp (~1% at 50 m) while distant islands melt blue
 	# (~40% at 300 m, ~65% at 450 m). Sky only partly fogged so the
 	# horizon stays luminous instead of washing to fog colour.
-	env.fog_light_color = Color(0.54, 0.67, 0.88)
+	env.fog_light_color = PaletteRef.SKY_HORIZON_DAY  # fog matched to sky horizon
 	env.fog_light_energy = 0.95
 	env.fog_sun_scatter = 0.35
-	env.fog_density = 0.0024
-	env.fog_sky_affect = 0.55
+	env.fog_density = PaletteRef.FOG_DENSITY
+	env.fog_sky_affect = PaletteRef.FOG_SKY_AFFECT
 	# Reel3 height fog: density pools BELOW the island rim (y=-8), so
 	# the cloud sea under the pads thickens without milking the ground.
 	env.fog_height = -8.0
 	env.fog_height_density = 0.012
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure = 0.92  # 1.02 washed noon white
+	env.tonemap_exposure = PaletteRef.TONEMAP_EXPOSURE  # 1.02 washed noon white
 	env.tonemap_white = 1.0
 	env.adjustment_enabled = true
-	env.adjustment_brightness = 1.0
-	env.adjustment_contrast = 1.08
-	env.adjustment_saturation = 1.07
+	env.adjustment_brightness = PaletteRef.ADJUSTMENT_BRIGHTNESS
+	env.adjustment_contrast = PaletteRef.ADJUSTMENT_CONTRAST
+	env.adjustment_saturation = PaletteRef.ADJUSTMENT_SATURATION  # env muted, skills vivid
 	env.glow_enabled = true
 	env.glow_intensity = 0.22
 	env.glow_strength = 0.75
@@ -1125,8 +1126,8 @@ static func apply_environment(env: Environment, sun: DirectionalLight3D) -> void
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	if env.sky and env.sky.sky_material is ProceduralSkyMaterial:
 		var psm := env.sky.sky_material as ProceduralSkyMaterial
-		psm.sky_top_color = Color(0.10, 0.27, 0.56)
-		psm.sky_horizon_color = Color(0.72, 0.80, 0.90)
+		psm.sky_top_color = PaletteRef.SKY_TOP_DAY
+		psm.sky_horizon_color = PaletteRef.SKY_HORIZON_DAY
 		psm.sky_curve = 0.09
 		psm.ground_bottom_color = Color(0.42, 0.52, 0.68)  # Reel3 cloud-sea haze, not black
 		psm.ground_horizon_color = Color(0.62, 0.70, 0.82)
