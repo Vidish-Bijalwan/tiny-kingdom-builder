@@ -126,13 +126,12 @@ var _subtitle: Label
 var _panel: PanelContainer
 var _panel_style: StyleBoxFlat
 var _panel_box: VBoxContainer
-var _hint: Label
-var _hint_panel: PanelContainer
 var _tunnel: TunnelView
 var _backdrop: TextureRect
 var _backdrop_fx: BackdropFX
 var _frame: MenuFrame
 var _anim_t: float = 0.0
+var _parallax: Vector2 = Vector2.ZERO
 var _fx_acc: float = 0.0
 var _sense_rows: Array = []
 var _redraw_acc: float = 0.0
@@ -285,11 +284,14 @@ class TunnelView:
 
 
 class BackdropFX:
+	## Living menu backdrop overlays (cheap primitives, 30 Hz redraw,
+	## command state only): layered drifting clouds, flowing waterfall
+	## streaks + mist at the real falls, swaying foreground plants,
+	## twinkling stars, pulsing moon glow, rising motes. Mouse
+	## parallax shifts each layer by its depth.
 	extends Control
-	## Cheap animated layer over the concept backdrop: twinkling stars,
-	## drifting cloud banks, waterfall shimmer, pulsing moon glow.
-	## Redrawn at 20 Hz by the parent, command state only.
 	var t: float = 0.0
+	var parallax: Vector2 = Vector2.ZERO
 
 	func _init() -> void:
 		set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -304,52 +306,113 @@ class BackdropFX:
 		draw_circle(Vector2.ZERO, w * 0.30, col)
 		draw_circle(Vector2(w * 0.34, w * 0.05), w * 0.24, col)
 		draw_circle(Vector2(-w * 0.34, w * 0.04), w * 0.22, col)
+		draw_circle(Vector2(w * 0.12, -w * 0.06), w * 0.20, col)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	func _leaf(c: Vector2, r: float, ang: float, col: Color) -> void:
+		draw_set_transform(c, ang, Vector2(1.0, 0.45))
+		draw_circle(Vector2.ZERO, r, col)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	## Swaying foreground foliage: overlapping leaf silhouettes
+	## clustered at a corner, whole cluster breathing with wind.
+	func _foliage(base: Vector2, width: float, height: float,
+			phase: float, col: Color, seed_i: int) -> void:
+		for i in 95:
+			var fx := _hash01(seed_i * 41 + i * 3 + 1)
+			var fy := pow(_hash01(seed_i * 41 + i * 3 + 2), 1.9)
+			var sway := sin(t * 0.9 + phase + fy * 2.2) * width * 0.05 * fy \
+				+ sin(t * 2.4 + float(i) * 1.3) * 2.0 * fy
+			var c := base + Vector2((fx - 0.5) * width + sway,
+				-fy * height)
+			var r := height * (0.055 + 0.065 * _hash01(seed_i * 41 + i * 3 + 3)) \
+				* (1.15 - fy * 0.45)
+			_leaf(c, r, fx * 2.4 - 1.2 + sway * 0.01, col)
+
+
+	## One waterfall: falling bright streaks + foam mist at its base.
+	func _fall(fx: float, top: float, bottom: float, width: float,
+			seed_i: int, strength: float) -> void:
+		var w := size.x
+		var h := size.y
+		for i in 16:
+			var off := (_hash01(seed_i * 31 + i * 5 + 1) - 0.5) * width
+			var fall := fmod(_hash01(seed_i * 31 + i * 5 + 2) + t * 0.30, 1.0)
+			var y0 := h * lerpf(top, bottom, fall)
+			var a := strength * 0.34 * sin(fall * PI) \
+				* (0.65 + 0.35 * sin(t * 4.0 + float(i) * 1.3))
+			draw_line(Vector2(w * fx + off, y0),
+				Vector2(w * fx + off, y0 + h * 0.055),
+				Color(0.72, 0.88, 1.0, a), 2.2, true)
+		# Mist pulsing where the fall lands.
+		var mist := 0.10 + 0.045 * sin(t * 1.7 + float(seed_i))
+		_cloud(Vector2(w * fx, h * bottom), w * width * 3.2,
+			Color(0.75, 0.86, 1.0, mist * strength))
+		_cloud(Vector2(w * fx + sin(t * 0.8 + float(seed_i)) * 8.0,
+			h * (bottom - 0.035)), w * width * 2.2,
+			Color(0.82, 0.90, 1.0, mist * 0.7 * strength))
 
 	func _draw() -> void:
 		var w := size.x
 		var h := size.y
 		if w < 10.0:
 			return
-		# Twinkling stars, upper sky.
-		for i in 90:
-			var sx := _hash01(i * 3 + 1) * w
-			var sy := pow(_hash01(i * 3 + 2), 1.5) * h * 0.55
+		# Twinkling stars, upper sky (far layer: tiny parallax).
+		var far := parallax * 4.0
+		for i in 110:
+			var sx := _hash01(i * 3 + 1) * w + far.x
+			var sy := pow(_hash01(i * 3 + 2), 1.5) * h * 0.55 + far.y
 			var tw := 0.35 + 0.65 * (0.5 + 0.5 * sin(t * (1.2 + _hash01(i) * 2.0) + float(i)))
-			draw_circle(Vector2(sx, sy), 1.6 if i % 7 == 0 else 1.0,
-				Color(0.92, 0.96, 1.0, 0.55 * tw))
-		# Pulsing moon glow, upper right (matches backdrop moon).
-		var moon := Vector2(w * 0.815, h * 0.15)
-		var pulse := 0.05 + 0.02 * sin(t * 0.6)
+			draw_circle(Vector2(sx, sy), 1.7 if i % 7 == 0 else 1.0,
+				Color(0.92, 0.96, 1.0, 0.65 * tw))
+		# Pulsing moon glow + halo, upper right (backdrop moon).
+		var moon := Vector2(w * 0.815, h * 0.15) + far
+		var pulse := 0.07 + 0.03 * sin(t * 0.6)
+		draw_circle(moon, h * 0.16, Color(0.70, 0.82, 1.0, pulse * 0.55))
 		draw_circle(moon, h * 0.11, Color(0.75, 0.85, 1.0, pulse))
-		draw_circle(moon, h * 0.065, Color(0.88, 0.93, 1.0, pulse + 0.03))
-		# Drifting cloud banks (wrap around).
-		for i in 6:
-			var speed := 6.0 + float(i % 3) * 4.0
-			var cx := fmod(_hash01(i * 7 + 3) * (w + 500.0) + t * speed, w + 500.0) - 250.0
-			var cy := h * (0.52 + 0.09 * float(i))
-			_cloud(Vector2(cx, cy), w * (0.26 + 0.05 * float(i % 3)),
-				Color(0.62, 0.74, 0.92, 0.055))
-		# Waterfall shimmer below the castle island.
-		for i in 14:
-			var fx := 0.465 + 0.07 * _hash01(i * 5 + 1)
-			var fall := fmod(_hash01(i * 5 + 2) + t * 0.14, 1.0)
-			var y0 := h * (0.50 + fall * 0.34)
-			var a := 0.20 * sin(fall * PI) * (0.6 + 0.4 * sin(t * 3.0 + float(i)))
-			draw_line(Vector2(w * fx, y0), Vector2(w * fx, y0 + h * 0.045),
-				Color(0.65, 0.85, 1.0, a), 2.0, true)
-		# Bottom vignette: hides the backdrop art's baked-in menu ghost
-		# and grounds the hint plaque.
-		for i in 24:
-			var ft := float(i) / 23.0
-			draw_rect(Rect2(0, h * (0.88 + 0.12 * ft), w, h * 0.12 / 24.0 + 1.0),
-				Color(0.01, 0.02, 0.05, 0.30 * pow(ft, 1.5)))
+		draw_circle(moon, h * 0.065, Color(0.88, 0.93, 1.0, pulse + 0.04))
+		# Cloud layers: far slow/faint, mid, near faster/brighter.
+		for layer in 3:
+			var depth: float = [5.0, 11.0, 20.0][layer]
+			var speed: float = [5.0, 11.0, 19.0][layer]
+			var alpha: float = [0.05, 0.085, 0.13][layer]
+			var count: int = [5, 5, 4][layer]
+			for i in count:
+				var cx := fmod(_hash01(layer * 101 + i * 7 + 3) * (w + 600.0)
+					+ t * speed, w + 600.0) - 300.0 + parallax.x * depth
+				var cy := h * (0.34 + 0.15 * float(layer)
+					+ 0.10 * _hash01(layer * 101 + i * 7 + 4)) \
+					+ parallax.y * depth * 0.6 \
+					+ sin(t * 0.25 + float(i + layer * 3)) * 5.0
+				_cloud(Vector2(cx, cy),
+					w * (0.24 + 0.07 * float(layer) + 0.04 * _hash01(i * 3 + layer)),
+					Color(0.66, 0.77, 0.95, alpha))
+		# Waterfalls at their real spots in the backdrop art.
+		_fall(0.738, 0.42, 0.86, 0.030, 1, 1.0)
+		_fall(0.845, 0.44, 0.78, 0.014, 2, 0.85)
+		_fall(0.315, 0.63, 0.90, 0.012, 3, 0.7)
+		_fall(0.945, 0.60, 0.86, 0.010, 4, 0.65)
+		# Island tree canopies shimmer (right island + left isle).
+		for i in 22:
+			var tx := w * (0.835 + 0.075 * _hash01(i * 13 + 1))
+			var ty := h * (0.40 + 0.045 * _hash01(i * 13 + 2))
+			var sh := 0.10 + 0.08 * sin(t * 1.6 + float(i) * 2.1)
+			draw_circle(Vector2(tx + sin(t * 0.9 + float(i)) * 2.0, ty),
+				3.2, Color(0.55, 0.85, 0.65, sh))
+		# Swaying foreground plants, bottom corners (nearest layer).
+		var near := parallax * 26.0
+		var plant := Color(0.015, 0.05, 0.06, 0.82)
+		_foliage(Vector2(w * 0.045 + near.x, h + 10.0 + near.y),
+			w * 0.19, h * 0.20, 0.0, plant, 7)
+		_foliage(Vector2(w * 0.965 + near.x, h + 10.0 + near.y),
+			w * 0.16, h * 0.17, 3.1, plant, 11)
 		# Rising gold motes.
-		for i in 26:
-			var mx := _hash01(i * 11 + 4) * w + sin(t * 0.5 + float(i)) * 14.0
-			var my := h - fmod(_hash01(i * 11 + 5) * h + t * (9.0 + _hash01(i) * 10.0), h)
-			draw_circle(Vector2(mx, my), 1.5,
-				Color(1.0, 0.85, 0.50, 0.16 + 0.14 * sin(t * 2.0 + float(i) * 1.7)))
+		for i in 34:
+			var mx := _hash01(i * 11 + 4) * w + sin(t * 0.5 + float(i)) * 16.0 \
+				+ parallax.x * 14.0
+			var my := h - fmod(_hash01(i * 11 + 5) * h + t * (10.0 + _hash01(i) * 12.0), h)
+			draw_circle(Vector2(mx, my), 1.6,
+				Color(1.0, 0.85, 0.50, 0.20 + 0.16 * sin(t * 2.0 + float(i) * 1.7)))
 
 
 class MenuFrame:
@@ -1065,29 +1128,7 @@ func _build_ui() -> void:
 	_panel_box = VBoxContainer.new()
 	_panel_box.add_theme_constant_override("separation", 12)
 	_panel.add_child(_panel_box)
-	_hint_panel = PanelContainer.new()
-	var hint_style := StyleBoxFlat.new()
-	hint_style.bg_color = Color(0.045, 0.035, 0.028, 0.96)
-	hint_style.border_color = UiKitRef.GOLD
-	hint_style.set_border_width_all(2)
-	hint_style.set_corner_radius_all(10)
-	hint_style.content_margin_left = 22
-	hint_style.content_margin_right = 22
-	hint_style.content_margin_top = 9
-	hint_style.content_margin_bottom = 9
-	hint_style.shadow_color = Color(0, 0, 0, 0.65)
-	hint_style.shadow_size = 8
-	_hint_panel.add_theme_stylebox_override("panel", hint_style)
-	_hint_panel.mouse_filter = MOUSE_FILTER_IGNORE
-	_hint_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_hint_panel.offset_left = -270
-	_hint_panel.offset_right = 270
-	_hint_panel.offset_top = -62
-	_hint_panel.offset_bottom = -18
-	add_child(_hint_panel)
-	_hint = UiKitRef.label("", 16, Color(1.0, 0.97, 0.90),
-		{"align": HORIZONTAL_ALIGNMENT_CENTER, "bold": true, "outline": 4})
-	_hint_panel.add_child(_hint)
+
 
 
 func _divider() -> HSeparator:
@@ -1108,9 +1149,9 @@ func _thin_rule() -> ColorRect:
 	return r
 
 
-func _set_hint(text: String) -> void:
-	_hint.text = text
-	_hint_panel.visible = text != ""
+func _set_hint(_text: String) -> void:
+	# Bottom hint bar removed entirely (user order) — no-op.
+	pass
 
 
 func _clear_panel() -> void:
@@ -1186,7 +1227,6 @@ func _enter_state(next: String) -> void:
 			_panel_box.add_child(UiKitRef.label("—  THE SKY AWAITS  —",
 				11, UiKitRef.TEXT_DIM, {"title": true, "spacing": 3.0,
 				"align": HORIZONTAL_ALIGNMENT_CENTER, "outline": 4}))
-			_set_hint("Say it aloud, tap OPEN SKYGATE, or press Enter")
 			voice_command_requested.emit(COMMAND_PHRASE)
 		"tunnel":
 			_title.text = ""
@@ -1425,14 +1465,24 @@ func _process(delta: float) -> void:
 		# edges never show), FX layer redrawn at 20 Hz. Cheap: one
 		# texture transform + ~150 primitive draws, no shaders.
 		_anim_t += delta
-		var zoom := 1.03 + 0.010 * sin(_anim_t * 0.11)
+		# Mouse parallax: backdrop drifts against the cursor, FX
+		# layers shift by depth (see BackdropFX).
+		var vp := get_viewport_rect().size
+		var mp := get_global_mouse_position()
+		var target := Vector2(
+			clampf(mp.x / maxf(vp.x, 1.0), 0.0, 1.0) - 0.5,
+			clampf(mp.y / maxf(vp.y, 1.0), 0.0, 1.0) - 0.5) * 2.0
+		_parallax = _parallax.lerp(target, minf(delta * 3.0, 1.0))
+		var zoom := 1.045 + 0.010 * sin(_anim_t * 0.11)
 		_backdrop.scale = Vector2.ONE * zoom
-		_backdrop.position = Vector2(sin(_anim_t * 0.07) * 11.0,
-			cos(_anim_t * 0.05) * 7.0)
+		_backdrop.position = Vector2(
+			sin(_anim_t * 0.07) * 11.0 - _parallax.x * 14.0,
+			cos(_anim_t * 0.05) * 7.0 - _parallax.y * 9.0)
 		_fx_acc += delta
-		if _fx_acc >= 0.05 and _backdrop_fx:
+		if _fx_acc >= 1.0 / 30.0 and _backdrop_fx:
 			_fx_acc = 0.0
 			_backdrop_fx.t = _anim_t
+			_backdrop_fx.parallax = _parallax
 			_backdrop_fx.queue_redraw()
 	if _tunnel and _tunnel.visible:
 		# Static backdrop on every screen except the crossing itself;
