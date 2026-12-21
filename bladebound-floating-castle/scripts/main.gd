@@ -854,7 +854,7 @@ func _init_swarm_systems() -> void:
 	ui_layer.add_child(fps_widget)
 	creative_hud = Label.new()
 	creative_hud.text = "CREATIVE  [F8 panel · double-Space fly]"
-	creative_hud.position = Vector2(14, 44)
+	creative_hud.position = Vector2(16, 190)  # below frame+survival, never over HUD
 	creative_hud.add_theme_font_size_override("font_size", 15)
 	creative_hud.add_theme_color_override("font_color", Color(0.45, 1.0, 0.85))
 	creative_hud.add_theme_color_override("font_shadow_color", Color.BLACK)
@@ -6598,7 +6598,7 @@ func _build_chat(layer: CanvasLayer) -> void:
 	party_frames_ui = UiKitRef.make_party_frames(
 		[{"name": player_name, "level": level, "hp_frac": 1.0,
 		"mp_frac": 1.0, "glyph": "⚔"}], PARTY_W)
-	party_frames_ui.position = Vector2(16, 16.0 + PLAYER_FRAME_SIZE.y + 8.0)
+	party_frames_ui.position = Vector2(16, 16.0 + PLAYER_FRAME_SIZE.y + 68.0)
 	party_frames_ui.visible = false  # solo: no party frame (lane K)
 	layer.add_child(party_frames_ui)
 	party_label.modulate.a = 0.0
@@ -9577,11 +9577,11 @@ func _layout_hud() -> void:
 		w2_hud_label.position = Vector2(v.x - 508.0, v.y - 44.0)
 		w2_hud_label.size = Vector2(480, 22)
 	if _party_hud:
-		_party_hud.position = Vector2(16, 16.0 + PLAYER_FRAME_SIZE.y + 52.0)
+		_party_hud.position = Vector2(16, 16.0 + PLAYER_FRAME_SIZE.y + 68.0)
 	if _party_panel:
 		_party_panel.position = (v - _party_panel.size) * 0.5
 	if _cursor_chip:
-		var chip_y := 16.0 + PLAYER_FRAME_SIZE.y + 50.0  # below U1 survival meters
+		var chip_y := 16.0 + PLAYER_FRAME_SIZE.y + 66.0  # below survival meters
 		if _party_hud and _party_hud.visible:
 			chip_y += _party_hud.size.y + 6.0
 		_cursor_chip.position = Vector2(20, chip_y)
@@ -9604,7 +9604,7 @@ func _layout_hud() -> void:
 	if party_frames_ui:
 		# Below the Lane U1 survival cluster (player frame + 42px meters).
 		party_frames_ui.position = Vector2(m,
-			m + PLAYER_FRAME_SIZE.y + 52.0)
+			m + PLAYER_FRAME_SIZE.y + 68.0)
 		party_frames_ui.size.x = PARTY_W
 	# Bottom-left: kit chat (input/label/tabs live inside the panel).
 	if chat_panel:
@@ -9766,24 +9766,8 @@ func _bake_hud_statics() -> void:
 			slot.queue_redraw()
 		_baked_hud_clusters.append(hotbar_tray_ui)
 	if player_frame_ui:
-		var medallion = player_frame_ui.get("medallion")
-		var dyn2: Array = [player_frame_ui.get("name_label"),
-			player_frame_ui.get("hp_bar"), player_frame_ui.get("mp_bar"),
-			player_frame_ui.get("stamina_bar"),
-			player_frame_ui.get("xp_bar"), medallion]
-		var prep2 := func(dup: Control) -> void:
-			var dmed = dup.get("medallion")
-			if dmed:
-				dmed.set("baked_static", false)
-				dmed.set("hp_arc", -1.0)
-		await UiKitRef.bake_static(player_frame_ui, dyn2, prep2,
-			"holder")
-		if medallion:
-			medallion.set("baked_static", true)
-			medallion.queue_redraw()
-		player_frame_ui.set_meta("bake_refresh",
-			func() -> void: call_deferred("_bake_hud_statics"))
-		_baked_hud_clusters.append(player_frame_ui)
+		# NEVER bake PlayerFrame: duplicate() re-runs its _init with
+		# default name 'Hero', baking a second overlapping frame.
 		for bar in [player_frame_ui.get("hp_bar"),
 				player_frame_ui.get("mp_bar"),
 				player_frame_ui.get("stamina_bar"),

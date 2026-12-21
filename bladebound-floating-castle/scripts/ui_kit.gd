@@ -1595,15 +1595,16 @@ class PlayerFrame:
 		_ui_scale = ui_scale
 		add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 		mouse_filter = MOUSE_FILTER_IGNORE
-		custom_minimum_size = Vector2(372, 153) * ui_scale
+		custom_minimum_size = Vector2(304, 108) * ui_scale
 		# PanelContainer would stretch manual children; one holder
 		# child takes the stretch, its children lay out manually.
 		_holder = Control.new()
 		_holder.mouse_filter = MOUSE_FILTER_IGNORE
 		add_child(_holder)
-		medallion = UiKit.make_medallion(glyph, level, 132.0 * ui_scale)
+		medallion = UiKit.make_medallion(glyph, level, 76.0 * ui_scale)
+		medallion.show_level = false  # level lives on the name line
 		_holder.add_child(medallion)
-		name_label = UiKit.label(player_name, 21, UiKit.GOLD_BRIGHT,
+		name_label = UiKit.label(player_name, 17, UiKit.GOLD_BRIGHT,
 			{"title": true, "weight": 800, "spacing": 0.5,
 			"shadow": true, "outline": 4})
 		name_label.clip_text = true
@@ -1621,53 +1622,43 @@ class PlayerFrame:
 		_layout()
 
 	func _layout() -> void:
+		# Clean compact frame (304x108 design): portrait left, one
+		# name+level line, HP, MP, thin stamina, thin XP. No overlap.
 		var w := size.x if size.x > 10.0 else custom_minimum_size.x
 		var h := size.y if size.y > 10.0 else custom_minimum_size.y
-		var kx := w / 372.0
-		var ky := h / 153.0
-		var med := 132.0 * ky
-		medallion.position = Vector2(2.0 * kx, (h - med) * 0.5)
+		var ky := h / 108.0
+		var med := 76.0 * ky
+		medallion.position = Vector2(8.0, 8.0 * ky)
 		medallion.size = Vector2(med, med)
-		var tx := 140.0 * kx
-		var tw := w - tx - 16.0 * kx
-		name_label.position = Vector2(tx, 23.0 * ky)
-		name_label.size = Vector2(tw, 30.0 * ky)
-		var nfs := maxi(12, int(round(21.0 * ky)))
+		var tx := 92.0
+		var tw := w - tx - 10.0
+		name_label.position = Vector2(tx, 6.0 * ky)
+		name_label.size = Vector2(tw, 24.0 * ky)
+		name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		var nfs := maxi(13, int(round(17.0 * ky)))
 		var font := UiKit.title_font(800, 0.5)
 		while nfs > 11 and font.get_string_size(name_label.text,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, nfs).x > tw:
 			nfs -= 1
 		name_label.add_theme_font_size_override("font_size", nfs)
-		var y := 54.0 * ky
-		hp_bar.position = Vector2(tx, y)
-		hp_bar.size = Vector2(tw, 26.0 * ky)
-		y += 30.0 * ky
-		mp_bar.position = Vector2(tx, y)
-		mp_bar.size = Vector2(tw, 20.0 * ky)
-		y += 24.0 * ky
-		stamina_bar.position = Vector2(tx, y)
-		stamina_bar.size = Vector2(tw, 11.0 * ky)
-		y += 15.0 * ky
-		xp_bar.position = Vector2(tx, y)
-		xp_bar.size = Vector2(tw, 10.0 * ky)
+		hp_bar.position = Vector2(tx, 34.0 * ky)
+		hp_bar.size = Vector2(tw, 20.0 * ky)
+		mp_bar.position = Vector2(tx, 58.0 * ky)
+		mp_bar.size = Vector2(tw, 16.0 * ky)
+		stamina_bar.position = Vector2(tx, 78.0 * ky)
+		stamina_bar.size = Vector2(tw, 7.0 * ky)
+		xp_bar.position = Vector2(tx, 90.0 * ky)
+		xp_bar.size = Vector2(tw, 8.0 * ky)
 		queue_redraw()
 
 	func _draw() -> void:
-		if has_meta("baked_static_meta"):
-			return  # angled plate is in the baked texture
 		var w := size.x
 		var h := size.y
 		if w < 10.0 or h < 10.0:
 			return
-		var kx := w / 372.0
-		var ky := h / 153.0
-		# Angled dark plate tucked behind the medallion.
-		var plate := Rect2(88.0 * kx, 14.0 * ky,
-			w - 92.0 * kx, h - 28.0 * ky)
-		draw_texture_rect(UiKit._plate_texture(),
-			Rect2(plate.position + Vector2(0, 3), plate.size), false,
-			Color(0, 0, 0, 0.45))
-		draw_texture_rect(UiKit._plate_texture(), plate, false)
+		draw_rect(Rect2(2, 3, w - 2, h - 2), Color(0, 0, 0, 0.45))
+		draw_rect(Rect2(0, 0, w, h), Color(0.07, 0.055, 0.04, 0.92))
+		draw_rect(Rect2(0, 0, w, h), Color(0.62, 0.48, 0.24, 0.95), false, 1.5)
 
 	func set_identity(player_name: String, level: int) -> void:
 		# Called every frame by main; only touch layout/theme (and
@@ -1677,7 +1668,7 @@ class PlayerFrame:
 		var level_changed := level != _identity_level
 		_identity_name = player_name
 		_identity_level = level
-		name_label.text = player_name
+		name_label.text = "%s   Lv %d" % [player_name, level]
 		medallion.set_level(level)
 		_layout()
 		if level_changed and has_meta("bake_refresh"):

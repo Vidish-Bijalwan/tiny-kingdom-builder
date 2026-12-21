@@ -829,11 +829,11 @@ func active_effect_ids() -> Array:
 func build_hud(layer: CanvasLayer) -> void:
 	_hud_root = Control.new()
 	_hud_root.position = Vector2(16, 130)
-	_hud_root.size = Vector2(280, 42)
+	_hud_root.size = Vector2(304, 54)
 	_hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(_hud_root)
 	var plate := Panel.new()
-	plate.size = Vector2(280, 42)
+	plate.size = Vector2(304, 54)
 	plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.07, 0.055, 0.035, 0.92)
@@ -844,17 +844,17 @@ func build_hud(layer: CanvasLayer) -> void:
 	style.content_margin_right = 8.0
 	plate.add_theme_stylebox_override("panel", style)
 	_hud_root.add_child(plate)
-	_food_label = _hud_label(Vector2(8, 2), "FOOD")
-	_food_fill = _hud_bar(Vector2(44, 5), 150.0, Color(1.0, 0.62, 0.28))
-	_rest_label = _hud_label(Vector2(8, 15), "REST")
-	_rest_fill = _hud_bar(Vector2(44, 18), 150.0, Color(0.55, 0.65, 1.0))
-	_dur_label = _hud_label(Vector2(200, 7), "")
-	_dur_label.size = Vector2(74, 22)
+	_food_label = _hud_label(Vector2(10, 4), "FOOD")
+	_food_fill = _hud_bar(Vector2(52, 7), 168.0, Color(1.0, 0.62, 0.28))
+	_rest_label = _hud_label(Vector2(10, 20), "REST")
+	_rest_fill = _hud_bar(Vector2(52, 23), 168.0, Color(0.55, 0.65, 1.0))
+	_dur_label = _hud_label(Vector2(228, 4), "")
+	_dur_label.size = Vector2(66, 30)
 	_dur_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_dur_label.add_theme_font_size_override("font_size", 10)
+	_dur_label.add_theme_font_size_override("font_size", 11)
 	_chip_row = HBoxContainer.new()
-	_chip_row.position = Vector2(8, 27)
-	_chip_row.size = Vector2(264, 13)
+	_chip_row.position = Vector2(10, 37)
+	_chip_row.size = Vector2(284, 15)
 	_chip_row.add_theme_constant_override("separation", 3)
 	_chip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hud_root.add_child(_chip_row)
@@ -871,9 +871,9 @@ func build_hud(layer: CanvasLayer) -> void:
 func _hud_label(pos: Vector2, text: String) -> Label:
 	var label := Label.new()
 	label.position = pos
-	label.size = Vector2(34, 12)
+	label.size = Vector2(40, 14)
 	label.text = text
-	label.add_theme_font_size_override("font_size", 9)
+	label.add_theme_font_size_override("font_size", 11)
 	label.add_theme_color_override("font_color", Color(0.92, 0.85, 0.68))
 	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
 	label.add_theme_constant_override("shadow_offset_x", 1)
@@ -941,7 +941,7 @@ func refresh_hud(weapon_dur: float, armour_dur: float) -> void:
 	_chip_sig = sig
 	for child in _chip_row.get_children():
 		child.queue_free()
-	for chip in chips.slice(0, 6):
+	for chip in chips.slice(0, 4):  # status row: max 4, never overflow
 		_chip_row.add_child(_make_chip(str(chip.text), chip.color))
 
 
@@ -994,8 +994,8 @@ func _make_chip(text: String, color: Color) -> PanelContainer:
 	style.content_margin_bottom = 0.0
 	chip.add_theme_stylebox_override("panel", style)
 	var label := Label.new()
-	label.text = text
-	label.add_theme_font_size_override("font_size", 9)
+	label.text = text.left(10)
+	label.add_theme_font_size_override("font_size", 10)
 	label.add_theme_color_override("font_color",
 		Color(1.0, 0.97, 0.90))
 	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
