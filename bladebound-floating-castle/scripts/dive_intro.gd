@@ -51,6 +51,7 @@ signal language_selected(code: String)
 signal appearance_changed(appearance: Dictionary)
 signal character_creation_requested(result: Dictionary)
 signal finished(result: Dictionary)
+signal menu_action(action: String)  # "settings" | "exit_title"
 
 const UiKitRef = preload("res://scripts/ui_kit.gd")
 
@@ -128,6 +129,10 @@ var _hint: Label
 var _hint_panel: PanelContainer
 var _tunnel: TunnelView
 var _backdrop: TextureRect
+var _backdrop_fx: BackdropFX
+var _frame: MenuFrame
+var _anim_t: float = 0.0
+var _fx_acc: float = 0.0
 var _sense_rows: Array = []
 var _redraw_acc: float = 0.0
 var _preview: AppearancePreview
@@ -276,6 +281,235 @@ class TunnelView:
 			draw_rect(Rect2(m, m, w - m * 2.0, 14.0), Color(0, 0, 0, a))
 			draw_rect(Rect2(m, h - m - 14.0, w - m * 2.0, 14.0),
 				Color(0, 0, 0, a))
+
+
+class BackdropFX:
+	extends Control
+	## Cheap animated layer over the concept backdrop: twinkling stars,
+	## drifting cloud banks, waterfall shimmer, pulsing moon glow.
+	## Redrawn at 20 Hz by the parent, command state only.
+	var t: float = 0.0
+
+	func _init() -> void:
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+		mouse_filter = MOUSE_FILTER_IGNORE
+
+	func _hash01(n: int) -> float:
+		var x := sin(float(n) * 127.1) * 43758.5453
+		return x - floorf(x)
+
+	func _cloud(c: Vector2, w: float, col: Color) -> void:
+		draw_set_transform(c, 0.0, Vector2(1.0, 0.30))
+		draw_circle(Vector2.ZERO, w * 0.30, col)
+		draw_circle(Vector2(w * 0.34, w * 0.05), w * 0.24, col)
+		draw_circle(Vector2(-w * 0.34, w * 0.04), w * 0.22, col)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	func _draw() -> void:
+		var w := size.x
+		var h := size.y
+		if w < 10.0:
+			return
+		# Twinkling stars, upper sky.
+		for i in 90:
+			var sx := _hash01(i * 3 + 1) * w
+			var sy := pow(_hash01(i * 3 + 2), 1.5) * h * 0.55
+			var tw := 0.35 + 0.65 * (0.5 + 0.5 * sin(t * (1.2 + _hash01(i) * 2.0) + float(i)))
+			draw_circle(Vector2(sx, sy), 1.6 if i % 7 == 0 else 1.0,
+				Color(0.92, 0.96, 1.0, 0.55 * tw))
+		# Pulsing moon glow, upper right (matches backdrop moon).
+		var moon := Vector2(w * 0.845, h * 0.16)
+		var pulse := 0.05 + 0.02 * sin(t * 0.6)
+		draw_circle(moon, h * 0.11, Color(0.75, 0.85, 1.0, pulse))
+		draw_circle(moon, h * 0.065, Color(0.88, 0.93, 1.0, pulse + 0.03))
+		# Drifting cloud banks (wrap around).
+		for i in 6:
+			var speed := 6.0 + float(i % 3) * 4.0
+			var cx := fmod(_hash01(i * 7 + 3) * (w + 500.0) + t * speed, w + 500.0) - 250.0
+			var cy := h * (0.52 + 0.09 * float(i))
+			_cloud(Vector2(cx, cy), w * (0.26 + 0.05 * float(i % 3)),
+				Color(0.62, 0.74, 0.92, 0.055))
+		# Waterfall shimmer below the castle island.
+		for i in 14:
+			var fx := 0.465 + 0.07 * _hash01(i * 5 + 1)
+			var fall := fmod(_hash01(i * 5 + 2) + t * 0.14, 1.0)
+			var y0 := h * (0.50 + fall * 0.34)
+			var a := 0.20 * sin(fall * PI) * (0.6 + 0.4 * sin(t * 3.0 + float(i)))
+			draw_line(Vector2(w * fx, y0), Vector2(w * fx, y0 + h * 0.045),
+				Color(0.65, 0.85, 1.0, a), 2.0, true)
+		# Bottom vignette: hides the backdrop art's baked-in menu ghost
+		# and grounds the hint plaque.
+		for i in 40:
+			var ft := float(i) / 39.0
+			draw_rect(Rect2(0, h * (0.70 + 0.30 * ft), w, h * 0.30 / 40.0 + 1.0),
+				Color(0.01, 0.02, 0.05, minf(0.96, 1.7 * pow(ft, 1.5))))
+		# Rising gold motes.
+		for i in 26:
+			var mx := _hash01(i * 11 + 4) * w + sin(t * 0.5 + float(i)) * 14.0
+			var my := h - fmod(_hash01(i * 11 + 5) * h + t * (9.0 + _hash01(i) * 10.0), h)
+			draw_circle(Vector2(mx, my), 1.5,
+				Color(1.0, 0.85, 0.50, 0.16 + 0.14 * sin(t * 2.0 + float(i) * 1.7)))
+
+
+class MenuFrame:
+	extends Control
+	## Ornate gold frame drawn around the menu panel: double border,
+	## corner flourishes with diamonds, centre top/bottom ornaments.
+	var target: Control
+
+	func _init() -> void:
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+		mouse_filter = MOUSE_FILTER_IGNORE
+
+	func _diamond(c: Vector2, r: float, col: Color) -> void:
+		draw_colored_polygon(PackedVector2Array([
+			c + Vector2(0, -r), c + Vector2(r * 0.72, 0),
+			c + Vector2(0, r), c + Vector2(-r * 0.72, 0)]), col)
+
+	func _draw() -> void:
+		if target == null or not target.visible:
+			return
+		var r := target.get_rect()
+		var gold := Color(0.92, 0.72, 0.40)
+		var bright := Color(1.0, 0.88, 0.52)
+		draw_rect(r, Color(gold, 0.85), false, 1.6, true)
+		draw_rect(r.grow(-5.0), Color(gold, 0.40), false, 1.0, true)
+		var corners := [r.position, Vector2(r.end.x, r.position.y),
+			Vector2(r.position.x, r.end.y), r.end]
+		var dirs := [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]
+		for i in 4:
+			var c: Vector2 = corners[i]
+			var d: Vector2 = dirs[i]
+			# Double L flourish + corner diamond + rivet dots.
+			for arm in [38.0, 26.0]:
+				var o := Vector2(d.x, d.y) * (0.0 if arm > 30.0 else 5.0)
+				draw_line(c + o, c + o + Vector2(d.x * arm, 0), bright, 2.2, true)
+				draw_line(c + o, c + o + Vector2(0, d.y * arm), bright, 2.2, true)
+			_diamond(c + Vector2(d.x * 10, d.y * 10), 6.0, bright)
+			draw_circle(c + Vector2(d.x * 44, d.y * 2), 2.2, gold)
+			draw_circle(c + Vector2(d.x * 2, d.y * 44), 2.2, gold)
+		# Centre top/bottom ornaments.
+		for cy in [r.position.y, r.end.y]:
+			var c := Vector2(r.get_center().x, cy)
+			draw_line(c + Vector2(-52, 0), c + Vector2(-14, 0), gold, 1.6, true)
+			draw_line(c + Vector2(14, 0), c + Vector2(52, 0), gold, 1.6, true)
+			_diamond(c, 9.0, bright)
+			_diamond(c, 4.0, Color(0.35, 0.08, 0.06))
+
+
+class MenuOption:
+	extends Button
+	## Concept-styled menu option. Primary = red banner with pointed
+	## ends, diamond emblem, chevron. Secondary = spaced serif text
+	## over a hairline divider. Hover/focus: gold glow + border,
+	## scale-up tween, side diamonds, brightened text, hover sound.
+	const UiKitRef = preload("res://scripts/ui_kit.gd")
+	var primary: bool = false
+	var _label: Label
+	var _hovered: bool = false
+	var _tween: Tween
+
+	func _init(p_text: String, p_primary: bool, font_size: int) -> void:
+		primary = p_primary
+		custom_minimum_size = Vector2(380, 64) if primary else Vector2(380, 52)
+		focus_mode = Control.FOCUS_ALL
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		for st in ["normal", "hover", "pressed", "focus", "disabled"]:
+			add_theme_stylebox_override(st, StyleBoxEmpty.new())
+		_label = UiKitRef.label(p_text, font_size,
+			Color(1.0, 0.90, 0.68) if primary else Color(0.93, 0.87, 0.72),
+			{"title": true, "weight": 700, "spacing": 3.0,
+			"align": HORIZONTAL_ALIGNMENT_CENTER, "outline": 4})
+		_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		add_child(_label)
+		mouse_entered.connect(func() -> void: _set_hover(true))
+		mouse_exited.connect(func() -> void: _set_hover(false))
+		focus_entered.connect(func() -> void: _set_hover(true))
+		focus_exited.connect(func() -> void: _set_hover(false))
+		button_down.connect(queue_redraw)
+		button_up.connect(queue_redraw)
+		pressed.connect(func() -> void:
+			if UiKitRef.ui_sound_hook.is_valid():
+				UiKitRef.ui_sound_hook.call("click", 1.0))
+
+	func _set_hover(on: bool) -> void:
+		if _hovered == on:
+			return
+		_hovered = on
+		if on and UiKitRef.ui_sound_hook.is_valid():
+			UiKitRef.ui_sound_hook.call("hover", 1.0)
+		pivot_offset = size * 0.5
+		if _tween and _tween.is_valid():
+			_tween.kill()
+		_tween = create_tween().set_parallel(true)
+		_tween.tween_property(self, "scale",
+			Vector2.ONE * (1.045 if on else 1.0), 0.16) \
+			.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_tween.tween_property(_label, "modulate",
+			Color(1.30, 1.18, 0.92) if on else Color.WHITE, 0.16)
+		queue_redraw()
+
+	func _diamond(c: Vector2, r: float, col: Color) -> void:
+		draw_colored_polygon(PackedVector2Array([
+			c + Vector2(0, -r), c + Vector2(r * 0.72, 0),
+			c + Vector2(0, r), c + Vector2(-r * 0.72, 0)]), col)
+
+	func _draw() -> void:
+		var w := size.x
+		var h := size.y
+		var gold := Color(0.92, 0.72, 0.40)
+		var bright := Color(1.0, 0.88, 0.52)
+		if primary:
+			var tip := 20.0
+			var banner := PackedVector2Array([
+				Vector2(tip, 3), Vector2(w - tip, 3), Vector2(w - 2, h * 0.5),
+				Vector2(w - tip, h - 3), Vector2(tip, h - 3), Vector2(2, h * 0.5)])
+			if _hovered:
+				var glow := PackedVector2Array()
+				for pt in banner:
+					glow.append(size * 0.5 + (pt - size * 0.5) * Vector2(1.03, 1.28))
+				draw_colored_polygon(glow, Color(1.0, 0.62, 0.25, 0.30))
+			var base := Color(0.62, 0.13, 0.10) if _hovered else Color(0.48, 0.10, 0.09)
+			if is_pressed():
+				base = base.darkened(0.25)
+			draw_colored_polygon(banner, base)
+			# Top sheen band.
+			draw_colored_polygon(PackedVector2Array([
+				Vector2(tip, 3), Vector2(w - tip, 3),
+				Vector2(w - tip - 8, h * 0.42), Vector2(tip + 8, h * 0.42)]),
+				Color(1.0, 0.55, 0.35, 0.20 if _hovered else 0.12))
+			var outline := banner.duplicate()
+			outline.append(banner[0])
+			draw_polyline(outline, bright if _hovered else gold, 2.2, true)
+			var inner := PackedVector2Array()
+			for pt in banner:
+				inner.append(size * 0.5 + (pt - size * 0.5) * Vector2(0.975, 0.82))
+			inner.append(inner[0])
+			draw_polyline(inner, Color(gold, 0.55), 1.0, true)
+			# Diamond emblem left, chevron right.
+			var ec := Vector2(40, h * 0.5)
+			_diamond(ec, 13.0, Color(0, 0, 0, 0.25))
+			draw_polyline(PackedVector2Array([
+				ec + Vector2(0, -13), ec + Vector2(9, 0), ec + Vector2(0, 13),
+				ec + Vector2(-9, 0), ec + Vector2(0, -13)]), bright, 1.8, true)
+			_diamond(ec, 4.5, bright)
+			var ch := Vector2(w - 42, h * 0.5)
+			draw_polyline(PackedVector2Array([
+				ch + Vector2(-5, -9), ch + Vector2(5, 0), ch + Vector2(-5, 9)]),
+				bright, 2.6, true)
+		else:
+			if _hovered:
+				draw_rect(Rect2(6, 2, w - 12, h - 4), Color(0.92, 0.72, 0.40, 0.13))
+				draw_rect(Rect2(6, 2, w - 12, h - 4),
+					Color(bright, 0.90), false, 1.6, true)
+				_diamond(Vector2(30, h * 0.5), 6.0, bright)
+				_diamond(Vector2(w - 30, h * 0.5), 6.0, bright)
+				draw_circle(Vector2(w * 0.5 - 92, h * 0.5), 3.0, bright)
+			# Hairline divider under every secondary option.
+			draw_line(Vector2(24, h - 1), Vector2(w - 24, h - 1),
+				Color(gold, 0.65 if _hovered else 0.32), 1.2, true)
+
 
 
 class AppearancePreview:
@@ -776,12 +1010,21 @@ func _build_ui() -> void:
 	for child in get_children():
 		child.queue_free()
 	_backdrop = TextureRect.new()
-	_backdrop.texture = load("res://assets/ui/threshold-backdrop.jpg")
+	# Crop the concept art above its baked-in menu panel (bottom third)
+	# so no ghost options show behind ours.
+	var atlas := AtlasTexture.new()
+	atlas.atlas = load("res://assets/ui/threshold-backdrop.jpg")
+	atlas.region = Rect2(0, 0, 1600, 600)
+	_backdrop.texture = atlas
 	_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_backdrop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_backdrop.stretch_mode = TextureRect.STRETCH_SCALE
 	_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_backdrop)
+	_backdrop.resized.connect(func() -> void:
+		_backdrop.pivot_offset = _backdrop.size * 0.5)
+	_backdrop_fx = BackdropFX.new()
+	add_child(_backdrop_fx)
 	_tunnel = TunnelView.new()
 	add_child(_tunnel)
 	_title = UiKitRef.title_label("", 34, UiKitRef.GOLD_BRIGHT, 4.0)
@@ -802,7 +1045,7 @@ func _build_ui() -> void:
 	add_child(_subtitle)
 	_panel = PanelContainer.new()
 	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.02, 0.035, 0.07, 0.97)
+	panel_style.bg_color = Color(0.015, 0.03, 0.06, 0.90)
 	panel_style.border_color = Color(0.85, 0.68, 0.35, 0.75)
 	panel_style.set_border_width_all(1)
 	panel_style.set_corner_radius_all(2)
@@ -816,6 +1059,10 @@ func _build_ui() -> void:
 	_panel.offset_top = -150
 	_panel.offset_bottom = 210
 	add_child(_panel)
+	_frame = MenuFrame.new()
+	_frame.target = _panel
+	add_child(_frame)
+	_panel.resized.connect(_frame.queue_redraw)
 	_panel_box = VBoxContainer.new()
 	_panel_box.add_theme_constant_override("separation", 12)
 	_panel.add_child(_panel_box)
@@ -882,17 +1129,23 @@ func _enter_state(next: String) -> void:
 		state_changed.emit(state)
 		return
 	_clear_panel()
+	_panel_box.add_theme_constant_override("separation", 12)
 	var is_command := state == "command"
 	_backdrop.visible = is_command
+	if _backdrop_fx:
+		_backdrop_fx.visible = is_command
+	if _frame:
+		_frame.visible = state != "tunnel"
+		_frame.queue_redraw()
 	_tunnel.visible = not is_command
 	_title.visible = not is_command
 	_subtitle.visible = not is_command
 	_panel.visible = state != "tunnel"
 	if is_command:
-		_panel.offset_left = -190
-		_panel.offset_right = 190
-		_panel.offset_top = 14
-		_panel.offset_bottom = 263
+		_panel.offset_left = -240
+		_panel.offset_right = 240
+		_panel.offset_top = -145
+		_panel.offset_bottom = 245
 	else:
 		_panel.offset_left = -330
 		_panel.offset_right = 330
@@ -900,25 +1153,37 @@ func _enter_state(next: String) -> void:
 		_panel.offset_bottom = 210
 	match state:
 		"command":
-			_panel_box.add_child(UiKitRef.label("M A I N   M E N U",
-				12, UiKitRef.TEXT, {"serif": true,
-				"align": HORIZONTAL_ALIGNMENT_CENTER}))
-			var speak := UiKitRef.button("◆  OPEN SKYGATE  ›",
-				Vector2(262, 46), true, 20)
+			_panel_box.add_theme_constant_override("separation", 9)
+			_panel_box.add_child(UiKitRef.label("MAIN MENU",
+				13, Color(0.93, 0.87, 0.72), {"title": true,
+				"weight": 600, "spacing": 5.0,
+				"align": HORIZONTAL_ALIGNMENT_CENTER, "outline": 4}))
+			_panel_box.add_child(UiKitRef.gold_rule())
+			var speak := MenuOption.new("OPEN SKYGATE", true, 25)
 			speak.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			speak.pressed.connect(submit_command)
 			_panel_box.add_child(speak)
-			_panel_box.add_child(_thin_rule())
+			var cont := MenuOption.new("CONTINUE", false, 19)
+			cont.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			cont.pressed.connect(submit_command)
+			_panel_box.add_child(cont)
+			var settings := MenuOption.new("SETTINGS", false, 19)
+			settings.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			settings.pressed.connect(func() -> void:
+				menu_action.emit("settings"))
+			_panel_box.add_child(settings)
+			var exit_btn := MenuOption.new("EXIT TO TITLE", false, 19)
+			exit_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			exit_btn.pressed.connect(func() -> void:
+				menu_action.emit("exit_title"))
+			_panel_box.add_child(exit_btn)
 			_panel_box.add_child(UiKitRef.label(
-				"Speak the threshold words to cross:",
-				14, UiKitRef.TEXT, {"serif": true, "wrap": true,
-				"align": HORIZONTAL_ALIGNMENT_CENTER}))
-			_panel_box.add_child(UiKitRef.title_label(
-				"“%s”" % COMMAND_PHRASE, 21, UiKitRef.GOLD_BRIGHT, 1.0))
-			_panel_box.add_child(_thin_rule())
+				"Speak the threshold words: “%s”" % COMMAND_PHRASE,
+				14, UiKitRef.TEXT_DIM, {"serif": true, "italic": true,
+				"align": HORIZONTAL_ALIGNMENT_CENTER, "outline": 4}))
 			_panel_box.add_child(UiKitRef.label("—  THE SKY AWAITS  —",
-				11, UiKitRef.TEXT, {"serif": true,
-				"align": HORIZONTAL_ALIGNMENT_CENTER}))
+				11, UiKitRef.TEXT_DIM, {"title": true, "spacing": 3.0,
+				"align": HORIZONTAL_ALIGNMENT_CENTER, "outline": 4}))
 			_set_hint("Say it aloud, tap OPEN SKYGATE, or press Enter")
 			voice_command_requested.emit(COMMAND_PHRASE)
 		"tunnel":
@@ -1036,10 +1301,10 @@ func _enter_state(next: String) -> void:
 			_panel.offset_top = -105
 			_panel.offset_bottom = 185
 		"command":
-			_panel.offset_left = -220
-			_panel.offset_right = 220
-			_panel.offset_top = 16
-			_panel.offset_bottom = 303
+			_panel.offset_left = -240
+			_panel.offset_right = 240
+			_panel.offset_top = -145
+			_panel.offset_bottom = 245
 		_:
 			_panel.offset_left = -320
 			_panel.offset_right = 320
@@ -1153,6 +1418,20 @@ func _process(delta: float) -> void:
 		return
 	var speed := maxf(0.1, float(_opts.get("speed", 1.0)))
 	_elapsed += delta * speed
+	if state == "command" and _backdrop and _backdrop.visible:
+		# Animated backdrop: slow pan + breathing zoom (overscaled so
+		# edges never show), FX layer redrawn at 20 Hz. Cheap: one
+		# texture transform + ~150 primitive draws, no shaders.
+		_anim_t += delta
+		var zoom := 1.075 + 0.018 * sin(_anim_t * 0.11)
+		_backdrop.scale = Vector2.ONE * zoom
+		_backdrop.position = Vector2(sin(_anim_t * 0.07) * 11.0,
+			cos(_anim_t * 0.05) * 7.0)
+		_fx_acc += delta
+		if _fx_acc >= 0.05 and _backdrop_fx:
+			_fx_acc = 0.0
+			_backdrop_fx.t = _anim_t
+			_backdrop_fx.queue_redraw()
 	if _tunnel and _tunnel.visible:
 		# Static backdrop on every screen except the crossing itself;
 		# even there, redraw at ~30 Hz, not every frame.

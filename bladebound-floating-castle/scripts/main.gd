@@ -9244,9 +9244,18 @@ func _show_dive_intro() -> void:
 	dive_intro = BBDiveIntroRef.new()
 	creator_layer.add_child(dive_intro)
 	dive_intro.finished.connect(_on_dive_intro_finished)
+	dive_intro.menu_action.connect(_on_dive_menu_action)
 	dive_intro.start({"player_name": player_name, "floor": floor_num,
 		"model_path": _current_character().path,
 		"date_text": calendar.date_text() if calendar else ""})
+
+
+func _on_dive_menu_action(action: String) -> void:
+	match action:
+		"settings":
+			_open_settings()
+		"exit_title":
+			get_tree().quit()
 
 
 func _on_dive_intro_finished(result: Dictionary) -> void:
