@@ -83,9 +83,13 @@ const EXT = preload("res://scripts/external_assets.gd")
    helpers accept an optional `height_fn: Callable(x, z) -> y` for
    terrain-height placement; default is flat `centre.y`.
    Cave glow fungi: `EXT.scatter_mushrooms(self, cave_pos, 12.0, 60, 29, true)`.
-2. **Grass** — main.gd:506 `WV.grass_field(..., 7000, ...)`. Textured
-   alternative/complement (softer, wind sway); keep combined tufts
-   ≲7000 on UHD:
+2. **Grass** — ONE system: SimpleGrassTextured tufts placed by
+   `scripts/grass_chunks.gd` (patchy + slope-aspect recipe, 32 m
+   chunks, LOD rings). Single budget `GrassChunks.MAX_TUFTS` = 6,600
+   placed (UHD ceiling ≲7,000); build() clamps any request to it.
+   Palette albedo per floor: `GRASS_ALBEDO_VERDANT/AMBER/FROST`.
+   The old shader kit tufts (`WV.grass_field`) no longer scatter as
+   a second meadow layer. Whole-field helper (not used by main):
    ```gdscript
    EXT.textured_grass_field(self, Vector3.ZERO, WORLD_RADIUS - 3.0, 4000, 7,
        [Rect2(-3.4, -80, 6.8, 130), {"pos": Vector3(0, 0, 16), "radius": 9.0}])
